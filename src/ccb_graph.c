@@ -9,25 +9,30 @@
 #include <time.h>
 #include <unistd.h>
 
+// Names indexed by enum value; the bounds check keeps the
+// "unknown" fallback the switch version had for out-of-range input.
+static const char *ccb_task_state_names[] = {
+  "waiting", "ready", "running", "done", "failed", "cancelled",
+};
+
 const char *ccb_task_state_name(ccb_task_state s) {
-  switch (s) {
-    case CCB_TASK_WAITING: return "waiting";
-    case CCB_TASK_READY: return "ready";
-    case CCB_TASK_RUNNING: return "running";
-    case CCB_TASK_DONE: return "done";
-    case CCB_TASK_FAILED: return "failed";
-    case CCB_TASK_CANCELLED: return "cancelled";
-    default: return "unknown";
+  if ((unsigned)s >= sizeof(ccb_task_state_names) /
+      sizeof(*ccb_task_state_names)) {
+    return "unknown";
   }
+  return ccb_task_state_names[s];
 }
 
+static const char *ccb_task_input_kind_names[] = {
+  "source", "generated", "env",
+};
+
 const char *ccb_task_input_kind_name(ccb_task_input_kind kind) {
-  switch (kind) {
-    case CCB_TASK_INPUT_SOURCE: return "source";
-    case CCB_TASK_INPUT_GENERATED: return "generated";
-    case CCB_TASK_INPUT_ENV: return "env";
-    default: return "unknown";
+  if ((unsigned)kind >= sizeof(ccb_task_input_kind_names) /
+      sizeof(*ccb_task_input_kind_names)) {
+    return "unknown";
   }
+  return ccb_task_input_kind_names[kind];
 }
 
 long ccb_graph_now_ms(void) {
@@ -94,15 +99,23 @@ static void ccb_graph_diag(ccb_diag_list *diags, const char *code,
   ccb_diag_list_push(diags, &d);
 }
 
+// "task '<id>' <what> '<detail>'": the shape of most validation diags.
+static void ccb_vdiag_task(ccb_diag_list *diags, const char *code,
+    const char *task_id, const char *what, const char *detail) {
+  ccb_str msg;
+  ccb_str_init(&msg);
+  ccb_str_appendf(&msg, "task '%s' %s '%s'", task_id, what, detail);
+  ccb_graph_diag(diags, code, msg.buf);
+  ccb_str_free(&msg);
+}
+
 ccb_task *ccb_graph_add_task(ccb_graph *g, const char *id,
     const char *type, ccb_task_cache cache, ccb_task_run_fn run,
     ccb_diag_list *diags) {
   if (ccb_graph_find(g, id) != NULL) {
     ccb_str msg;
     ccb_str_init(&msg);
-    ccb_str_append(&msg, "duplicate task id '");
-    ccb_str_append(&msg, id);
-    ccb_str_append(&msg, "'");
+    ccb_str_appendf(&msg, "duplicate task id '%s'", id);
     ccb_graph_diag(diags, "CCB-E1012", msg.buf);
     ccb_str_free(&msg);
     return NULL;
@@ -162,6 +175,18 @@ void ccb_task_add_dep(ccb_task *t, const char *dep_id) {
 
 // ---------- validation ----------
 
+// Index of an earlier element equal to items[j], or (size_t)-1.
+// The duplicate-declaration checks below are all this scan plus a
+// message; reporting every repeated occurrence, not just the first.
+static size_t ccb_strs_earlier(char **items, size_t j) {
+  for (size_t k = 0; k < j; k++) {
+    if (strcmp(items[k], items[j]) == 0) {
+      return k;
+    }
+  }
+  return (size_t)-1;
+}
+
 // First task other than self claiming this output, or NULL.
 static ccb_task *ccb_find_producer(ccb_graph *g, ccb_task *self,
     const char *name) {
@@ -179,12 +204,6 @@ static ccb_task *ccb_find_producer(ccb_graph *g, ccb_task *self,
   return NULL;
 }
 
-// A task other than self claims this output name.
-static int ccb_has_producer(ccb_graph *g, ccb_task *self,
-    const char *name) {
-  return ccb_find_producer(g, self, name) != NULL;
-}
-
 // Is this name one of t's own outputs?
 static int ccb_task_claims_output(ccb_task *t, const char *name) {
   for (size_t i = 0; i < t->outputs_count; i++) {
@@ -195,34 +214,21 @@ static int ccb_task_claims_output(ccb_task *t, const char *name) {
   return 0;
 }
 
-static void ccb_vdiag_task(ccb_diag_list *diags, const char *code,
-    const char *task_id, const char *what, const char *detail) {
-  ccb_str msg;
-  ccb_str_init(&msg);
-  ccb_str_append(&msg, "task '");
-  ccb_str_append(&msg, task_id);
-  ccb_str_append(&msg, "' ");
-  ccb_str_append(&msg, what);
-  ccb_str_append(&msg, " '");
-  ccb_str_append(&msg, detail);
-  ccb_str_append(&msg, "'");
-  ccb_graph_diag(diags, code, msg.buf);
-  ccb_str_free(&msg);
+// First input before j with the same name, or (size_t)-1.
+static size_t ccb_input_first_named(ccb_task *t, size_t j) {
+  for (size_t k = 0; k < j; k++) {
+    if (strcmp(t->inputs[k].name, t->inputs[j].name) == 0) {
+      return k;
+    }
+  }
+  return (size_t)-1;
 }
-
-// ---------- duplicate declarations ----------
 
 // One task depending on the same task twice. Returns the error count.
 static int ccb_check_dup_deps(ccb_task *t, ccb_diag_list *diags) {
   int errors = 0;
   for (size_t j = 1; j < t->deps_count; j++) {
-    int seen = 0;
-    for (size_t k = 0; k < j; k++) {
-      if (strcmp(t->deps[k], t->deps[j]) == 0) {
-        seen = 1;
-      }
-    }
-    if (!seen) {
+    if (ccb_strs_earlier(t->deps, j) == (size_t)-1) {
       continue;
     }
     ccb_vdiag_task(diags, "CCB-E1013", t->id,
@@ -238,29 +244,16 @@ static int ccb_check_dup_deps(ccb_task *t, ccb_diag_list *diags) {
 static int ccb_check_dup_inputs(ccb_task *t, ccb_diag_list *diags) {
   int errors = 0;
   for (size_t j = 1; j < t->inputs_count; j++) {
-    size_t first = (size_t)-1;
-    for (size_t k = 0; k < j; k++) {
-      if (strcmp(t->inputs[k].name, t->inputs[j].name) != 0) {
-        continue;
-      }
-      first = k;
-      break;
-    }
+    size_t first = ccb_input_first_named(t, j);
     if (first == (size_t)-1) {
       continue;
     }
     if (t->inputs[first].kind != t->inputs[j].kind) {
       ccb_str msg;
       ccb_str_init(&msg);
-      ccb_str_append(&msg, "task '");
-      ccb_str_append(&msg, t->id);
-      ccb_str_append(&msg, "' declares input '");
-      ccb_str_append(&msg, t->inputs[j].name);
-      ccb_str_append(&msg, "' as both ");
-      ccb_str_append(&msg,
-        ccb_task_input_kind_name(t->inputs[first].kind));
-      ccb_str_append(&msg, " and ");
-      ccb_str_append(&msg,
+      ccb_str_appendf(&msg, "task '%s' declares input '%s' as both "
+        "%s and %s", t->id, t->inputs[j].name,
+        ccb_task_input_kind_name(t->inputs[first].kind),
         ccb_task_input_kind_name(t->inputs[j].kind));
       ccb_graph_diag(diags, "CCB-E1013", msg.buf);
       ccb_str_free(&msg);
@@ -279,13 +272,7 @@ static int ccb_check_dup_inputs(ccb_task *t, ccb_diag_list *diags) {
 static int ccb_check_dup_outputs(ccb_task *t, ccb_diag_list *diags) {
   int errors = 0;
   for (size_t j = 1; j < t->outputs_count; j++) {
-    int seen = 0;
-    for (size_t k = 0; k < j; k++) {
-      if (strcmp(t->outputs[k], t->outputs[j]) == 0) {
-        seen = 1;
-      }
-    }
-    if (!seen) {
+    if (ccb_strs_earlier(t->outputs, j) == (size_t)-1) {
       continue;
     }
     ccb_vdiag_task(diags, "CCB-E1013", t->id,
@@ -298,7 +285,7 @@ static int ccb_check_dup_outputs(ccb_task *t, ccb_diag_list *diags) {
 // A SOURCE input that is also the task's own output: the name would
 // mean both a project file and an artifact this task produces.
 // (A GENERATED input equal to its own output is caught by
-// ccb_check_outputs, which now names it as self-produced.)
+// ccb_check_outputs, which names it as self-produced.)
 // Returns the error count.
 static int ccb_check_input_output_clash(ccb_task *t,
     ccb_diag_list *diags) {
@@ -385,13 +372,9 @@ static int ccb_check_producer_deps(ccb_graph *g,
       }
       ccb_str msg;
       ccb_str_init(&msg);
-      ccb_str_append(&msg, "task '");
-      ccb_str_append(&msg, t->id);
-      ccb_str_append(&msg, "' has generated input '");
-      ccb_str_append(&msg, t->inputs[j].name);
-      ccb_str_append(&msg, "' produced by '");
-      ccb_str_append(&msg, p->id);
-      ccb_str_append(&msg, "', which it does not depend on");
+      ccb_str_appendf(&msg, "task '%s' has generated input '%s' "
+        "produced by '%s', which it does not depend on", t->id,
+        t->inputs[j].name, p->id);
       ccb_graph_diag(diags, "CCB-E1013", msg.buf);
       ccb_str_free(&msg);
       errors++;
@@ -399,7 +382,6 @@ static int ccb_check_producer_deps(ccb_graph *g,
   }
   return errors;
 }
-
 
 // Unknown dependency references. Returns the error count.
 static int ccb_check_dep_refs(ccb_graph *g, ccb_diag_list *diags) {
@@ -428,22 +410,14 @@ static int ccb_check_outputs(ccb_graph *g, ccb_diag_list *diags) {
       // Only compare against later tasks: each pair reports once.
       for (size_t k = i + 1; k < g->count; k++) {
         ccb_task *o = g->tasks[k];
-        if (o == t) {
-          continue;
-        }
         for (size_t m = 0; m < o->outputs_count; m++) {
           if (strcmp(o->outputs[m], t->outputs[j]) != 0) {
             continue;
           }
           ccb_str msg;
           ccb_str_init(&msg);
-          ccb_str_append(&msg, "tasks '");
-          ccb_str_append(&msg, t->id);
-          ccb_str_append(&msg, "' and '");
-          ccb_str_append(&msg, o->id);
-          ccb_str_append(&msg, "' both claim output '");
-          ccb_str_append(&msg, t->outputs[j]);
-          ccb_str_append(&msg, "'");
+          ccb_str_appendf(&msg, "tasks '%s' and '%s' both claim "
+            "output '%s'", t->id, o->id, t->outputs[j]);
           ccb_graph_diag(diags, "CCB-E1013", msg.buf);
           ccb_str_free(&msg);
           errors++;
@@ -454,7 +428,7 @@ static int ccb_check_outputs(ccb_graph *g, ccb_diag_list *diags) {
       if (t->inputs[j].kind != CCB_TASK_INPUT_GENERATED) {
         continue;
       }
-      if (ccb_has_producer(g, t, t->inputs[j].name)) {
+      if (ccb_find_producer(g, t, t->inputs[j].name) != NULL) {
         continue;
       }
       if (ccb_task_claims_output(t, t->inputs[j].name)) {
@@ -555,22 +529,28 @@ static int ccb_check_cycle(ccb_graph *g, ccb_diag_list *diags) {
   return found;
 }
 
+// True when an earlier task already has this task's id.
+static int ccb_task_id_dup(ccb_graph *g, size_t i) {
+  for (size_t j = 0; j < i; j++) {
+    if (strcmp(g->tasks[i]->id, g->tasks[j]->id) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 ccb_status ccb_graph_validate(ccb_graph *g, ccb_diag_list *diags) {
   int errors = 0;
   for (size_t i = 0; i < g->count; i++) {
-    for (size_t j = 0; j < i; j++) {
-      if (strcmp(g->tasks[i]->id, g->tasks[j]->id) != 0) {
-        continue;
-      }
-      ccb_str msg;
-      ccb_str_init(&msg);
-      ccb_str_append(&msg, "duplicate task id '");
-      ccb_str_append(&msg, g->tasks[i]->id);
-      ccb_str_append(&msg, "'");
-      ccb_graph_diag(diags, "CCB-E1012", msg.buf);
-      ccb_str_free(&msg);
-      errors++;
+    if (!ccb_task_id_dup(g, i)) {
+      continue;
     }
+    ccb_str msg;
+    ccb_str_init(&msg);
+    ccb_str_appendf(&msg, "duplicate task id '%s'", g->tasks[i]->id);
+    ccb_graph_diag(diags, "CCB-E1012", msg.buf);
+    ccb_str_free(&msg);
+    errors++;
   }
   errors += ccb_check_dup_decls(g, diags);
   errors += ccb_check_dep_refs(g, diags);
@@ -704,6 +684,59 @@ static void ccb_stamp_diags(ccb_diag_list *diags, size_t from,
   }
 }
 
+// Every task that has not run yet, after a failure: it never runs.
+static void ccb_cancel_pending(ccb_graph *g) {
+  for (size_t i = 0; i < g->count; i++) {
+    ccb_task *t = g->tasks[i];
+    if (t->state == CCB_TASK_WAITING || t->state == CCB_TASK_READY) {
+      t->state = CCB_TASK_CANCELLED;
+    }
+  }
+}
+
+// Run one READY task to DONE or FAILED. On failure, stamps the
+// task's diagnostics and cancels everything not yet run.
+static ccb_status ccb_run_task(ccb_graph *g, void *ctx, ccb_log *log,
+    ccb_diag_list *diags, ccb_task *t) {
+  t->state = CCB_TASK_RUNNING;
+  ccb_log_task_start(log, t->id);
+  long t0 = ccb_graph_now_ms();
+  // The skip reason is the last cache reason logged during this
+  // task's own run; clear any reason an earlier task left behind
+  // so a skip without its own reason reports none, not a stale one.
+  if (log != NULL) {
+    log->last_cache_reason = NULL;
+  }
+  size_t diag_before = diags != NULL ? diags->count : 0;
+  ccb_status rc = t->run != NULL ? t->run(ctx, t) : CCB_OK;
+  t->duration_ms = ccb_graph_now_ms() - t0;
+  if (rc == CCB_OK) {
+    t->state = CCB_TASK_DONE;
+    if (t->skipped && log != NULL) {
+      t->skip_reason = log->last_cache_reason;
+    }
+    ccb_log_task_done(log, t->id, t->duration_ms, t->skipped,
+      t->skip_reason);
+    return CCB_OK;
+  }
+  t->state = CCB_TASK_FAILED;
+  ccb_log_task_failed(log, t->id, t->duration_ms);
+  if (diags != NULL) {
+    ccb_stamp_diags(diags, diag_before, t->id);
+  }
+  ccb_cancel_pending(g);
+  return rc;
+}
+
+static int ccb_any_waiting(ccb_graph *g) {
+  for (size_t i = 0; i < g->count; i++) {
+    if (g->tasks[i]->state == CCB_TASK_WAITING) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 ccb_status ccb_graph_execute(ccb_graph *g, void *ctx, ccb_log *log,
     ccb_diag_list *diags) {
   if (ccb_graph_validate(g, diags) != CCB_OK) {
@@ -715,47 +748,14 @@ ccb_status ccb_graph_execute(ccb_graph *g, void *ctx, ccb_log *log,
     if (t == NULL) {
       break;
     }
-    t->state = CCB_TASK_RUNNING;
-    ccb_log_task_start(log, t->id);
-    long t0 = ccb_graph_now_ms();
-    // The skip reason is the last cache reason logged during this
-    // task's own run; clear any reason an earlier task left behind
-    // so a skip without its own reason reports none, not a stale one.
-    if (log != NULL) {
-      log->last_cache_reason = NULL;
-    }
-    size_t diag_before = diags != NULL ? diags->count : 0;
-    ccb_status rc = t->run != NULL ? t->run(ctx, t) : CCB_OK;
-    t->duration_ms = ccb_graph_now_ms() - t0;
-    if (rc == CCB_OK) {
-      t->state = CCB_TASK_DONE;
-      if (t->skipped && log != NULL) {
-        t->skip_reason = log->last_cache_reason;
-      }
-      ccb_log_task_done(log, t->id, t->duration_ms, t->skipped,
-        t->skip_reason);
-      continue;
-    }
-    t->state = CCB_TASK_FAILED;
-    ccb_log_task_failed(log, t->id, t->duration_ms);
-    if (diags != NULL) {
-      ccb_stamp_diags(diags, diag_before, t->id);
-    }
-    for (size_t i = 0; i < g->count; i++) {
-      ccb_task *rest = g->tasks[i];
-      if (rest->state == CCB_TASK_WAITING ||
-          rest->state == CCB_TASK_READY) {
-        rest->state = CCB_TASK_CANCELLED;
-      }
-    }
-    return rc;
-  }
-  for (size_t i = 0; i < g->count; i++) {
-    if (g->tasks[i]->state == CCB_TASK_WAITING) {
-      return CCB_ERR_CONFIG;
+    ccb_status rc = ccb_run_task(g, ctx, log, diags, t);
+    if (rc != CCB_OK) {
+      return rc;
     }
   }
-  return CCB_OK;
+  // Defensive: validation already rejects cycles and unknown deps,
+  // so no task should still be WAITING here.
+  return ccb_any_waiting(g) ? CCB_ERR_CONFIG : CCB_OK;
 }
 
 // ---------- affected tasks ----------
@@ -767,6 +767,32 @@ int ccb_graph_has_input(ccb_graph *g, const char *name) {
       if (strcmp(t->inputs[j].name, name) == 0) {
         return 1;
       }
+    }
+  }
+  return 0;
+}
+
+// True when t declares any of the changed inputs.
+static int ccb_task_names_input(ccb_task *t, const char **changed,
+    size_t n_changed) {
+  for (size_t i = 0; i < t->inputs_count; i++) {
+    for (size_t j = 0; j < n_changed; j++) {
+      if (strcmp(t->inputs[i].name, changed[j]) == 0) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+// True when any dependency of t is affected (aff indexed by
+// position in g->tasks).
+static int ccb_task_dep_affected(ccb_graph *g, ccb_task *t,
+    const unsigned char *aff) {
+  for (size_t i = 0; i < t->deps_count; i++) {
+    size_t di = ccb_graph_index(g, t->deps[i]);
+    if (di != (size_t)-1 && aff[di]) {
+      return 1;
     }
   }
   return 0;
@@ -785,24 +811,8 @@ ccb_status ccb_graph_affected(ccb_graph *g, const char **changed,
   for (size_t k = 0; k < norder; k++) {
     ccb_task *t = order[k];
     size_t ti = ccb_graph_index(g, t->id);
-    int hit = 0;
-    for (size_t i = 0; i < t->inputs_count && !hit; i++) {
-      for (size_t j = 0; j < n_changed; j++) {
-        if (strcmp(t->inputs[i].name, changed[j]) == 0) {
-          hit = 1;
-          break;
-        }
-      }
-    }
-    if (!hit) {
-      for (size_t i = 0; i < t->deps_count && !hit; i++) {
-        size_t di = ccb_graph_index(g, t->deps[i]);
-        if (di != (size_t)-1 && aff[di]) {
-          hit = 1;
-        }
-      }
-    }
-    aff[ti] = hit ? 1 : 0;
+    aff[ti] = ccb_task_names_input(t, changed, n_changed) ||
+      ccb_task_dep_affected(g, t, aff);
   }
   char **ids = NULL;
   size_t nids = 0;
@@ -827,6 +837,19 @@ ccb_status ccb_graph_affected(ccb_graph *g, const char **changed,
 }
 
 // ---------- summary + plan output ----------
+
+// A JSON array of strings: ["a","b"].
+static void ccb_json_str_list(ccb_str *out, char **items,
+    size_t count) {
+  ccb_str_append(out, "[");
+  for (size_t i = 0; i < count; i++) {
+    if (i > 0) {
+      ccb_str_append(out, ",");
+    }
+    ccb_json_escape(out, items[i]);
+  }
+  ccb_str_append(out, "]");
+}
 
 void ccb_graph_summary_json(ccb_graph *g, ccb_str *out) {
   ccb_task **order = NULL;
@@ -883,6 +906,31 @@ ccb_status ccb_graph_emit_plan_human(ccb_graph *g, FILE *f) {
   return CCB_OK;
 }
 
+// One task object of the build_plan event.
+static void ccb_json_plan_task(ccb_str *out, ccb_task *t) {
+  ccb_str_append(out, "{\"id\":");
+  ccb_json_escape(out, t->id);
+  ccb_str_append(out, ",\"type\":");
+  ccb_json_escape(out, t->type);
+  ccb_str_append(out, ",\"deps\":");
+  ccb_json_str_list(out, t->deps, t->deps_count);
+  ccb_str_append(out, ",\"inputs\":[");
+  for (size_t j = 0; j < t->inputs_count; j++) {
+    if (j > 0) {
+      ccb_str_append(out, ",");
+    }
+    ccb_str_append(out, "{\"name\":");
+    ccb_json_escape(out, t->inputs[j].name);
+    ccb_str_append(out, ",\"kind\":");
+    ccb_json_escape(out, ccb_task_input_kind_name(t->inputs[j].kind));
+    ccb_str_appendf(out, ",\"required\":%s}",
+      t->inputs[j].required ? "true" : "false");
+  }
+  ccb_str_append(out, "],\"outputs\":");
+  ccb_json_str_list(out, t->outputs, t->outputs_count);
+  ccb_str_append(out, "}");
+}
+
 ccb_status ccb_graph_emit_plan_json(ccb_graph *g, FILE *f) {
   ccb_task **order = NULL;
   size_t norder = 0;
@@ -893,42 +941,10 @@ ccb_status ccb_graph_emit_plan_json(ccb_graph *g, FILE *f) {
   ccb_str_init(&out);
   ccb_str_append(&out, "{\"event\":\"build_plan\",\"tasks\":[");
   for (size_t k = 0; k < norder; k++) {
-    ccb_task *t = order[k];
     if (k > 0) {
       ccb_str_append(&out, ",");
     }
-    ccb_str_append(&out, "{\"id\":");
-    ccb_json_escape(&out, t->id);
-    ccb_str_append(&out, ",\"type\":");
-    ccb_json_escape(&out, t->type);
-    ccb_str_append(&out, ",\"deps\":[");
-    for (size_t j = 0; j < t->deps_count; j++) {
-      if (j > 0) {
-        ccb_str_append(&out, ",");
-      }
-      ccb_json_escape(&out, t->deps[j]);
-    }
-    ccb_str_append(&out, "],\"inputs\":[");
-    for (size_t j = 0; j < t->inputs_count; j++) {
-      if (j > 0) {
-        ccb_str_append(&out, ",");
-      }
-      ccb_str_append(&out, "{\"name\":");
-      ccb_json_escape(&out, t->inputs[j].name);
-      ccb_str_append(&out, ",\"kind\":");
-      ccb_json_escape(&out,
-        ccb_task_input_kind_name(t->inputs[j].kind));
-      ccb_str_appendf(&out, ",\"required\":%s}",
-        t->inputs[j].required ? "true" : "false");
-    }
-    ccb_str_append(&out, "],\"outputs\":[");
-    for (size_t j = 0; j < t->outputs_count; j++) {
-      if (j > 0) {
-        ccb_str_append(&out, ",");
-      }
-      ccb_json_escape(&out, t->outputs[j]);
-    }
-    ccb_str_append(&out, "]}");
+    ccb_json_plan_task(&out, order[k]);
   }
   ccb_str_append(&out, "]}\n");
   fputs(out.buf != NULL ? out.buf : "", f);
@@ -971,14 +987,9 @@ ccb_status ccb_graph_emit_affected_json(ccb_graph *g,
   ccb_str_init(&out);
   ccb_str_append(&out, "{\"event\":\"affected\",\"input\":");
   ccb_json_escape(&out, changed);
-  ccb_str_append(&out, ",\"tasks\":[");
-  for (size_t k = 0; k < nids; k++) {
-    if (k > 0) {
-      ccb_str_append(&out, ",");
-    }
-    ccb_json_escape(&out, ids[k]);
-  }
-  ccb_str_append(&out, "]}\n");
+  ccb_str_append(&out, ",\"tasks\":");
+  ccb_json_str_list(&out, ids, nids);
+  ccb_str_append(&out, "}\n");
   fputs(out.buf != NULL ? out.buf : "", f);
   ccb_str_free(&out);
   ccb_free_str_array(ids, nids);

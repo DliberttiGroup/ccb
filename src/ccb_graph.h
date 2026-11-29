@@ -1,26 +1,19 @@
 // ccb_graph: the build task graph (DAG) engine — V2 §3 layer 3, §4.
 // A task is a unit of work with an explicit ID, type, declared inputs
-// and outputs, dependencies on other tasks, an execution state, a
-// cache policy, and a run function. The graph is validated (duplicate
-// IDs, unknown dependencies, unproduced inputs, cycles), planned
-// (topological order), and executed in order by a sequential executor.
-// The executor is deliberately sequential: parallel scheduling lives
-// in ccb_sched (Step 8), which replaces only the executor, not this
-// module. The sequential executor stays the correctness reference
-// and the default; the pipeline driver still calls it.
-//
-// What this module does NOT do: it knows nothing about Android, the
-// pipeline stages, or the cache. Callers (ccb_pipeline_graph) build a
-// graph of pipeline stages on top of it. It owns no global state: all
-// state lives in the ccb_graph the caller passes in.
+// and outputs, dependencies, execution state, cache policy, and run
+// function. The graph is validated, planned (topological order), and
+// executed in order by a sequential executor; parallel scheduling
+// lives in ccb_sched, which replaces only the executor. This module
+// knows nothing about Android, pipeline stages, or the cache:
+// callers (ccb_pipeline_graph) build a graph of pipeline stages on
+// top of it. It owns no global state.
 //
 // Inputs are logical names, not necessarily file paths. A SOURCE input
-// is a project file the task reads (validated on disk only by
-// ccb_graph_check_source_inputs, which callers run when it applies —
-// a build graph must not fail validation for an intermediate that a
-// later task has not produced yet). A GENERATED input must be claimed
+// is a project file the task reads; a GENERATED input must be claimed
 // as an output by another task in the graph, else validation fails
-// with CCB-E1013: an input with no producer is a missing input.
+// with CCB-E1013. ENV inputs are recorded by name only, so a signing
+// password variable is a declared input without leaking the secret
+// into the plan, the summary, or affected-task matching.
 //
 // Diagnostics: CCB-E1012 duplicate task ID, CCB-E1013 unknown
 // dependency / unproduced generated input / duplicate output /
@@ -60,9 +53,7 @@ typedef enum {
 
 // Input kind: SOURCE is a project file, GENERATED is produced by
 // another task in the graph, ENV is an environment variable read by
-// name (the value is never recorded, only the name, so a signing
-// password variable is a declared input without leaking the secret
-// into the plan, the summary, or affected-task matching).
+// name (the value is never recorded, only the name).
 typedef enum {
   CCB_TASK_INPUT_SOURCE = 0,
   CCB_TASK_INPUT_GENERATED,
@@ -131,10 +122,8 @@ ccb_task *ccb_graph_add_task(ccb_graph *g, const char *id,
   ccb_diag_list *diags);
 void ccb_task_add_input(ccb_task *t, const char *name,
   ccb_task_input_kind kind);
-// Declare an input with an explicit required flag. A required
-// SOURCE input must exist for ccb_graph_check_source_inputs; an
-// optional one may be absent. ccb_task_add_input is this with
-// required = 1.
+// Declare an input with an explicit required flag; ccb_task_add_input
+// is this with required = 1.
 void ccb_task_add_input_opt(ccb_task *t, const char *name,
   ccb_task_input_kind kind, int required);
 void ccb_task_add_output(ccb_task *t, const char *name);
@@ -146,11 +135,10 @@ void ccb_task_add_dep(ccb_task *t, const char *dep_id);
 // also the task's own output), unknown dependencies, duplicate
 // outputs, GENERATED inputs with no producer or whose producer the
 // consumer does not depend on (directly or transitively), and
-// cycles.
-// Reports every problem found (except the producer-dependency and
-// cycle checks, which need resolvable dependencies and are skipped
-// when any earlier check fails). Returns CCB_OK or CCB_ERR_CONFIG;
-// diags filled on failure.
+// cycles. Reports every problem found (except the producer-dependency
+// and cycle checks, which need resolvable dependencies and are
+// skipped when any earlier check fails). Returns CCB_OK or
+// CCB_ERR_CONFIG; diags filled on failure.
 ccb_status ccb_graph_validate(ccb_graph *g, ccb_diag_list *diags);
 
 // Check required SOURCE inputs against the filesystem. A missing
@@ -160,8 +148,6 @@ ccb_status ccb_graph_validate(ccb_graph *g, ccb_diag_list *diags);
 // run this only when the sources are expected to exist (the
 // pipeline does not: config load already rejects missing declared
 // paths, and its steps diagnose the rest with their own codes).
-ccb_status ccb_graph_check_source_inputs(ccb_graph *g,
-  ccb_diag_list *diags);
 ccb_status ccb_graph_check_source_inputs(ccb_graph *g,
   ccb_diag_list *diags);
 

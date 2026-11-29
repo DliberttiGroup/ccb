@@ -29,12 +29,40 @@ static ccb_status ccb_step_deps_only(ccb_pipe *p) {
   return ccb_step_deps(p, &ran);
 }
 
-static ccb_status ccb_task_deps(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_deps_only);
-}
+// Stage id -> step function, for every stage task whose run is just
+// "run this step". ccb_task_step looks the step up by task id, so
+// adding a stage means adding one table row and one builder call —
+// no new wrapper. Module tasks are not here: they need the module
+// name from the task id (ccb_task_module below).
+static const struct {
+  const char *id;
+  ccb_status (*step)(ccb_pipe *);
+} ccb_stage_steps[] = {
+  { "deps", ccb_step_deps_only },
+  { "libraries", ccb_step_libraries },
+  { "library", ccb_step_library },
+  { "merge-manifest", ccb_step_merge_manifest },
+  { "compile-res", ccb_step_compile_res },
+  { "link", ccb_step_link },
+  { "compile-code", ccb_step_code },
+  { "dex", ccb_step_dex },
+  { "dexcheck", ccb_step_dexcheck },
+  { "native", ccb_step_native },
+  { "package", ccb_step_package },
+  { "package-aab", ccb_step_package_aab },
+  { "align", ccb_step_align },
+  { "sign", ccb_step_sign },
+  { "verify", ccb_step_verify },
+};
 
-static ccb_status ccb_task_libraries(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_libraries);
+static ccb_status ccb_task_step(void *ctx, ccb_task *t) {
+  for (size_t i = 0; i < sizeof(ccb_stage_steps) /
+      sizeof(*ccb_stage_steps); i++) {
+    if (strcmp(ccb_stage_steps[i].id, t->id) == 0) {
+      return ccb_run_step(ctx, t, ccb_stage_steps[i].step);
+    }
+  }
+  return CCB_ERR_CONFIG;
 }
 
 // One module's graph task ("module-<name>"): build exactly that
@@ -52,8 +80,7 @@ static ccb_status ccb_task_module(void *ctx, ccb_task *t) {
   int before = p->steps_skipped;
   ccb_str key;
   ccb_str_init(&key);
-  ccb_str_append(&key, "module-");
-  ccb_str_append(&key, m->name);
+  ccb_str_appendf(&key, "module-%s", m->name);
   ccb_status rc = ccb_build_module_at(p, m, p->modules_dir, NULL,
     key.buf, "module", 1);
   ccb_str_free(&key);
@@ -61,58 +88,6 @@ static ccb_status ccb_task_module(void *ctx, ccb_task *t) {
     t->skipped = 1;
   }
   return rc;
-}
-
-static ccb_status ccb_task_merge_manifest(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_merge_manifest);
-}
-
-static ccb_status ccb_task_compile_res(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_compile_res);
-}
-
-static ccb_status ccb_task_link(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_link);
-}
-
-static ccb_status ccb_task_code(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_code);
-}
-
-static ccb_status ccb_task_dex(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_dex);
-}
-
-static ccb_status ccb_task_dexcheck(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_dexcheck);
-}
-
-static ccb_status ccb_task_native(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_native);
-}
-
-static ccb_status ccb_task_package(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_package);
-}
-
-static ccb_status ccb_task_package_aab(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_package_aab);
-}
-
-static ccb_status ccb_task_align(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_align);
-}
-
-static ccb_status ccb_task_sign(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_sign);
-}
-
-static ccb_status ccb_task_verify(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_verify);
-}
-
-static ccb_status ccb_task_library(void *ctx, ccb_task *t) {
-  return ccb_run_step(ctx, t, ccb_step_library);
 }
 
 // ---------- builder ----------
@@ -123,6 +98,18 @@ typedef struct {
   const char *prev; // previous task ID in the linear chain
   int failed;
 } ccb_graph_builder;
+
+// The two GENERATED inputs every task consumes: the project model
+// (stage 0's config) and the resolved toolchain (stage 0 resolves
+// the SDK — aapt2, d8/R8, kotlinc, java, zipalign, apksigner,
+// cmake/NDK — and every step invokes at least one of those tools,
+// so a toolchain change invalidates the whole graph in
+// affected-task terms, exactly like a config change).
+static void ccb_gb_model_inputs(ccb_task *t) {
+  ccb_task_add_input(t, "project-model",
+    CCB_TASK_INPUT_GENERATED);
+  ccb_task_add_input(t, "toolchain", CCB_TASK_INPUT_GENERATED);
+}
 
 // Add a task chained after the previous one, consuming the
 // project model. Returns NULL (and marks the builder failed) when
@@ -135,14 +122,7 @@ static ccb_task *ccb_gb_add(ccb_graph_builder *b, const char *id,
     b->failed = 1;
     return NULL;
   }
-  ccb_task_add_input(t, "project-model",
-    CCB_TASK_INPUT_GENERATED);
-  // Every task also consumes the resolved toolchain: stage 0
-  // resolves the SDK (aapt2, d8/R8, kotlinc, java, zipalign,
-  // apksigner, cmake/NDK), and every step invokes at least one of
-  // those tools, so a toolchain change invalidates the whole graph
-  // in affected-task terms, exactly like a config change.
-  ccb_task_add_input(t, "toolchain", CCB_TASK_INPUT_GENERATED);
+  ccb_gb_model_inputs(t);
   if (b->prev != NULL) {
     ccb_task_add_dep(t, b->prev);
   }
@@ -150,19 +130,25 @@ static ccb_task *ccb_gb_add(ccb_graph_builder *b, const char *id,
   return t;
 }
 
-static void ccb_gb_source(ccb_task *t, const char *path) {
-  if (t == NULL || path == NULL) {
+// Declare a named input once. Config lists may repeat a name (the
+// same AAR twice, a java_extra dir equal to the java dir); the graph
+// engine rejects duplicate declarations, so the builder declares
+// each input once.
+static void ccb_gb_input_once(ccb_task *t, const char *name,
+    ccb_task_input_kind kind) {
+  if (t == NULL || name == NULL) {
     return;
   }
-  // Config lists may repeat a path (the same AAR twice, a java_extra
-  // dir equal to the java dir); the graph engine rejects duplicate
-  // declarations, so the builder declares each source input once.
   for (size_t i = 0; i < t->inputs_count; i++) {
-    if (strcmp(t->inputs[i].name, path) == 0) {
+    if (strcmp(t->inputs[i].name, name) == 0) {
       return;
     }
   }
-  ccb_task_add_input(t, path, CCB_TASK_INPUT_SOURCE);
+  ccb_task_add_input(t, name, kind);
+}
+
+static void ccb_gb_source(ccb_task *t, const char *path) {
+  ccb_gb_input_once(t, path, CCB_TASK_INPUT_SOURCE);
 }
 
 static void ccb_gb_gen(ccb_task *t, const char *name) {
@@ -175,15 +161,7 @@ static void ccb_gb_gen(ccb_task *t, const char *name) {
 // recorded; only the name enters the graph, so password variables
 // stay secret while still invalidating the task when they change.
 static void ccb_gb_env(ccb_task *t, const char *name) {
-  if (t == NULL || name == NULL) {
-    return;
-  }
-  for (size_t i = 0; i < t->inputs_count; i++) {
-    if (strcmp(t->inputs[i].name, name) == 0) {
-      return;
-    }
-  }
-  ccb_task_add_input(t, name, CCB_TASK_INPUT_ENV);
+  ccb_gb_input_once(t, name, CCB_TASK_INPUT_ENV);
 }
 
 static void ccb_gb_out(ccb_task *t, const char *name) {
@@ -208,8 +186,7 @@ static void ccb_gb_dep_once(ccb_task *t, const char *dep_id) {
 
 // The per-module output name for module <name>.
 static void ccb_gb_module_out(ccb_str *s, const char *name) {
-  ccb_str_append(s, "module-aar-");
-  ccb_str_append(s, name);
+  ccb_str_appendf(s, "module-aar-%s", name);
 }
 
 // Declare every module AAR as a GENERATED input of t.
@@ -248,7 +225,7 @@ static void ccb_gb_dep_modules(ccb_graph_builder *b, ccb_task *t) {
 static ccb_task *ccb_gb_deps(ccb_graph_builder *b,
     const ccb_resolved *resolved) {
   ccb_task *t = ccb_gb_add(b, "deps", "aar",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_deps);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   for (size_t i = 0; i < resolved->aars_count; i++) {
     ccb_gb_source(t, resolved->aars[i]);
   }
@@ -256,63 +233,63 @@ static ccb_task *ccb_gb_deps(ccb_graph_builder *b,
   return t;
 }
 
+// One module task ("module-<name>", output "module-aar-<name>").
+// Modules are siblings, not a chain: each depends on deps +
+// libraries (its classpath needs the declared and library AAR
+// classes) and on its own upstream modules, so independent modules
+// fan out and a module rebuilds only when its own inputs or an
+// upstream module changes. The chain continues from the last module
+// task (or "libraries" when there are none), so downstream tasks
+// still follow in plan order; merge-manifest additionally depends
+// on every module task (ccb_gb_dep_modules), the fan-in join.
+static ccb_task *ccb_gb_module(ccb_graph_builder *b,
+    ccb_module *m) {
+  ccb_str id;
+  ccb_str_init(&id);
+  ccb_str_appendf(&id, "module-%s", m->name);
+  ccb_task *t = ccb_graph_add_task(b->g, id.buf, "module",
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_module, b->diags);
+  ccb_str_free(&id);
+  if (t == NULL) {
+    b->failed = 1;
+    return NULL;
+  }
+  ccb_gb_model_inputs(t);
+  ccb_task_add_dep(t, "deps");
+  ccb_task_add_dep(t, "libraries");
+  for (size_t j = 0; j < m->depends_count; j++) {
+    ccb_str dep;
+    ccb_str_init(&dep);
+    ccb_str_appendf(&dep, "module-%s", m->depends[j]);
+    ccb_task_add_dep(t, dep.buf);
+    ccb_str_free(&dep);
+  }
+  ccb_gb_source(t, m->dir);
+  ccb_str out;
+  ccb_str_init(&out);
+  ccb_gb_module_out(&out, m->name);
+  ccb_gb_out(t, out.buf);
+  ccb_str_free(&out);
+  b->prev = t->id;
+  return t;
+}
+
 static void ccb_gb_app(ccb_graph_builder *b, const ccb_config *cfg,
     const ccb_resolved *resolved, int aab) {
   ccb_gb_deps(b, resolved);
   ccb_task *t = ccb_gb_add(b, "libraries", "library",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_libraries);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   for (size_t i = 0; i < cfg->libraries_count; i++) {
     ccb_gb_source(t, cfg->libraries[i].dir);
   }
   ccb_gb_out(t, "library-aars");
-  // One task per module ("module-<name>", output
-  // "module-aar-<name>"), in config order. Modules are siblings,
-  // not a chain: each depends on deps + libraries (its classpath
-  // needs the declared and library AAR classes) and on its own
-  // upstream modules, so independent modules fan out and a module
-  // rebuilds only when its own inputs or an upstream module
-  // changes. With no modules there is no module task at all. The
-  // chain continues from the last module task (or "libraries"
-  // when there are none), so downstream tasks still follow in
-  // plan order; merge-manifest additionally depends on every
-  // module task (ccb_gb_dep_modules), the fan-in join.
   for (size_t i = 0; i < cfg->modules_count; i++) {
-    ccb_module *m = &cfg->modules[i];
-    ccb_str id;
-    ccb_str_init(&id);
-    ccb_str_append(&id, "module-");
-    ccb_str_append(&id, m->name);
-    t = ccb_graph_add_task(b->g, id.buf, "module",
-      CCB_TASK_CACHE_FINGERPRINT, ccb_task_module, b->diags);
-    ccb_str_free(&id);
-    if (t == NULL) {
-      b->failed = 1;
+    if (ccb_gb_module(b, &cfg->modules[i]) == NULL) {
       return;
     }
-    ccb_task_add_input(t, "project-model",
-      CCB_TASK_INPUT_GENERATED);
-    ccb_task_add_input(t, "toolchain",
-      CCB_TASK_INPUT_GENERATED);
-    ccb_task_add_dep(t, "deps");
-    ccb_task_add_dep(t, "libraries");
-    for (size_t j = 0; j < m->depends_count; j++) {
-      ccb_str dep;
-      ccb_str_init(&dep);
-      ccb_str_append(&dep, "module-");
-      ccb_str_append(&dep, m->depends[j]);
-      ccb_task_add_dep(t, dep.buf);
-      ccb_str_free(&dep);
-    }
-    ccb_gb_source(t, m->dir);
-    ccb_str out;
-    ccb_str_init(&out);
-    ccb_gb_module_out(&out, m->name);
-    ccb_gb_out(t, out.buf);
-    ccb_str_free(&out);
-    b->prev = t->id;
   }
   t = ccb_gb_add(b, "merge-manifest", "manifest",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_merge_manifest);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   ccb_gb_source(t, cfg->manifest);
   ccb_gb_gen(t, "aar-extracted");
   ccb_gb_gen(t, "library-aars");
@@ -320,20 +297,20 @@ static void ccb_gb_app(ccb_graph_builder *b, const ccb_config *cfg,
   ccb_gb_dep_modules(b, t);
   ccb_gb_out(t, "merged-manifest");
   t = ccb_gb_add(b, "compile-res", "aapt2",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_compile_res);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   ccb_gb_source(t, cfg->res);
   ccb_gb_gen(t, "aar-extracted");
   ccb_gb_gen(t, "library-aars");
   ccb_gb_module_aars(t, cfg);
   ccb_gb_out(t, "compiled-res");
   t = ccb_gb_add(b, "link", "aapt2",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_link);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   ccb_gb_gen(t, "compiled-res");
   ccb_gb_gen(t, "merged-manifest");
   ccb_gb_out(t, "linked-apk");
   ccb_gb_out(t, "r-java");
   t = ccb_gb_add(b, "compile-code", "kotlin",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_code);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   ccb_gb_gen(t, "r-java");
   ccb_gb_source(t, cfg->kotlin_dir);
   ccb_gb_source(t, cfg->java_dir);
@@ -354,7 +331,7 @@ static void ccb_gb_app(ccb_graph_builder *b, const ccb_config *cfg,
   ccb_gb_module_aars(t, cfg);
   ccb_gb_out(t, "classes");
   t = ccb_gb_add(b, "dex", "dex",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_dex);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   ccb_gb_gen(t, "classes");
   ccb_gb_gen(t, "aar-extracted");
   ccb_gb_module_aars(t, cfg);
@@ -369,10 +346,10 @@ static void ccb_gb_app(ccb_graph_builder *b, const ccb_config *cfg,
   }
   ccb_gb_out(t, "dex");
   t = ccb_gb_add(b, "dexcheck", "dexcheck",
-    CCB_TASK_CACHE_ALWAYS_RUN, ccb_task_dexcheck);
+    CCB_TASK_CACHE_ALWAYS_RUN, ccb_task_step);
   ccb_gb_gen(t, "dex");
   t = ccb_gb_add(b, "native", "native",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_native);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   // The step returns at once without reading anything when there
   // is no [ndk] section, and reads CMakeLists.txt only for a
   // [cmake] build: declare each file only when the step reads it.
@@ -387,10 +364,10 @@ static void ccb_gb_app(ccb_graph_builder *b, const ccb_config *cfg,
   ccb_gb_out(t, "native-libs");
   if (aab) {
     t = ccb_gb_add(b, "package-aab", "package",
-      CCB_TASK_CACHE_FINGERPRINT, ccb_task_package_aab);
+      CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   } else {
     t = ccb_gb_add(b, "package", "package",
-      CCB_TASK_CACHE_FINGERPRINT, ccb_task_package);
+      CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   }
   ccb_gb_gen(t, "linked-apk");
   ccb_gb_gen(t, "dex");
@@ -399,12 +376,12 @@ static void ccb_gb_app(ccb_graph_builder *b, const ccb_config *cfg,
   ccb_gb_out(t, "unsigned-artifact");
   if (!aab) {
     t = ccb_gb_add(b, "align", "zipalign",
-      CCB_TASK_CACHE_FINGERPRINT, ccb_task_align);
+      CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
     ccb_gb_gen(t, "unsigned-artifact");
     ccb_gb_out(t, "aligned-artifact");
   }
   t = ccb_gb_add(b, "sign", "apksigner",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_sign);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   ccb_gb_gen(t, aab ? "unsigned-artifact" : "aligned-artifact");
   // Signing reads the keystore file (its hash is fingerprinted)
   // and, for release builds, the two password variables by name.
@@ -421,7 +398,7 @@ static void ccb_gb_app(ccb_graph_builder *b, const ccb_config *cfg,
   }
   ccb_gb_out(t, "signed-artifact");
   t = ccb_gb_add(b, "verify", "verify",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_verify);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   ccb_gb_gen(t, "signed-artifact");
 }
 
@@ -429,7 +406,7 @@ static void ccb_gb_library(ccb_graph_builder *b,
     const ccb_resolved *resolved) {
   ccb_gb_deps(b, resolved);
   ccb_task *t = ccb_gb_add(b, "library", "library",
-    CCB_TASK_CACHE_FINGERPRINT, ccb_task_library);
+    CCB_TASK_CACHE_FINGERPRINT, ccb_task_step);
   ccb_gb_gen(t, "aar-extracted");
   ccb_gb_out(t, "library-aar");
 }
