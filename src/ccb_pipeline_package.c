@@ -25,9 +25,9 @@
 
 // ---------- package ----------
 
-static int ccb_name_seen(char **names, size_t count, const char *name) {
-  for (size_t i = 0; i < count; i++) {
-    if (strcmp(names[i], name) == 0) {
+static int ccb_name_seen(const ccb_strlist *names, const char *name) {
+  for (size_t i = 0; i < names->n; i++) {
+    if (strcmp(names->v[i], name) == 0) {
       return 1;
     }
   }
@@ -37,11 +37,17 @@ static int ccb_name_seen(char **names, size_t count, const char *name) {
 // Map a link-output entry name to its AAB archive name. APK builds keep
 // names verbatim and never call this.
 static char *ccb_aab_entry_name(const char *name) {
-  if (strcmp(name, "AndroidManifest.xml") == 0) {
-    return ccb_xstrdup("base/manifest/AndroidManifest.xml");
-  }
-  if (strcmp(name, "resources.pb") == 0) {
-    return ccb_xstrdup("base/resources.pb");
+  static const struct {
+    const char *from;
+    const char *to;
+  } renamed[] = {
+    { "AndroidManifest.xml", "base/manifest/AndroidManifest.xml" },
+    { "resources.pb", "base/resources.pb" },
+  };
+  for (size_t i = 0; i < sizeof(renamed) / sizeof(*renamed); i++) {
+    if (strcmp(name, renamed[i].from) == 0) {
+      return ccb_xstrdup(renamed[i].to);
+    }
   }
   ccb_str s;
   ccb_str_init(&s);
@@ -70,42 +76,28 @@ static void ccb_pkg_ctx_init(ccb_pkg_ctx *c, ccb_pipe *p, int is_aab) {
 }
 
 static void ccb_pkg_ctx_free(ccb_pkg_ctx *c) {
-  ccb_free_str_array(c->dex_files, c->ndex);
-  ccb_free_str_array(c->asset_paths, c->nassets);
-  ccb_free_str_array(c->asset_names, c->nassets);
-  ccb_free_str_array(c->so_paths, c->nso);
-  ccb_free_str_array(c->so_names, c->nso);
+  ccb_strlist_free(&c->dex_files);
+  ccb_strlist_free(&c->asset_paths);
+  ccb_strlist_free(&c->asset_names);
+  ccb_strlist_free(&c->so_paths);
+  ccb_strlist_free(&c->so_names);
 }
 
 static void ccb_pkg_push_asset(ccb_pkg_ctx *c, char *path, char *name) {
-  if (c->nassets == c->assets_cap) {
-    size_t ncap = c->assets_cap == 0 ? 16 : c->assets_cap * 2;
-    c->asset_paths = ccb_xrealloc(c->asset_paths, ncap * sizeof(*c->asset_paths));
-    c->asset_names = ccb_xrealloc(c->asset_names, ncap * sizeof(*c->asset_names));
-    c->assets_cap = ncap;
-  }
-  c->asset_paths[c->nassets] = path;
-  c->asset_names[c->nassets] = name;
-  c->nassets++;
+  ccb_strlist_push(&c->asset_paths, path);
+  ccb_strlist_push(&c->asset_names, name);
 }
 
 static void ccb_pkg_push_so(ccb_pkg_ctx *c, char *path, char *name) {
-  if (c->nso == c->so_cap) {
-    size_t ncap = c->so_cap == 0 ? 16 : c->so_cap * 2;
-    c->so_paths = ccb_xrealloc(c->so_paths, ncap * sizeof(*c->so_paths));
-    c->so_names = ccb_xrealloc(c->so_names, ncap * sizeof(*c->so_names));
-    c->so_cap = ncap;
-  }
-  c->so_paths[c->nso] = path;
-  c->so_names[c->nso] = name;
-  c->nso++;
+  ccb_strlist_push(&c->so_paths, path);
+  ccb_strlist_push(&c->so_names, name);
 }
 
 // Record one native library, flagging a duplicate archive name. A
 // duplicate keeps the first entry; the conflict name is kept for the
 // diagnostic (the last duplicate wins, as before).
 static void ccb_pkg_add_so(ccb_pkg_ctx *c, char *path, char *name) {
-  if (ccb_name_seen(c->so_names, c->nso, name)) {
+  if (ccb_name_seen(&c->so_names, name)) {
     c->so_conflict = 1;
     c->so_conflict_name = name;
     free(path);
@@ -137,7 +129,7 @@ static char *ccb_pkg_so_name(ccb_pkg_ctx *c, const char *abi,
 // with the same archive name (app assets win). Takes ownership of
 // path and name on either outcome.
 static void ccb_pkg_add_aar_asset(ccb_pkg_ctx *c, char *path, char *name) {
-  if (!ccb_name_seen(c->asset_names, c->nassets, name)) {
+  if (!ccb_name_seen(&c->asset_names, name)) {
     ccb_pkg_push_asset(c, path, name);
     return;
   }
@@ -158,12 +150,12 @@ static void ccb_pkg_collect_assets(ccb_pkg_ctx *c) {
     }
     free(files);
   }
-  for (size_t ai = 0; ai < p->aar_assets_count; ai++) {
+  for (size_t ai = 0; ai < p->aar_assets_dirs.n; ai++) {
     char **files = NULL;
     size_t nfiles = 0;
-    ccb_collect_files(p->aar_assets_dirs[ai], NULL, &files, &nfiles);
+    ccb_collect_files(p->aar_assets_dirs.v[ai], NULL, &files, &nfiles);
     for (size_t i = 0; i < nfiles; i++) {
-      const char *rel = files[i] + strlen(p->aar_assets_dirs[ai]) + 1;
+      const char *rel = files[i] + strlen(p->aar_assets_dirs.v[ai]) + 1;
       ccb_pkg_add_aar_asset(c, files[i], ccb_pkg_asset_name(c, rel));
     }
     free(files);
@@ -188,10 +180,10 @@ static void ccb_pkg_collect_so(ccb_pkg_ctx *c) {
     free(files);
     free(abi_dir);
   }
-  for (size_t ai = 0; ai < p->aar_jni_count; ai++) {
+  for (size_t ai = 0; ai < p->aar_jni_dirs.n; ai++) {
     char **all = NULL;
     size_t nall = 0;
-    ccb_collect_files(p->aar_jni_dirs[ai], ".so", &all, &nall);
+    ccb_collect_files(p->aar_jni_dirs.v[ai], ".so", &all, &nall);
     for (size_t i = 0; i < nall; i++) {
       // Path: <jni>/<abi>/<file>.so -> abi is the parent dir name.
       char *parent = ccb_dirname(all[i]);
@@ -227,23 +219,23 @@ static int ccb_pkg_fingerprint(ccb_pkg_ctx *c, char **fp_out,
   } else if (ccb_fp_add_file(p, &b, c->link_src) != 0) {
     failed = 1;
   }
-  for (size_t i = 0; i < c->ndex && !failed; i++) {
-    char *base = ccb_basename(c->dex_files[i]);
+  for (size_t i = 0; i < c->dex_files.n && !failed; i++) {
+    char *base = ccb_basename(c->dex_files.v[i]);
     ccb_fp_add(&b, base, "");
     free(base);
-    if (ccb_fp_add_file(p, &b, c->dex_files[i]) != 0) {
+    if (ccb_fp_add_file(p, &b, c->dex_files.v[i]) != 0) {
       failed = 1;
     }
   }
-  for (size_t i = 0; i < c->nassets && !failed; i++) {
-    ccb_fp_add(&b, c->asset_names[i], "");
-    if (ccb_fp_add_file(p, &b, c->asset_paths[i]) != 0) {
+  for (size_t i = 0; i < c->asset_paths.n && !failed; i++) {
+    ccb_fp_add(&b, c->asset_names.v[i], "");
+    if (ccb_fp_add_file(p, &b, c->asset_paths.v[i]) != 0) {
       failed = 1;
     }
   }
-  for (size_t i = 0; i < c->nso && !failed; i++) {
-    ccb_fp_add(&b, c->so_names[i], "");
-    if (ccb_fp_add_file(p, &b, c->so_paths[i]) != 0) {
+  for (size_t i = 0; i < c->so_paths.n && !failed; i++) {
+    ccb_fp_add(&b, c->so_names.v[i], "");
+    if (ccb_fp_add_file(p, &b, c->so_paths.v[i]) != 0) {
       failed = 1;
     }
   }
@@ -320,8 +312,8 @@ static ccb_status ccb_pkg_write(ccb_pkg_ctx *c) {
   }
   ccb_status wrc = ccb_pkg_write_linked(c, &w, linked);
   ccb_zip_close(linked);
-  for (size_t i = 0; i < c->ndex && wrc == CCB_OK; i++) {
-    char *base = ccb_basename(c->dex_files[i]);
+  for (size_t i = 0; i < c->dex_files.n && wrc == CCB_OK; i++) {
+    char *base = ccb_basename(c->dex_files.v[i]);
     char *arc_name = base;
     ccb_str dex_name;
     if (c->is_aab) {
@@ -330,7 +322,7 @@ static ccb_status ccb_pkg_write(ccb_pkg_ctx *c) {
       ccb_str_append(&dex_name, base);
       arc_name = dex_name.buf;
     }
-    if (ccb_pkg_write_file(&w, arc_name, c->dex_files[i]) != CCB_OK) {
+    if (ccb_pkg_write_file(&w, arc_name, c->dex_files.v[i]) != CCB_OK) {
       wrc = CCB_ERR_BUILD;
     }
     if (c->is_aab) {
@@ -338,13 +330,13 @@ static ccb_status ccb_pkg_write(ccb_pkg_ctx *c) {
     }
     free(base);
   }
-  for (size_t i = 0; i < c->nassets && wrc == CCB_OK; i++) {
-    if (ccb_pkg_write_file(&w, c->asset_names[i], c->asset_paths[i]) != CCB_OK) {
+  for (size_t i = 0; i < c->asset_paths.n && wrc == CCB_OK; i++) {
+    if (ccb_pkg_write_file(&w, c->asset_names.v[i], c->asset_paths.v[i]) != CCB_OK) {
       wrc = CCB_ERR_BUILD;
     }
   }
-  for (size_t i = 0; i < c->nso && wrc == CCB_OK; i++) {
-    if (ccb_pkg_write_file(&w, c->so_names[i], c->so_paths[i]) != CCB_OK) {
+  for (size_t i = 0; i < c->so_paths.n && wrc == CCB_OK; i++) {
+    if (ccb_pkg_write_file(&w, c->so_names.v[i], c->so_paths.v[i]) != CCB_OK) {
       wrc = CCB_ERR_BUILD;
     }
   }
@@ -386,7 +378,7 @@ static ccb_status ccb_package_format(ccb_pipe *p, int is_aab) {
   ccb_pkg_ctx c;
   ccb_pkg_ctx_init(&c, p, is_aab);
   if (ccb_path_is_dir(p->dex_dir)) {
-    ccb_collect_files(p->dex_dir, ".dex", &c.dex_files, &c.ndex);
+    ccb_collect_files(p->dex_dir, ".dex", &c.dex_files.v, &c.dex_files.n);
   }
   ccb_pkg_collect_assets(&c);
   ccb_pkg_collect_so(&c);

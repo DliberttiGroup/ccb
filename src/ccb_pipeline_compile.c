@@ -111,10 +111,11 @@ char *ccb_build_classpath(ccb_pipe *p) {
     ccb_str_append_c(&cp, ':');
     ccb_str_append(&cp, p->resolved.jars[i]);
   }
-  for (size_t i = 0; i < p->aar_class_jars_count; i++) {
+  for (size_t i = 0; i < p->aar_class_jars.n; i++) {
     ccb_str_append_c(&cp, ':');
-    ccb_str_append(&cp, p->aar_class_jars[i]);
+    ccb_str_append(&cp, p->aar_class_jars.v[i]);
   }
+
   return ccb_str_steal(&cp);
 }
 
@@ -137,18 +138,10 @@ void ccb_kotlinc_argv(ccb_pipe *p, ccb_argv *av, const char *out_dir,
   ccb_argv_push(av, "-cp");
   ccb_argv_push(av, cp);
   ccb_push_plugin_args(p, av);
-  for (size_t i = 0; i < nkt; i++) {
-    ccb_argv_push(av, kt[i]);
-  }
-  for (size_t i = 0; i < nrjava; i++) {
-    ccb_argv_push(av, rjava[i]);
-  }
-  for (size_t i = 0; i < nextra; i++) {
-    ccb_argv_push(av, extra[i]);
-  }
-  for (size_t i = 0; i < njava; i++) {
-    ccb_argv_push(av, java[i]);
-  }
+  ccb_argv_push_all(av, kt, nkt);
+  ccb_argv_push_all(av, rjava, nrjava);
+  ccb_argv_push_all(av, extra, nextra);
+  ccb_argv_push_all(av, java, njava);
 }
 
 // Run kotlinc over the source lists (via the daemon when enabled,
@@ -205,12 +198,8 @@ void ccb_javac_argv(ccb_pipe *p, ccb_argv *av, const char *out_dir,
   ccb_str_free(&jcp);
   ccb_argv_push(av, "-d");
   ccb_argv_push(av, out_dir);
-  for (size_t i = 0; i < nfirst; i++) {
-    ccb_argv_push(av, first[i]);
-  }
-  for (size_t i = 0; i < nsecond; i++) {
-    ccb_argv_push(av, second[i]);
-  }
+  ccb_argv_push_all(av, first, nfirst);
+  ccb_argv_push_all(av, second, nsecond);
 }
 
 // Run javac over the source lists. env is the JVM env from

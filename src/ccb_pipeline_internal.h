@@ -27,6 +27,17 @@
 #include <unistd.h>
 
 typedef struct {
+  char **v;
+  size_t n;
+  size_t cap;
+} ccb_strlist;
+
+// Push takes ownership of s (NULL is stored as NULL: the merge
+// lists use it for "manifest read from the zip").
+void ccb_strlist_push(ccb_strlist *l, char *s);
+void ccb_strlist_free(ccb_strlist *l);
+
+typedef struct {
   const ccb_build_opts *opts;
   ccb_log log;
   ccb_diag_list *diags;
@@ -53,49 +64,29 @@ typedef struct {
   char *linked_apk;
   char *linked_aab;
   char *unsigned_aab;
-  // AAR-derived inputs.
-  char **aar_res_dirs;
-  size_t aar_res_dirs_count;
-  size_t aar_res_dirs_cap;
-  // Parallel to aar_res_dirs: display names for resource-collision
-  // warnings ("app" never appears here; declared AARs use their path,
-  // modules and path libraries "module <name>" / "library <name>").
-  char **aar_res_names;
-  size_t aar_res_names_count;
-  size_t aar_res_names_cap;
-  char **aar_res_zips;
-  size_t aar_res_zips_count;
-  size_t aar_res_zips_cap;
-  char **aar_class_jars;
-  size_t aar_class_jars_count;
-  size_t aar_class_jars_cap;
-  char **aar_packages;
-  size_t aar_packages_count;
-  size_t aar_packages_cap;
-  char **aar_assets_dirs;
-  size_t aar_assets_count;
-  size_t aar_assets_cap;
-  char **aar_jni_dirs;
-  size_t aar_jni_count;
-  size_t aar_jni_cap;
+  // AAR-derived inputs. Parallel lists share an index where noted.
+  ccb_strlist aar_res_dirs;
+  // Display names for resource-collision warnings ("app" never
+  // appears here; declared AARs use their path, modules and path
+  // libraries "module <name>" / "library <name>").
+  ccb_strlist aar_res_names;
+  ccb_strlist aar_res_zips;
+  ccb_strlist aar_class_jars;
+  ccb_strlist aar_packages;
+  ccb_strlist aar_assets_dirs;
+  ccb_strlist aar_jni_dirs;
   // AARs the manifest merge sees, in merge order: resolved AARs first
   // (existing order), then built library-module AARs in topological
   // order. Without modules this is exactly the resolved AAR list.
-  char **merge_aar_paths;
-  size_t merge_aar_paths_count;
-  size_t merge_aar_paths_cap;
   // Parallel to merge_aar_paths: for a built module, the module
   // manifest source (the AAR manifest is a copy of it, so merge can
   // read it even in explain/dry-run mode before the AAR is built);
   // NULL for declared AARs (manifest read from the zip).
-  char **merge_aar_srcs;
-  size_t merge_aar_srcs_count;
-  size_t merge_aar_srcs_cap;
+  ccb_strlist merge_aar_paths;
+  ccb_strlist merge_aar_srcs;
   // Parallel to merge_aar_paths: display names for merge warnings
   // (declared AAR path, or "module <name>").
-  char **merge_aar_names;
-  size_t merge_aar_names_count;
-  size_t merge_aar_names_cap;
+  ccb_strlist merge_aar_names;
   // Library-module work area: intermediates/modules/<name>/.
   char *modules_dir;
   // Path-library work area: intermediates/libraries/<name>/.
@@ -192,14 +183,10 @@ typedef struct {
 } ccb_mod_plan;
 
 typedef struct {
-  char **kt;
-  size_t nkt;
-  char **java;
-  size_t njava;
-  char **rjava;
-  size_t nrjava;
-  char **up;
-  size_t nup;
+  ccb_strlist kt;
+  ccb_strlist java;
+  ccb_strlist rjava;
+  ccb_strlist up;
 } ccb_mod_srcs;
 
 typedef struct {
@@ -216,22 +203,19 @@ typedef struct {
   const char *fmt_label;
   const char *asset_prefix;
   const char *so_prefix;
-  char **dex_files;
-  size_t ndex;
-  char **asset_paths;
-  char **asset_names;
-  size_t nassets;
-  size_t assets_cap;
-  char **so_paths;
-  char **so_names;
-  size_t nso;
-  size_t so_cap;
+  ccb_strlist dex_files;
+  ccb_strlist asset_paths;
+  ccb_strlist asset_names;
+  ccb_strlist so_paths;
+  ccb_strlist so_names;
   int so_conflict;
   char *so_conflict_name;
 } ccb_pkg_ctx;
 
 void ccb_argv_push(ccb_argv *a, const char *s);
 void ccb_argv_pushf(ccb_argv *a, const char *fmt, long num);
+// Push every string in strs, in order.
+void ccb_argv_push_all(ccb_argv *a, char **strs, size_t n);
 void ccb_push_plugin_args(ccb_pipe *p, ccb_argv *av);
 void ccb_fp_add(ccb_fp_builder *b, const char *key, const char *val);
 void ccb_fp_addl(ccb_fp_builder *b, const char *key, long val);
@@ -240,21 +224,17 @@ void ccb_fp_free(ccb_fp_builder *b);
 // logical inputs were listed inline in three places each, so a fix
 // to one never reached the others. Each helper adds exactly the
 // keys the callers added before, in the same order, so fingerprints
-// are unchanged; the skip_missing flag preserves each caller's
-// deliberate planning-mode semantics (a missing file fails the
-// build, except where the caller skips it on a fresh tree).
+// are unchanged.
 // aapt2 tool versions: compile-res, link, module.
 void ccb_fp_add_aapt2_tools(ccb_pipe *p, ccb_fp_builder *b);
 // Kotlin tool versions: compile-code, module.
 void ccb_fp_add_kotlin_tools(ccb_pipe *p, ccb_fp_builder *b);
-// Declared jars by content hash: compile-code (skip_missing 1),
-// dex (0), module (0).
-void ccb_fp_add_declared_jars(ccb_pipe *p, ccb_fp_builder *b,
-  int *failed, int skip_missing);
-// AAR classes.jars by content hash: compile-code (skip_missing 1),
-// dex (skip iff explain/dry-run), module (1).
-void ccb_fp_add_aar_class_jars(ccb_pipe *p, ccb_fp_builder *b,
-  int *failed, int skip_missing);
+// Hash every jar in jars[0..count) into the fingerprint, in order.
+// With skip_missing, a jar that does not exist yet contributes
+// nothing (planning on a fresh tree); otherwise a missing jar fails
+// the fingerprint (*failed set). A pre-set *failed short-circuits.
+void ccb_fp_add_jars(ccb_pipe *p, ccb_fp_builder *b, int *failed,
+    int skip_missing, char **jars, size_t count);
 int ccb_fp_add_file(ccb_pipe *p, ccb_fp_builder *b, const char *path);
 void ccb_fp_add_plugins(ccb_pipe *p, ccb_fp_builder *b,
     int *failed);
@@ -263,8 +243,17 @@ ccb_status ccb_run_tool(ccb_pipe *p, const char *phase, const char *code, char *
     char *const env_extra[], const char *suggestion);
 ccb_status ccb_run_kotlinc(ccb_pipe *p, char *const argv[],
     char *const env_extra[], const char *suggestion);
-void ccb_push_str(char ***arr, size_t *count, size_t *cap, char *s);
 ccb_status ccb_step_deps(ccb_pipe *p, int *ran);
+// Basename of an AAR path without its extension ("foo" for
+// "dir/foo.aar"): the extraction directory name, shared by the deps
+// scan/extraction and the module/AAR name-clash check.
+char *ccb_aar_stem(const char *aar_path);
+// True when the file at path starts with the given magic bytes.
+// The validators for .class (CAFEBABE), .dex (dex magic + header),
+// .so (ELF) and signed APK/AAB (ZIP) all read the same first bytes;
+// a truncated or foreign file fails, so a skip never trusts it.
+int ccb_file_has_magic(const char *path,
+    const unsigned char *magic, size_t len);
 char *ccb_aar_manifest_text(const char *aar_path, int *failed);
 ccb_status ccb_step_merge_manifest(ccb_pipe *p);
 ccb_module *ccb_pipe_module(ccb_pipe *p, const char *name);

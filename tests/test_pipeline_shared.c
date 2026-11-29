@@ -51,20 +51,20 @@ int main(void) {
     char *aars[] = { "mod/classes.jar" };
     p.resolved.jars = jars;
     p.resolved.jars_count = 2;
-    p.aar_class_jars = aars;
-    p.aar_class_jars_count = 1;
+    p.aar_class_jars.v = aars;
+    p.aar_class_jars.n = 1;
     char *cp = ccb_build_classpath(&p);
     CHECK_STR_EQ(cp, "android.jar:libs/a.jar:libs/b.jar:mod/classes.jar");
     free(cp);
     p.resolved.jars_count = 0;
-    p.aar_class_jars_count = 0;
+    p.aar_class_jars.n = 0;
     cp = ccb_build_classpath(&p);
     CHECK_STR_EQ(cp, "android.jar");
     free(cp);
     p.resolved.jars = jars;
     p.resolved.jars_count = 2;
-    p.aar_class_jars = aars;
-    p.aar_class_jars_count = 1;
+    p.aar_class_jars.v = aars;
+    p.aar_class_jars.n = 1;
   }
 
   // aapt2 compile: identical for app and module.

@@ -145,34 +145,39 @@ int main(void) {
     p.resolved.jars_count = 2;
     int failed = 0;
     memset(&b, 0, sizeof(b));
-    ccb_fp_add_declared_jars(&p, &b, &failed, 1);
+    ccb_fp_add_jars(&p, &b, &failed, 1, p.resolved.jars,
+      p.resolved.jars_count);
     CHECK(failed == 0);
     CHECK(b.count == 1);
     CHECK(builder_has_key(&b, 0, "proj/j.jar"));
     ccb_fp_free(&b);
     memset(&b, 0, sizeof(b));
-    ccb_fp_add_declared_jars(&p, &b, &failed, 0);
+    ccb_fp_add_jars(&p, &b, &failed, 0, p.resolved.jars,
+      p.resolved.jars_count);
     CHECK(failed == 1);
     ccb_fp_free(&b);
     // A pre-set failure short-circuits: no keys are added.
     failed = 1;
     memset(&b, 0, sizeof(b));
-    ccb_fp_add_declared_jars(&p, &b, &failed, 0);
+    ccb_fp_add_jars(&p, &b, &failed, 0, p.resolved.jars,
+      p.resolved.jars_count);
     CHECK(b.count == 0);
     ccb_fp_free(&b);
     // AAR classes.jars follow the same rule.
     char *cls[] = { B("proj/k.jar"), B("proj/missing.jar") };
-    p.aar_class_jars = cls;
-    p.aar_class_jars_count = 2;
+    p.aar_class_jars.v = cls;
+    p.aar_class_jars.n = 2;
     failed = 0;
     memset(&b, 0, sizeof(b));
-    ccb_fp_add_aar_class_jars(&p, &b, &failed, 1);
+    ccb_fp_add_jars(&p, &b, &failed, 1, p.aar_class_jars.v,
+      p.aar_class_jars.n);
     CHECK(failed == 0);
     CHECK(b.count == 1);
     CHECK(builder_has_key(&b, 0, "proj/k.jar"));
     ccb_fp_free(&b);
     memset(&b, 0, sizeof(b));
-    ccb_fp_add_aar_class_jars(&p, &b, &failed, 0);
+    ccb_fp_add_jars(&p, &b, &failed, 0, p.aar_class_jars.v,
+      p.aar_class_jars.n);
     CHECK(failed == 1);
     ccb_fp_free(&b);
     ccb_cache_free(p.cache);

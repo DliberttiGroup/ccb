@@ -25,15 +25,6 @@
 
 // ---------- deps / AAR extraction ----------
 
-void ccb_push_str(char ***arr, size_t *count, size_t *cap, char *s) {
-  if (*count == *cap) {
-    size_t ncap = *cap == 0 ? 8 : *cap * 2;
-    *arr = ccb_xrealloc(*arr, ncap * sizeof(**arr));
-    *cap = ncap;
-  }
-  (*arr)[(*count)++] = s;
-}
-
 // True when a regular file exists and is non-empty.
 static int ccb_deps_file_nonempty(const char *path) {
   struct stat st;
@@ -49,11 +40,7 @@ static int ccb_deps_outputs_valid(ccb_pipe *p) {
     return 0;
   }
   for (size_t i = 0; i < p->resolved.aars_count; i++) {
-    char *base = ccb_basename(p->resolved.aars[i]);
-    char *dot = strrchr(base, '.');
-    if (dot != NULL) {
-      *dot = '\0';
-    }
+    char *base = ccb_aar_stem(p->resolved.aars[i]);
     char *dest = ccb_path_join(p->aar_dir, base);
     int ok = ccb_path_is_dir(dest);
     free(base);
@@ -62,23 +49,23 @@ static int ccb_deps_outputs_valid(ccb_pipe *p) {
       return 0;
     }
   }
-  for (size_t i = 0; i < p->aar_class_jars_count; i++) {
-    if (!ccb_deps_file_nonempty(p->aar_class_jars[i])) {
+  for (size_t i = 0; i < p->aar_class_jars.n; i++) {
+    if (!ccb_deps_file_nonempty(p->aar_class_jars.v[i])) {
       return 0;
     }
   }
-  for (size_t i = 0; i < p->aar_res_dirs_count; i++) {
-    if (!ccb_path_is_dir(p->aar_res_dirs[i])) {
+  for (size_t i = 0; i < p->aar_res_dirs.n; i++) {
+    if (!ccb_path_is_dir(p->aar_res_dirs.v[i])) {
       return 0;
     }
   }
-  for (size_t i = 0; i < p->aar_assets_count; i++) {
-    if (!ccb_path_is_dir(p->aar_assets_dirs[i])) {
+  for (size_t i = 0; i < p->aar_assets_dirs.n; i++) {
+    if (!ccb_path_is_dir(p->aar_assets_dirs.v[i])) {
       return 0;
     }
   }
-  for (size_t i = 0; i < p->aar_jni_count; i++) {
-    if (!ccb_path_is_dir(p->aar_jni_dirs[i])) {
+  for (size_t i = 0; i < p->aar_jni_dirs.n; i++) {
+    if (!ccb_path_is_dir(p->aar_jni_dirs.v[i])) {
       return 0;
     }
   }
@@ -93,12 +80,9 @@ ccb_status ccb_step_deps(ccb_pipe *p, int *ran) {
   // The manifest merge sees resolved AARs first; the module step
   // appends built library-module AARs after this.
   for (size_t i = 0; i < p->resolved.aars_count; i++) {
-    ccb_push_str(&p->merge_aar_paths, &p->merge_aar_paths_count,
-      &p->merge_aar_paths_cap, ccb_xstrdup(p->resolved.aars[i]));
-    ccb_push_str(&p->merge_aar_srcs, &p->merge_aar_srcs_count,
-      &p->merge_aar_srcs_cap, NULL);
-    ccb_push_str(&p->merge_aar_names, &p->merge_aar_names_count,
-      &p->merge_aar_names_cap, ccb_xstrdup(p->resolved.aars[i]));
+    ccb_strlist_push(&p->merge_aar_paths, ccb_xstrdup(p->resolved.aars[i]));
+    ccb_strlist_push(&p->merge_aar_srcs, NULL);
+    ccb_strlist_push(&p->merge_aar_names, ccb_xstrdup(p->resolved.aars[i]));
   }
   if (p->resolved.aars_count == 0) {
     if (p->opts->explain) {
@@ -108,11 +92,7 @@ ccb_status ccb_step_deps(ccb_pipe *p, int *ran) {
   }
   for (size_t i = 0; i < p->resolved.aars_count; i++) {
     const char *aar_path = p->resolved.aars[i];
-    char *base = ccb_basename(aar_path);
-    char *dot = strrchr(base, '.');
-    if (dot != NULL) {
-      *dot = '\0';
-    }
+    char *base = ccb_aar_stem(aar_path);
     char *dest = ccb_path_join(p->aar_dir, base);
     ccb_zip_archive *a = NULL;
     if (ccb_zip_open(aar_path, &a) != CCB_OK) {
@@ -144,7 +124,7 @@ ccb_status ccb_step_deps(ccb_pipe *p, int *ran) {
           text[len] = '\0';
           char *pkg = ccb_manifest_package(text);
           if (pkg != NULL) {
-            ccb_push_str(&p->aar_packages, &p->aar_packages_count, &p->aar_packages_cap, pkg);
+            ccb_strlist_push(&p->aar_packages, pkg);
           }
           free(text);
           free(data);
@@ -153,22 +133,17 @@ ccb_status ccb_step_deps(ccb_pipe *p, int *ran) {
     }
     ccb_zip_close(a);
     if (has_classes) {
-      ccb_push_str(&p->aar_class_jars, &p->aar_class_jars_count, &p->aar_class_jars_cap,
-        ccb_path_join(dest, "classes.jar"));
+      ccb_strlist_push(&p->aar_class_jars, ccb_path_join(dest, "classes.jar"));
     }
     if (has_res) {
-      ccb_push_str(&p->aar_res_dirs, &p->aar_res_dirs_count, &p->aar_res_dirs_cap,
-        ccb_path_join(dest, "res"));
-      ccb_push_str(&p->aar_res_names, &p->aar_res_names_count, &p->aar_res_names_cap,
-        ccb_xstrdup(aar_path));
+      ccb_strlist_push(&p->aar_res_dirs, ccb_path_join(dest, "res"));
+      ccb_strlist_push(&p->aar_res_names, ccb_xstrdup(aar_path));
     }
     if (has_assets) {
-      ccb_push_str(&p->aar_assets_dirs, &p->aar_assets_count, &p->aar_assets_cap,
-        ccb_path_join(dest, "assets"));
+      ccb_strlist_push(&p->aar_assets_dirs, ccb_path_join(dest, "assets"));
     }
     if (has_jni) {
-      ccb_push_str(&p->aar_jni_dirs, &p->aar_jni_count, &p->aar_jni_cap,
-        ccb_path_join(dest, "jni"));
+      ccb_strlist_push(&p->aar_jni_dirs, ccb_path_join(dest, "jni"));
     }
     free(base);
     free(dest);
@@ -216,11 +191,7 @@ ccb_status ccb_step_deps(ccb_pipe *p, int *ran) {
   }
   for (size_t i = 0; i < p->resolved.aars_count; i++) {
     const char *aar_path = p->resolved.aars[i];
-    char *base = ccb_basename(aar_path);
-    char *dot = strrchr(base, '.');
-    if (dot != NULL) {
-      *dot = '\0';
-    }
+    char *base = ccb_aar_stem(aar_path);
     char *dest = ccb_path_join(p->aar_dir, base);
     ccb_zip_archive *a = NULL;
     if (ccb_zip_open(aar_path, &a) != CCB_OK) {
@@ -313,12 +284,25 @@ char *ccb_aar_manifest_text(const char *aar_path, int *failed) {
   return text;
 }
 
+// Free the merge inputs: the AAR texts, the borrowed names array,
+// and the app manifest text. The names array borrows pipe strings,
+// so only the array itself is freed.
+static void ccb_merge_inputs_free(const char **texts, size_t n,
+    const char **names, char *app_text) {
+  for (size_t i = 0; i < n; i++) {
+    free((void *)texts[i]);
+  }
+  free(texts);
+  free(names);
+  free(app_text);
+}
+
 // Merge AAR manifests into the app manifest (requirement.md §5.2).
 // The merged manifest is what aapt2 link sees; the pre-merge app
 // manifest stays in the project for --explain/--dry-run inspection,
 // and the merged file is left under intermediates/ for inspection.
 ccb_status ccb_step_merge_manifest(ccb_pipe *p) {
-  if (p->merge_aar_paths_count == 0) {
+  if (p->merge_aar_paths.n == 0) {
     if (p->opts->explain) {
       printf("merge-manifest: skip (no AAR dependencies)\n");
     }
@@ -334,27 +318,27 @@ ccb_status ccb_step_merge_manifest(ccb_pipe *p) {
     free(merged_dir);
     return CCB_ERR_BUILD;
   }
-  const char **aar_texts = ccb_xcalloc(p->merge_aar_paths_count, sizeof(*aar_texts));
-  const char **aar_names = ccb_xcalloc(p->merge_aar_paths_count, sizeof(*aar_names));
-  for (size_t i = 0; i < p->merge_aar_paths_count; i++) {
-    aar_names[i] = p->merge_aar_names[i];
+  const char **aar_texts = ccb_xcalloc(p->merge_aar_paths.n, sizeof(*aar_texts));
+  const char **aar_names = ccb_xcalloc(p->merge_aar_paths.n, sizeof(*aar_names));
+  for (size_t i = 0; i < p->merge_aar_paths.n; i++) {
+    aar_names[i] = p->merge_aar_names.v[i];
   }
   int read_failed = 0;
-  for (size_t i = 0; i < p->merge_aar_paths_count; i++) {
+  for (size_t i = 0; i < p->merge_aar_paths.n; i++) {
     int failed = 0;
-    if (p->merge_aar_srcs[i] != NULL) {
+    if (p->merge_aar_srcs.v[i] != NULL) {
       // Built library module: the AAR manifest is a copy of the
       // module manifest, which always exists — so merge works in
       // explain/dry-run mode too, before the AAR is built.
       char *text = NULL;
       size_t len = 0;
-      if (ccb_read_file(p->merge_aar_srcs[i], &text, &len) != CCB_OK) {
+      if (ccb_read_file(p->merge_aar_srcs.v[i], &text, &len) != CCB_OK) {
         failed = 1;
       } else {
         aar_texts[i] = text;
       }
     } else {
-      aar_texts[i] = ccb_aar_manifest_text(p->merge_aar_paths[i], &failed);
+      aar_texts[i] = ccb_aar_manifest_text(p->merge_aar_paths.v[i], &failed);
     }
     if (failed) {
       read_failed = 1;
@@ -363,12 +347,7 @@ ccb_status ccb_step_merge_manifest(ccb_pipe *p) {
   }
   if (read_failed) {
     ccb_pipe_diag(p, "CCB-E3015", "merge-manifest", "cannot read AAR manifest");
-    for (size_t i = 0; i < p->merge_aar_paths_count; i++) {
-      free((void *)aar_texts[i]);
-    }
-    free(aar_texts);
-    free(aar_names);
-    free(app_text);
+    ccb_merge_inputs_free(aar_texts, p->merge_aar_paths.n, aar_names, app_text);
     free(merged_dir);
     return CCB_ERR_BUILD;
   }
@@ -378,8 +357,8 @@ ccb_status ccb_step_merge_manifest(ccb_pipe *p) {
   ccb_fp_builder b;
   memset(&b, 0, sizeof(b));
   ccb_fp_add(&b, "app-manifest", app_text);
-  for (size_t i = 0; i < p->merge_aar_paths_count; i++) {
-    ccb_fp_add(&b, p->merge_aar_paths[i], aar_texts[i] != NULL ? aar_texts[i] : "<absent>");
+  for (size_t i = 0; i < p->merge_aar_paths.n; i++) {
+    ccb_fp_add(&b, p->merge_aar_paths.v[i], aar_texts[i] != NULL ? aar_texts[i] : "<absent>");
   }
   p->merge_fp = ccb_cache_fingerprint((const char **)b.keys, (const char **)b.vals, b.count);
   ccb_fp_free(&b);
@@ -391,12 +370,7 @@ ccb_status ccb_step_merge_manifest(ccb_pipe *p) {
       printf("merge-manifest: skip (merge inputs unchanged)\n");
     }
     ccb_log_cache(&p->log, "merge-manifest", 1, "merge inputs unchanged");
-    for (size_t i = 0; i < p->merge_aar_paths_count; i++) {
-      free((void *)aar_texts[i]);
-    }
-    free(aar_texts);
-    free(aar_names);
-    free(app_text);
+    ccb_merge_inputs_free(aar_texts, p->merge_aar_paths.n, aar_names, app_text);
     free(merged_dir);
     return CCB_OK;
   }
@@ -406,17 +380,12 @@ ccb_status ccb_step_merge_manifest(ccb_pipe *p) {
   memset(&warns, 0, sizeof(warns));
   char *err = NULL;
   char *merged = ccb_manifest_merge(app_text, aar_texts, aar_names,
-      p->merge_aar_paths_count, &warns, &err);
+      p->merge_aar_paths.n, &warns, &err);
   for (size_t i = 0; i < warns.count; i++) {
     ccb_log_warning(&p->log, "%s", warns.msgs[i]);
   }
   ccb_manifest_warnings_free(&warns);
-  for (size_t i = 0; i < p->merge_aar_paths_count; i++) {
-    free((void *)aar_texts[i]);
-  }
-  free(aar_texts);
-  free(aar_names);
-  free(app_text);
+  ccb_merge_inputs_free(aar_texts, p->merge_aar_paths.n, aar_names, app_text);
   if (merged == NULL) {
     ccb_pipe_diag(p, "CCB-E3018", "merge-manifest", err != NULL ? err : "manifest merge failed");
     free(err);

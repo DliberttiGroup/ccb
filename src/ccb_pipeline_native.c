@@ -26,16 +26,31 @@
 // ---------- NDK native libs ----------
 
 static const char *ccb_abi_triple(const char *abi) {
-  if (strcmp(abi, "arm64-v8a") == 0) {
-    return "aarch64-linux-android";
-  }
-  if (strcmp(abi, "armeabi-v7a") == 0) {
-    return "armv7-linux-androideabi";
-  }
-  if (strcmp(abi, "x86_64") == 0) {
-    return "x86_64-linux-android";
+  static const struct {
+    const char *abi;
+    const char *triple;
+  } triples[] = {
+    { "arm64-v8a", "aarch64-linux-android" },
+    { "armeabi-v7a", "armv7-linux-androideabi" },
+    { "x86_64", "x86_64-linux-android" },
+    { "x86", "i686-linux-android" },
+  };
+  for (size_t i = 0; i < sizeof(triples) / sizeof(*triples); i++) {
+    if (strcmp(abi, triples[i].abi) == 0) {
+      return triples[i].triple;
+    }
   }
   return "i686-linux-android";
+}
+
+// "<triple><min-sdk>" for clang -target, built the same way by the
+// compile and the link argv.
+static char *ccb_native_triple(ccb_pipe *p, const char *abi) {
+  ccb_str t;
+  ccb_str_init(&t);
+  ccb_str_append(&t, ccb_abi_triple(abi));
+  ccb_str_appendf(&t, "%ld", p->cfg->min_sdk);
+  return ccb_str_steal(&t);
 }
 
 // Project name sanitized into a C identifier-ish lib name.
@@ -218,15 +233,8 @@ static int ccb_native_so_valid(const char *path) {
   if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 8) {
     return 0;
   }
-  FILE *f = fopen(path, "rb");
-  if (f == NULL) {
-    return 0;
-  }
-  unsigned char head[4];
-  size_t n = fread(head, 1, sizeof(head), f);
-  fclose(f);
-  return n == sizeof(head) && head[0] == 0x7F && head[1] == 'E' &&
-    head[2] == 'L' && head[3] == 'F';
+  static const unsigned char magic[] = { 0x7F, 'E', 'L', 'F' };
+  return ccb_file_has_magic(path, magic, sizeof(magic));
 }
 
 // True when abi_dir holds at least one whole .so.
@@ -406,14 +414,7 @@ ccb_status ccb_step_native(ccb_pipe *p) {
       }
     }
     // Compile each source, then link shared.
-    char *triple = NULL;
-    {
-      ccb_str t;
-      ccb_str_init(&t);
-      ccb_str_append(&t, ccb_abi_triple(abi));
-      ccb_str_appendf(&t, "%ld", p->cfg->min_sdk);
-      triple = ccb_str_steal(&t);
-    }
+    char *triple = ccb_native_triple(p, abi);
     char **objs = NULL;
     size_t nobjs = 0;
     ccb_status rc = CCB_OK;
@@ -433,9 +434,7 @@ ccb_status ccb_step_native(ccb_pipe *p) {
       ccb_argv_push(&av, sysroot.buf);
       ccb_argv_push(&av, "-fPIC");
       ccb_argv_push(&av, "-O2");
-      for (size_t fi = 0; fi < p->cfg->ndk_cflags_count; fi++) {
-        ccb_argv_push(&av, p->cfg->ndk_cflags[fi]);
-      }
+      ccb_argv_push_all(&av, p->cfg->ndk_cflags, p->cfg->ndk_cflags_count);
       ccb_argv_push(&av, "-c");
       ccb_argv_push(&av, p->cfg->ndk_sources[si]);
       // -MMD writes a depfile listing every header this source
@@ -459,7 +458,6 @@ ccb_status ccb_step_native(ccb_pipe *p) {
         free(obj_path);
       }
     }
-    free(triple);
     if (rc == CCB_OK) {
       CCB_AUTO_ARENA ccb_arena *ar = ccb_arena_create();
       ccb_argv av;
@@ -467,14 +465,7 @@ ccb_status ccb_step_native(ccb_pipe *p) {
       av.ar = ar;
       ccb_argv_push(&av, p->sdk->ndk_clang);
       ccb_argv_push(&av, "-target");
-      {
-        ccb_str t;
-        ccb_str_init(&t);
-        ccb_str_append(&t, ccb_abi_triple(abi));
-        ccb_str_appendf(&t, "%ld", p->cfg->min_sdk);
-        ccb_argv_push(&av, t.buf);
-        ccb_str_free(&t);
-      }
+      ccb_argv_push(&av, triple);
       ccb_argv_push(&av, "--sysroot");
       ccb_argv_push(&av, sysroot.buf);
       ccb_argv_push(&av, "-shared");
@@ -492,9 +483,7 @@ ccb_status ccb_step_native(ccb_pipe *p) {
         ccb_argv_push(&av, sn.buf);
         ccb_str_free(&sn);
       }
-      for (size_t oi = 0; oi < nobjs; oi++) {
-        ccb_argv_push(&av, objs[oi]);
-      }
+      ccb_argv_push_all(&av, objs, nobjs);
       ccb_argv_push(&av, "-o");
       ccb_argv_push(&av, so_path);
       rc = ccb_run_tool(p, "ndk", "CCB-E3013", av.v, NULL,
@@ -502,6 +491,7 @@ ccb_status ccb_step_native(ccb_pipe *p) {
       free(av.v);
     }
     ccb_free_str_array(objs, nobjs);
+    free(triple);
     if (rc != CCB_OK) {
       free(fp);
       free(abi_dir);

@@ -72,11 +72,7 @@ static void ccb_mod_ctx_free(ccb_mod_ctx *c) {
 // Returns 1 on collision (diagnostic recorded), 0 otherwise.
 static int ccb_mod_name_clash(ccb_pipe *p, ccb_module *m) {
   for (size_t i = 0; i < p->resolved.aars_count; i++) {
-    char *base = ccb_basename(p->resolved.aars[i]);
-    char *dot = strrchr(base, '.');
-    if (dot != NULL) {
-      *dot = '\0';
-    }
+    char *base = ccb_aar_stem(p->resolved.aars[i]);
     int clash = strcmp(base, m->name) == 0;
     free(base);
     if (clash) {
@@ -160,8 +156,8 @@ static int ccb_mod_fingerprint(ccb_pipe *p, ccb_module *m, char **fp_out,
       ccb_mod_fp_files(p, &b, m->java_dir, ".java") != 0) {
     failed = 1;
   }
-  ccb_fp_add_declared_jars(p, &b, &failed, 0);
-  ccb_fp_add_aar_class_jars(p, &b, &failed, 1);
+  ccb_fp_add_jars(p, &b, &failed, 0, p->resolved.jars, p->resolved.jars_count);
+  ccb_fp_add_jars(p, &b, &failed, 1, p->aar_class_jars.v, p->aar_class_jars.n);
   ccb_fp_add_plugins(p, &b, &failed);
   for (size_t j = 0; j < m->depends_count && !failed; j++) {
     ccb_module *d = ccb_pipe_module(p, m->depends[j]);
@@ -218,35 +214,25 @@ static ccb_status ccb_mod_compile_resources(ccb_mod_ctx *c) {
 }
 
 static void ccb_mod_srcs_free(ccb_mod_srcs *s) {
-  ccb_free_str_array(s->kt, s->nkt);
-  ccb_free_str_array(s->java, s->njava);
-  ccb_free_str_array(s->rjava, s->nrjava);
-  ccb_free_str_array(s->up, s->nup);
+  ccb_strlist_free(&s->kt);
+  ccb_strlist_free(&s->java);
+  ccb_strlist_free(&s->rjava);
+  ccb_strlist_free(&s->up);
   memset(s, 0, sizeof(*s));
-}
-
-// Append one dependency R.java file to the upstream list, growing it.
-static void ccb_mod_push_up_rjava(char ***up, size_t *nup, size_t *cap,
-    char *file) {
-  if (*nup == *cap) {
-    *cap = *cap == 0 ? 8 : *cap * 2;
-    *up = ccb_xrealloc(*up, *cap * sizeof(**up));
-  }
-  (*up)[(*nup)++] = file;
 }
 
 // Collect one dependency's generated R.java files: a module may
 // reference a dependency's R class; those files were de-finalized
 // when the dependency built.
 static void ccb_mod_collect_dep_rjava(ccb_pipe *p, ccb_module *d,
-    char ***up, size_t *nup, size_t *cap) {
+    ccb_strlist *up) {
   char *dep_work = ccb_path_join(p->modules_dir, d->name);
   char *dep_gen = ccb_path_join(dep_work, "gen");
   char **dfiles = NULL;
   size_t ndfiles = 0;
   if (ccb_collect_files(dep_gen, ".java", &dfiles, &ndfiles) == CCB_OK) {
     for (size_t k = 0; k < ndfiles; k++) {
-      ccb_mod_push_up_rjava(up, nup, cap, dfiles[k]);
+      ccb_strlist_push(up, dfiles[k]);
     }
     free(dfiles);
   }
@@ -258,18 +244,17 @@ static void ccb_mod_collect_srcs(ccb_mod_ctx *c, ccb_mod_srcs *s) {
   ccb_module *m = c->m;
   memset(s, 0, sizeof(*s));
   if (m->kotlin_dir != NULL) {
-    ccb_collect_files(m->kotlin_dir, ".kt", &s->kt, &s->nkt);
+    ccb_collect_files(m->kotlin_dir, ".kt", &s->kt.v, &s->kt.n);
   }
   if (m->java_dir != NULL) {
-    ccb_collect_files(m->java_dir, ".java", &s->java, &s->njava);
+    ccb_collect_files(m->java_dir, ".java", &s->java.v, &s->java.n);
   }
   if (ccb_path_is_dir(c->gen_dir)) {
-    ccb_collect_files(c->gen_dir, ".java", &s->rjava, &s->nrjava);
+    ccb_collect_files(c->gen_dir, ".java", &s->rjava.v, &s->rjava.n);
   }
-  size_t up_cap = 0;
   for (size_t j = 0; j < m->depends_count; j++) {
     ccb_module *d = ccb_pipe_module(c->p, m->depends[j]);
-    ccb_mod_collect_dep_rjava(c->p, d, &s->up, &s->nup, &up_cap);
+    ccb_mod_collect_dep_rjava(c->p, d, &s->up);
   }
 }
 
@@ -290,17 +275,18 @@ static ccb_status ccb_mod_run_kotlinc(ccb_mod_ctx *c, char *cp_str,
   env = ccb_jvm_env(p, ar);
   // kotlinc: skipped for Java-only modules (same rule as the app
   // compile step): javac below compiles the Java sources alone.
-  if (s->nkt > 0 && p->sdk->kotlinc != NULL) {
+  if (s->kt.n > 0 && p->sdk->kotlinc != NULL) {
     rc = ccb_run_kotlinc_sources(p, ar, env, c->classes_dir, cp_str,
-      s->kt, s->nkt, s->rjava, s->nrjava, s->up, s->nup, s->java,
-      s->njava, "check the module Kotlin/Java sources for errors");
+      s->kt.v, s->kt.n, s->rjava.v, s->rjava.n, s->up.v, s->up.n,
+      s->java.v, s->java.n,
+      "check the module Kotlin/Java sources for errors");
     if (rc != CCB_OK) {
       goto done;
     }
   }
-  if (s->njava > 0) {
+  if (s->java.n > 0) {
     rc = ccb_run_javac_sources(p, ar, env, c->classes_dir, cp_str,
-      s->java, s->njava, NULL, 0, "check the Java sources for errors");
+      s->java.v, s->java.n, NULL, 0, "check the Java sources for errors");
   }
 done:
   ccb_mod_srcs_free(s);

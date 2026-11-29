@@ -43,6 +43,49 @@ void ccb_argv_pushf(ccb_argv *a, const char *fmt, long num) {
   ccb_argv_push(a, buf);
 }
 
+void ccb_argv_push_all(ccb_argv *a, char **strs, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    ccb_argv_push(a, strs[i]);
+  }
+}
+
+void ccb_strlist_push(ccb_strlist *l, char *s) {
+  if (l->n == l->cap) {
+    size_t ncap = l->cap == 0 ? 8 : l->cap * 2;
+    l->v = ccb_xrealloc(l->v, ncap * sizeof(*l->v));
+    l->cap = ncap;
+  }
+  l->v[l->n++] = s;
+}
+
+void ccb_strlist_free(ccb_strlist *l) {
+  ccb_free_str_array(l->v, l->n);
+  memset(l, 0, sizeof(*l));
+}
+
+// Basename of an AAR path without its extension.
+char *ccb_aar_stem(const char *aar_path) {
+  char *base = ccb_basename(aar_path);
+  char *dot = strrchr(base, '.');
+  if (dot != NULL) {
+    *dot = '\0';
+  }
+  return base;
+}
+
+// True when path is a regular file whose first len bytes equal magic.
+int ccb_file_has_magic(const char *path,
+    const unsigned char *magic, size_t len) {
+  FILE *f = fopen(path, "rb");
+  if (f == NULL) {
+    return 0;
+  }
+  unsigned char head[8];
+  size_t n = fread(head, 1, len, f);
+  fclose(f);
+  return n == len && memcmp(head, magic, len) == 0;
+}
+
 // Append kotlinc compiler-plugin arguments: -Xplugin=<jar> per
 // resolved plugin jar, then -P plugin:<id>:<key>=<value> per
 // configured option. The option string is "plugin-id:key=value";
@@ -145,25 +188,13 @@ void ccb_fp_add_kotlin_tools(ccb_pipe *p, ccb_fp_builder *b) {
   ccb_fp_add(b, "jvm_target", p->cfg->jvm_target);
 }
 
-void ccb_fp_add_declared_jars(ccb_pipe *p, ccb_fp_builder *b,
-    int *failed, int skip_missing) {
-  for (size_t i = 0; i < p->resolved.jars_count && !*failed; i++) {
-    if (skip_missing && !ccb_path_exists(p->resolved.jars[i])) {
+void ccb_fp_add_jars(ccb_pipe *p, ccb_fp_builder *b, int *failed,
+    int skip_missing, char **jars, size_t count) {
+  for (size_t i = 0; i < count && !*failed; i++) {
+    if (skip_missing && !ccb_path_exists(jars[i])) {
       continue;
     }
-    if (ccb_fp_add_file(p, b, p->resolved.jars[i]) != 0) {
-      *failed = 1;
-    }
-  }
-}
-
-void ccb_fp_add_aar_class_jars(ccb_pipe *p, ccb_fp_builder *b,
-    int *failed, int skip_missing) {
-  for (size_t i = 0; i < p->aar_class_jars_count && !*failed; i++) {
-    if (skip_missing && !ccb_path_exists(p->aar_class_jars[i])) {
-      continue;
-    }
-    if (ccb_fp_add_file(p, b, p->aar_class_jars[i]) != 0) {
+    if (ccb_fp_add_file(p, b, jars[i]) != 0) {
       *failed = 1;
     }
   }
@@ -331,6 +362,41 @@ ccb_status ccb_run_kotlinc(ccb_pipe *p, char *const argv[],
 
 // ---------- stage 0 ----------
 
+// The manifest's package must match [project] package: aapt2 takes the
+// package from the manifest, so a mismatch would silently ship the
+// wrong application ID.
+static ccb_status ccb_stage0_check_manifest_package(ccb_pipe *p) {
+  char *mtext = NULL;
+  size_t mlen = 0;
+  if (ccb_read_file(p->cfg->manifest, &mtext, &mlen) != CCB_OK) {
+    ccb_pipe_diag(p, "CCB-E1006", "config", "cannot read manifest");
+    return CCB_ERR_CONFIG;
+  }
+  char *mpkg = ccb_manifest_package(mtext);
+  if (mpkg == NULL) {
+    ccb_pipe_diag(p, "CCB-E1005", "config", "manifest must declare a package attribute");
+    free(mtext);
+    return CCB_ERR_CONFIG;
+  }
+  if (strcmp(mpkg, p->cfg->package) != 0) {
+    ccb_str msg;
+    ccb_str_init(&msg);
+    ccb_str_append(&msg, "manifest package '");
+    ccb_str_append(&msg, mpkg);
+    ccb_str_append(&msg, "' does not match project.package '");
+    ccb_str_append(&msg, p->cfg->package);
+    ccb_str_append(&msg, "'");
+    ccb_pipe_diag(p, "CCB-E1005", "config", msg.buf);
+    ccb_str_free(&msg);
+    free(mpkg);
+    free(mtext);
+    return CCB_ERR_CONFIG;
+  }
+  free(mpkg);
+  free(mtext);
+  return CCB_OK;
+}
+
 static ccb_status ccb_stage0(ccb_pipe *p) {
   char cwd[4096];
   const char *start = p->opts->workdir;
@@ -364,38 +430,8 @@ static ccb_status ccb_stage0(ccb_pipe *p) {
   // stage 0 appends resolved artifacts to these lists below. The
   // config itself is never mutated after this point.
   ccb_resolved_from_config(&p->resolved, p->cfg);
-  // The manifest's package must match [project] package: aapt2 takes the
-  // package from the manifest, so a mismatch would silently ship the
-  // wrong application ID.
-  {
-    char *mtext = NULL;
-    size_t mlen = 0;
-    if (ccb_read_file(p->cfg->manifest, &mtext, &mlen) != CCB_OK) {
-      ccb_pipe_diag(p, "CCB-E1006", "config", "cannot read manifest");
-      return CCB_ERR_CONFIG;
-    }
-    char *mpkg = ccb_manifest_package(mtext);
-    if (mpkg == NULL) {
-      ccb_pipe_diag(p, "CCB-E1005", "config", "manifest must declare a package attribute");
-      free(mtext);
-      return CCB_ERR_CONFIG;
-    }
-    if (strcmp(mpkg, p->cfg->package) != 0) {
-      ccb_str msg;
-      ccb_str_init(&msg);
-      ccb_str_append(&msg, "manifest package '");
-      ccb_str_append(&msg, mpkg);
-      ccb_str_append(&msg, "' does not match project.package '");
-      ccb_str_append(&msg, p->cfg->package);
-      ccb_str_append(&msg, "'");
-      ccb_pipe_diag(p, "CCB-E1005", "config", msg.buf);
-      ccb_str_free(&msg);
-      free(mpkg);
-      free(mtext);
-      return CCB_ERR_CONFIG;
-    }
-    free(mpkg);
-    free(mtext);
+  if (ccb_stage0_check_manifest_package(p) != CCB_OK) {
+    return CCB_ERR_CONFIG;
   }
   if (ccb_sdk_resolve(p->cfg, &p->sdk, p->diags) != CCB_OK) {
     return CCB_ERR_TOOLCHAIN;
@@ -411,23 +447,25 @@ static ccb_status ccb_stage0(ccb_pipe *p) {
       ccb_pipe_diag(p, "CCB-E3001", "sign", "release keystore does not exist");
       return CCB_ERR_SIGNING;
     }
-    if (getenv(p->cfg->release_store_pw_env) == NULL) {
-      ccb_str msg;
-      ccb_str_init(&msg);
-      ccb_str_append(&msg, "release store password env var is not set: ");
-      ccb_str_append(&msg, p->cfg->release_store_pw_env);
-      ccb_pipe_diag(p, "CCB-E3001", "sign", msg.buf);
-      ccb_str_free(&msg);
-      return CCB_ERR_SIGNING;
-    }
-    if (getenv(p->cfg->release_key_pw_env) == NULL) {
-      ccb_str msg;
-      ccb_str_init(&msg);
-      ccb_str_append(&msg, "release key password env var is not set: ");
-      ccb_str_append(&msg, p->cfg->release_key_pw_env);
-      ccb_pipe_diag(p, "CCB-E3001", "sign", msg.buf);
-      ccb_str_free(&msg);
-      return CCB_ERR_SIGNING;
+    const struct {
+      char **env;
+      const char *label;
+    } pw_vars[] = {
+      { &p->cfg->release_store_pw_env, "store" },
+      { &p->cfg->release_key_pw_env, "key" },
+    };
+    for (size_t i = 0; i < sizeof(pw_vars) / sizeof(*pw_vars); i++) {
+      if (getenv(*pw_vars[i].env) == NULL) {
+        ccb_str msg;
+        ccb_str_init(&msg);
+        ccb_str_append(&msg, "release ");
+        ccb_str_append(&msg, pw_vars[i].label);
+        ccb_str_append(&msg, " password env var is not set: ");
+        ccb_str_append(&msg, *pw_vars[i].env);
+        ccb_pipe_diag(p, "CCB-E3001", "sign", msg.buf);
+        ccb_str_free(&msg);
+        return CCB_ERR_SIGNING;
+      }
     }
   }
   // Maven dependencies (cache-only: builds never touch the network).
@@ -597,16 +635,16 @@ static void ccb_pipe_free(ccb_pipe *p) {
   free(p->merge_fp);
   free(p->modules_dir);
   free(p->libraries_dir);
-  ccb_free_str_array(p->merge_aar_paths, p->merge_aar_paths_count);
-  ccb_free_str_array(p->merge_aar_srcs, p->merge_aar_srcs_count);
-  ccb_free_str_array(p->merge_aar_names, p->merge_aar_names_count);
-  ccb_free_str_array(p->aar_res_dirs, p->aar_res_dirs_count);
-  ccb_free_str_array(p->aar_res_names, p->aar_res_names_count);
-  ccb_free_str_array(p->aar_res_zips, p->aar_res_zips_count);
-  ccb_free_str_array(p->aar_class_jars, p->aar_class_jars_count);
-  ccb_free_str_array(p->aar_packages, p->aar_packages_count);
-  ccb_free_str_array(p->aar_assets_dirs, p->aar_assets_count);
-  ccb_free_str_array(p->aar_jni_dirs, p->aar_jni_count);
+  ccb_strlist_free(&p->merge_aar_paths);
+  ccb_strlist_free(&p->merge_aar_srcs);
+  ccb_strlist_free(&p->merge_aar_names);
+  ccb_strlist_free(&p->aar_res_dirs);
+  ccb_strlist_free(&p->aar_res_names);
+  ccb_strlist_free(&p->aar_res_zips);
+  ccb_strlist_free(&p->aar_class_jars);
+  ccb_strlist_free(&p->aar_packages);
+  ccb_strlist_free(&p->aar_assets_dirs);
+  ccb_strlist_free(&p->aar_jni_dirs);
 }
 
 void ccb_build_result_free(ccb_build_result *r) {

@@ -105,26 +105,26 @@ static int ccb_signed_artifact_valid(const char *path) {
   if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 4) {
     return 0;
   }
-  FILE *f = fopen(path, "rb");
-  if (f == NULL) {
-    return 0;
-  }
-  unsigned char head[4];
-  size_t n = fread(head, 1, sizeof(head), f);
-  fclose(f);
-  return n == sizeof(head) && head[0] == 'P' && head[1] == 'K' &&
-    head[2] == 0x03 && head[3] == 0x04;
+  static const unsigned char magic[] = { 'P', 'K', 0x03, 0x04 };
+  return ccb_file_has_magic(path, magic, sizeof(magic));
 }
 
-static char *ccb_keytool_path(ccb_pipe *p) {
+// A JDK tool lives at $JAVA_HOME/bin/<name>; fall back to PATH like
+// the keytool helper does.
+static char *ccb_jdk_tool_path(ccb_pipe *p, const char *name) {
   char *home = ccb_java_home(p);
-  char *kt = ccb_path_join(home, "bin/keytool");
+  ccb_str path;
+  ccb_str_init(&path);
+  ccb_str_append(&path, home);
+  ccb_str_append(&path, "/bin/");
+  ccb_str_append(&path, name);
   free(home);
-  if (access(kt, X_OK) == 0) {
-    return kt;
+  char *tool = ccb_str_steal(&path);
+  if (access(tool, X_OK) == 0) {
+    return tool;
   }
-  free(kt);
-  return ccb_sdk_find_on_path("keytool");
+  free(tool);
+  return ccb_sdk_find_on_path(name);
 }
 
 ccb_status ccb_step_sign(ccb_pipe *p) {
@@ -222,7 +222,7 @@ ccb_status ccb_step_sign(ccb_pipe *p) {
       return CCB_ERR_SIGNING;
     }
     free(parent);
-    char *keytool = ccb_keytool_path(p);
+    char *keytool = ccb_jdk_tool_path(p, "keytool");
     if (keytool == NULL) {
       ccb_pipe_diag(p, "CCB-E3009", "sign", "keytool not found, cannot create debug keystore");
       free(fp);
@@ -281,27 +281,27 @@ ccb_status ccb_step_sign(ccb_pipe *p) {
     ccb_argv_push(&av, keystore);
     ccb_argv_push(&av, "--ks-key-alias");
     ccb_argv_push(&av, alias);
-    ccb_argv_push(&av, "--ks-pass");
-    if (is_debug) {
-      ccb_argv_push(&av, "pass:android");
-    } else {
-      ccb_str s;
-      ccb_str_init(&s);
-      ccb_str_append(&s, "env:");
-      ccb_str_append(&s, p->cfg->release_store_pw_env);
-      ccb_argv_push(&av, s.buf);
-      ccb_str_free(&s);
-    }
-    ccb_argv_push(&av, "--key-pass");
-    if (is_debug) {
-      ccb_argv_push(&av, "pass:android");
-    } else {
-      ccb_str s;
-      ccb_str_init(&s);
-      ccb_str_append(&s, "env:");
-      ccb_str_append(&s, p->cfg->release_key_pw_env);
-      ccb_argv_push(&av, s.buf);
-      ccb_str_free(&s);
+    // Passwords never appear in commands or logs: debug uses the
+    // fixed "android" password, release names the env var.
+    const struct {
+      const char *flag;
+      char **env;
+    } pw_flags[] = {
+      { "--ks-pass", &p->cfg->release_store_pw_env },
+      { "--key-pass", &p->cfg->release_key_pw_env },
+    };
+    for (size_t i = 0; i < sizeof(pw_flags) / sizeof(*pw_flags); i++) {
+      ccb_argv_push(&av, pw_flags[i].flag);
+      if (is_debug) {
+        ccb_argv_push(&av, "pass:android");
+      } else {
+        ccb_str s;
+        ccb_str_init(&s);
+        ccb_str_append(&s, "env:");
+        ccb_str_append(&s, *pw_flags[i].env);
+        ccb_argv_push(&av, s.buf);
+        ccb_str_free(&s);
+      }
     }
     ccb_argv_push(&av, "--out");
     ccb_argv_push(&av, apk_path);
@@ -332,18 +332,7 @@ ccb_status ccb_step_sign(ccb_pipe *p) {
 
 // ---------- verify ----------
 
-// jarsigner lives next to keytool in the JDK; fall back to PATH like
-// the keytool helper does.
-static char *ccb_jarsigner_path(ccb_pipe *p) {
-  char *home = ccb_java_home(p);
-  char *js = ccb_path_join(home, "bin/jarsigner");
-  free(home);
-  if (access(js, X_OK) == 0) {
-    return js;
-  }
-  free(js);
-  return ccb_sdk_find_on_path("jarsigner");
-}
+
 
 ccb_status ccb_step_verify(ccb_pipe *p) {
   // apksigner verify hard-requires AndroidManifest.xml at the ZIP
@@ -388,7 +377,7 @@ ccb_status ccb_step_verify(ccb_pipe *p) {
     return CCB_OK;
   }
   if (is_aab) {
-    char *jarsigner = ccb_jarsigner_path(p);
+    char *jarsigner = ccb_jdk_tool_path(p, "jarsigner");
     if (jarsigner == NULL) {
       ccb_pipe_diag(p, "CCB-E3010", "verify", "jarsigner not found, cannot verify AAB");
       free(hash);

@@ -47,15 +47,6 @@
 // program-input JAR, not dex, because only R8 can see which stdlib
 // classes the kept code actually reaches.
 
-static void ccb_r8_push(char ***arr, size_t *count, size_t *cap, const char *s) {
-  if (*count == *cap) {
-    size_t ncap = *cap == 0 ? 8 : *cap * 2;
-    *arr = ccb_xrealloc(*arr, ncap * sizeof(**arr));
-    *cap = ncap;
-  }
-  (*arr)[(*count)++] = ccb_xstrdup(s);
-}
-
 static int ccb_r8_is_name_char(char ch) {
   return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
     (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '$';
@@ -120,7 +111,7 @@ static const char *ccb_r8_layout_attrs[] = {
 // end of the value) when text[i] starts a class-valued attribute,
 // else 0.
 static size_t ccb_r8_scan_attr(const char *text, size_t len, size_t i,
-    char ***out, size_t *n, size_t *cap) {
+    ccb_strlist *out) {
   for (size_t a = 0; a < CCB_ARRAY_LEN(ccb_r8_layout_attrs); a++) {
     const char *attr = ccb_r8_layout_attrs[a];
     size_t alen = strlen(attr);
@@ -134,8 +125,7 @@ static size_t ccb_r8_scan_attr(const char *text, size_t len, size_t i,
     }
     if (ccb_r8_is_class_name(text + start, j - start)) {
       char *name = ccb_xstrndup(text + start, j - start);
-      ccb_r8_push(out, n, cap, name);
-      free(name);
+      ccb_strlist_push(out, name);
     }
     return j - i;
   }
@@ -146,7 +136,7 @@ static size_t ccb_r8_scan_attr(const char *text, size_t len, size_t i,
 // dot (custom views) and the class-valued attributes above. Comments
 // and processing instructions are skipped, so a dotted name inside a
 // comment never becomes a keep.
-static void ccb_r8_scan_layout_text(const char *text, char ***out, size_t *n, size_t *cap) {
+static void ccb_r8_scan_layout_text(const char *text, ccb_strlist *out) {
   size_t len = strlen(text);
   size_t i = 0;
   while (i < len) {
@@ -163,13 +153,12 @@ static void ccb_r8_scan_layout_text(const char *text, char ***out, size_t *n, si
       }
       if (j > start && ccb_r8_is_class_name(text + start, j - start)) {
         char *name = ccb_xstrndup(text + start, j - start);
-        ccb_r8_push(out, n, cap, name);
-        free(name);
+        ccb_strlist_push(out, name);
       }
       i = j;
       continue;
     }
-    size_t adv = ccb_r8_scan_attr(text, len, i, out, n, cap);
+    size_t adv = ccb_r8_scan_attr(text, len, i, out);
     i += adv == 0 ? 1 : adv;
   }
 }
@@ -187,7 +176,7 @@ static int ccb_r8_is_layout_file(const char *path) {
 
 // Scan the layout XML files under one res dir. A missing res dir
 // contributes nothing. Returns 0 on success, -1 on a read failure.
-static int ccb_r8_scan_layout_dir(const char *res_dir, char ***out, size_t *n, size_t *cap) {
+static int ccb_r8_scan_layout_dir(const char *res_dir, ccb_strlist *out) {
   if (res_dir == NULL) {
     return 0;
   }
@@ -207,7 +196,7 @@ static int ccb_r8_scan_layout_dir(const char *res_dir, char ***out, size_t *n, s
       rc = -1;
       break;
     }
-    ccb_r8_scan_layout_text(text, out, n, cap);
+    ccb_r8_scan_layout_text(text, out);
     free(text);
   }
   ccb_free_str_array(files, nfiles);
@@ -217,7 +206,7 @@ static int ccb_r8_scan_layout_dir(const char *res_dir, char ***out, size_t *n, s
 // Scan the layout XML entries of one AAR zip (res/layout*/*.xml).
 // An AAR with no layouts contributes nothing. Returns 0 on success,
 // -1 when the zip cannot be opened or an entry cannot be read.
-static int ccb_r8_scan_aar_layouts(const char *aar_path, char ***out, size_t *n, size_t *cap) {
+static int ccb_r8_scan_aar_layouts(const char *aar_path, ccb_strlist *out) {
   ccb_zip_archive *a = NULL;
   if (ccb_zip_open(aar_path, &a) != CCB_OK) {
     return -1;
@@ -245,7 +234,7 @@ static int ccb_r8_scan_aar_layouts(const char *aar_path, char ***out, size_t *n,
     memcpy(text, data, dlen);
     text[dlen] = '\0';
     free(data);
-    ccb_r8_scan_layout_text(text, out, n, cap);
+    ccb_r8_scan_layout_text(text, out);
     free(text);
   }
   ccb_zip_close(a);
@@ -257,7 +246,7 @@ static int ccb_r8_scan_aar_layouts(const char *aar_path, char ***out, size_t *n,
 // manifest declares no package (the app package, for AARs).
 // Returns 0 on success, -1 on a read or parse failure.
 static int ccb_r8_add_manifest_file(const char *manifest_path,
-    const char *fallback_pkg, char ***out, size_t *n, size_t *cap) {
+    const char *fallback_pkg, ccb_strlist *out) {
   char *text = NULL;
   size_t tlen = 0;
   if (ccb_read_file(manifest_path, &text, &tlen) != CCB_OK) {
@@ -273,9 +262,9 @@ static int ccb_r8_add_manifest_file(const char *manifest_path,
     return -1;
   }
   for (size_t i = 0; i < nnames; i++) {
-    ccb_r8_push(out, n, cap, names[i]);
+    ccb_strlist_push(out, names[i]);
   }
-  ccb_free_str_array(names, nnames);
+  free(names);
   return 0;
 }
 
@@ -283,7 +272,7 @@ static int ccb_r8_add_manifest_file(const char *manifest_path,
 // with no manifest contributes nothing. Returns 0 on success, -1
 // when the zip cannot be read or the manifest does not parse.
 static int ccb_r8_add_aar_manifest(const char *aar_path,
-    const char *fallback_pkg, char ***out, size_t *n, size_t *cap) {
+    const char *fallback_pkg, ccb_strlist *out) {
   int failed = 0;
   char *text = ccb_aar_manifest_text(aar_path, &failed);
   if (failed) {
@@ -302,9 +291,9 @@ static int ccb_r8_add_aar_manifest(const char *aar_path,
     return -1;
   }
   for (size_t i = 0; i < nnames; i++) {
-    ccb_r8_push(out, n, cap, names[i]);
+    ccb_strlist_push(out, names[i]);
   }
-  ccb_free_str_array(names, nnames);
+  free(names);
   return 0;
 }
 
@@ -312,27 +301,27 @@ static int ccb_r8_add_aar_manifest(const char *aar_path,
 // points (app + AARs + modules) and layout view classes (app + AARs
 // + modules). Returns 0 on success, -1 when an input cannot be read
 // or a manifest does not parse.
-static int ccb_r8_collect_names(ccb_pipe *p, char ***out, size_t *n, size_t *cap) {
-  if (ccb_r8_add_manifest_file(p->cfg->manifest, NULL, out, n, cap) != 0) {
+static int ccb_r8_collect_names(ccb_pipe *p, ccb_strlist *out) {
+  if (ccb_r8_add_manifest_file(p->cfg->manifest, NULL, out) != 0) {
     return -1;
   }
-  if (ccb_r8_scan_layout_dir(p->cfg->res, out, n, cap) != 0) {
+  if (ccb_r8_scan_layout_dir(p->cfg->res, out) != 0) {
     return -1;
   }
   for (size_t i = 0; i < p->resolved.aars_count; i++) {
-    if (ccb_r8_add_aar_manifest(p->resolved.aars[i], p->cfg->package, out, n, cap) != 0) {
+    if (ccb_r8_add_aar_manifest(p->resolved.aars[i], p->cfg->package, out) != 0) {
       return -1;
     }
-    if (ccb_r8_scan_aar_layouts(p->resolved.aars[i], out, n, cap) != 0) {
+    if (ccb_r8_scan_aar_layouts(p->resolved.aars[i], out) != 0) {
       return -1;
     }
   }
   for (size_t i = 0; i < p->cfg->modules_count; i++) {
     ccb_module *m = &p->cfg->modules[i];
-    if (ccb_r8_add_manifest_file(m->manifest, p->cfg->package, out, n, cap) != 0) {
+    if (ccb_r8_add_manifest_file(m->manifest, p->cfg->package, out) != 0) {
       return -1;
     }
-    if (ccb_r8_scan_layout_dir(m->res, out, n, cap) != 0) {
+    if (ccb_r8_scan_layout_dir(m->res, out) != 0) {
       return -1;
     }
   }
@@ -346,25 +335,24 @@ static int ccb_r8_cmp_str(const void *a, const void *b) {
 // The generated keep rules text, or NULL when an input cannot be
 // read or a manifest does not parse. The caller frees the result.
 static char *ccb_r8_keep_rules(ccb_pipe *p) {
-  char **names = NULL;
-  size_t n = 0;
-  size_t cap = 0;
-  if (ccb_r8_collect_names(p, &names, &n, &cap) != 0) {
-    ccb_free_str_array(names, n);
+  ccb_strlist names;
+  memset(&names, 0, sizeof(names));
+  if (ccb_r8_collect_names(p, &names) != 0) {
+    ccb_strlist_free(&names);
     return NULL;
   }
-  if (n > 1) {
-    qsort(names, n, sizeof(*names), ccb_r8_cmp_str);
+  if (names.n > 1) {
+    qsort(names.v, names.n, sizeof(*names.v), ccb_r8_cmp_str);
   }
   size_t kept = 0;
-  for (size_t i = 0; i < n; i++) {
-    if (kept > 0 && strcmp(names[i], names[kept - 1]) == 0) {
-      free(names[i]);
+  for (size_t i = 0; i < names.n; i++) {
+    if (kept > 0 && strcmp(names.v[i], names.v[kept - 1]) == 0) {
+      free(names.v[i]);
       continue;
     }
-    names[kept++] = names[i];
+    names.v[kept++] = names.v[i];
   }
-  n = kept;
+  names.n = kept;
   ccb_str s;
   ccb_str_init(&s);
   ccb_str_append(&s,
@@ -378,15 +366,15 @@ static char *ccb_r8_keep_rules(ccb_pipe *p) {
   ccb_str_append(&s, p->cfg->package);
   ccb_str_append(&s, ".** { *; }\n");
   size_t plen = strlen(p->cfg->package);
-  for (size_t i = 0; i < n; i++) {
-    if (strncmp(names[i], p->cfg->package, plen) == 0 && names[i][plen] == '.') {
+  for (size_t i = 0; i < names.n; i++) {
+    if (strncmp(names.v[i], p->cfg->package, plen) == 0 && names.v[i][plen] == '.') {
       continue;
     }
     ccb_str_append(&s, "-keep class ");
-    ccb_str_append(&s, names[i]);
+    ccb_str_append(&s, names.v[i]);
     ccb_str_append(&s, " { *; }\n");
   }
-  ccb_free_str_array(names, n);
+  ccb_strlist_free(&names);
   return ccb_str_steal(&s);
 }
 
@@ -488,7 +476,7 @@ ccb_status ccb_step_dex(ccb_pipe *p) {
     ccb_free_str_array(class_files, nclass);
     return CCB_ERR_BUILD;
   }
-  if (nclass == 0 && p->resolved.jars_count == 0 && p->aar_class_jars_count == 0) {
+  if (nclass == 0 && p->resolved.jars_count == 0 && p->aar_class_jars.n == 0) {
     if (p->opts->explain) {
       if (ccb_dex_has_sources(p) && p->code_will_run) {
         printf("dex: run (classes will change)\n");
@@ -526,13 +514,13 @@ ccb_status ccb_step_dex(ccb_pipe *p) {
       ccb_fp_add(&b, "r8-keep", keep_rules);
     }
   }
-  ccb_fp_add_declared_jars(p, &b, &failed, 0);
+  ccb_fp_add_jars(p, &b, &failed, 0, p->resolved.jars, p->resolved.jars_count);
   // In explain/dry-run mode on a fresh tree, a library module's
   // classes.jar does not exist yet (modules never execute in
   // planning modes); skipping it here keeps planning working, and
   // the missing jar still fails the real build at d8 time.
-  ccb_fp_add_aar_class_jars(p, &b, &failed,
-    p->opts->explain || p->opts->dry_run);
+  ccb_fp_add_jars(p, &b, &failed, p->opts->explain || p->opts->dry_run,
+    p->aar_class_jars.v, p->aar_class_jars.n);
   if (!failed && stdlib != NULL && ccb_fp_add_file(p, &b, stdlib) != 0) {
     failed = 1;
   }
@@ -676,17 +664,11 @@ ccb_status ccb_step_dex(ccb_pipe *p) {
     char **cfiles = NULL;
     size_t ncfiles = 0;
     ccb_collect_files(p->classes_dir, ".class", &cfiles, &ncfiles);
-    for (size_t i = 0; i < ncfiles; i++) {
-      ccb_argv_push(&av, cfiles[i]);
-    }
+    ccb_argv_push_all(&av, cfiles, ncfiles);
     ccb_free_str_array(cfiles, ncfiles);
   }
-  for (size_t i = 0; i < p->resolved.jars_count; i++) {
-    ccb_argv_push(&av, p->resolved.jars[i]);
-  }
-  for (size_t i = 0; i < p->aar_class_jars_count; i++) {
-    ccb_argv_push(&av, p->aar_class_jars[i]);
-  }
+  ccb_argv_push_all(&av, p->resolved.jars, p->resolved.jars_count);
+  ccb_argv_push_all(&av, p->aar_class_jars.v, p->aar_class_jars.n);
   if (stdlib_input != NULL) {
     ccb_argv_push(&av, stdlib_input);
   }
@@ -749,7 +731,7 @@ ccb_status ccb_step_dexcheck(ccb_pipe *p) {
     return CCB_ERR_BUILD;
   }
   if (nclass == 0 && p->resolved.jars_count == 0 &&
-      p->aar_class_jars_count == 0) {
+      p->aar_class_jars.n == 0) {
     ccb_log_info(&p->log, "no classes or jars, skipping dexcheck");
     ccb_free_str_array(class_files, nclass);
     return CCB_OK;

@@ -217,28 +217,20 @@ void ccb_mod_artifact_free(ccb_mod_artifact *a) {
 // order, after the owning task completed.
 void ccb_mod_register_artifact(ccb_pipe *p,
     const ccb_mod_artifact *a) {
-  ccb_push_str(&p->merge_aar_paths, &p->merge_aar_paths_count,
-    &p->merge_aar_paths_cap, ccb_xstrdup(a->aar_path));
-  ccb_push_str(&p->merge_aar_srcs, &p->merge_aar_srcs_count,
-    &p->merge_aar_srcs_cap, ccb_xstrdup(a->manifest_src));
-  ccb_push_str(&p->merge_aar_names, &p->merge_aar_names_count,
-    &p->merge_aar_names_cap, ccb_xstrdup(a->display_name));
+  ccb_strlist_push(&p->merge_aar_paths, ccb_xstrdup(a->aar_path));
+  ccb_strlist_push(&p->merge_aar_srcs, ccb_xstrdup(a->manifest_src));
+  ccb_strlist_push(&p->merge_aar_names, ccb_xstrdup(a->display_name));
   if (a->classes_jar != NULL) {
-    ccb_push_str(&p->aar_class_jars, &p->aar_class_jars_count,
-      &p->aar_class_jars_cap, ccb_xstrdup(a->classes_jar));
+    ccb_strlist_push(&p->aar_class_jars, ccb_xstrdup(a->classes_jar));
   }
   if (a->res_dir != NULL) {
-    ccb_push_str(&p->aar_res_dirs, &p->aar_res_dirs_count,
-      &p->aar_res_dirs_cap, ccb_xstrdup(a->res_dir));
-    ccb_push_str(&p->aar_res_names, &p->aar_res_names_count,
-      &p->aar_res_names_cap, ccb_xstrdup(a->display_name));
+    ccb_strlist_push(&p->aar_res_dirs, ccb_xstrdup(a->res_dir));
+    ccb_strlist_push(&p->aar_res_names, ccb_xstrdup(a->display_name));
   }
   if (a->assets_dir != NULL) {
-    ccb_push_str(&p->aar_assets_dirs, &p->aar_assets_count,
-      &p->aar_assets_cap, ccb_xstrdup(a->assets_dir));
+    ccb_strlist_push(&p->aar_assets_dirs, ccb_xstrdup(a->assets_dir));
   }
-  ccb_push_str(&p->aar_packages, &p->aar_packages_count,
-    &p->aar_packages_cap, ccb_xstrdup(a->package));
+  ccb_strlist_push(&p->aar_packages, ccb_xstrdup(a->package));
 }
 
 // ---------- path libraries ----------

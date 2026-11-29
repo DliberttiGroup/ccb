@@ -105,15 +105,8 @@ static int ccb_class_file_valid(const char *path) {
   if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 8) {
     return 0;
   }
-  FILE *f = fopen(path, "rb");
-  if (f == NULL) {
-    return 0;
-  }
-  unsigned char head[4];
-  size_t n = fread(head, 1, sizeof(head), f);
-  fclose(f);
-  return n == sizeof(head) && head[0] == 0xCA && head[1] == 0xFE &&
-    head[2] == 0xBA && head[3] == 0xBE;
+  static const unsigned char magic[] = { 0xCA, 0xFE, 0xBA, 0xBE };
+  return ccb_file_has_magic(path, magic, sizeof(magic));
 }
 
 // True when the classes dir holds at least one whole .class file.
@@ -228,8 +221,8 @@ ccb_status ccb_step_code(ccb_pipe *p) {
     // extracted AAR classes do not exist yet, and their absence must
     // not fail planning (a missing jar still fails the build at dex
     // time with a clear error).
-    ccb_fp_add_declared_jars(p, &b, &failed, 1);
-    ccb_fp_add_aar_class_jars(p, &b, &failed, 1);
+    ccb_fp_add_jars(p, &b, &failed, 1, p->resolved.jars, p->resolved.jars_count);
+    ccb_fp_add_jars(p, &b, &failed, 1, p->aar_class_jars.v, p->aar_class_jars.n);
     ccb_fp_add_plugins(p, &b, &failed);
     for (size_t i = 0; i < nkt && !failed; i++) {
       if (ccb_fp_add_file(p, &b, kt_files[i]) != 0) {
@@ -482,8 +475,8 @@ uint64_t ccb_dex_input_bytes(ccb_pipe *p, const char *stdlib_input) {
   for (size_t i = 0; i < p->resolved.jars_count; i++) {
     total += ccb_dex_file_bytes(p->resolved.jars[i]);
   }
-  for (size_t i = 0; i < p->aar_class_jars_count; i++) {
-    total += ccb_dex_file_bytes(p->aar_class_jars[i]);
+  for (size_t i = 0; i < p->aar_class_jars.n; i++) {
+    total += ccb_dex_file_bytes(p->aar_class_jars.v[i]);
   }
   total += ccb_dex_file_bytes(stdlib_input);
   return total;
@@ -558,9 +551,8 @@ int ccb_dex_file_valid(const char *path) {
     return 0;
   }
   // Dex magic is "dex\n" + 3 version digits + NUL, e.g. "dex\n038".
-  // ("dex\n0" as a literal is only 5 bytes, so compare the prefix
-  // and the first version digit instead.)
-  if (memcmp(head, "dex\n", 4) != 0 || head[4] != '0') {
+  static const unsigned char magic[] = { 'd', 'e', 'x', '\n', '0' };
+  if (memcmp(head, magic, sizeof(magic)) != 0) {
     return 0;
   }
   uint32_t file_size = (uint32_t)head[32] | ((uint32_t)head[33] << 8) |

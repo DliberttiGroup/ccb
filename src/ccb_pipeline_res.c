@@ -25,6 +25,18 @@
 
 // ---------- aapt2 compile ----------
 
+static void ccb_res_target_push(ccb_res_target **targets, size_t *n,
+    size_t *cap, char *res_dir, char *zip_path) {
+  if (*n == *cap) {
+    size_t ncap = *cap == 0 ? 8 : *cap * 2;
+    *targets = ccb_xrealloc(*targets, ncap * sizeof(**targets));
+    *cap = ncap;
+  }
+  (*targets)[*n].res_dir = res_dir;
+  (*targets)[*n].zip_path = zip_path;
+  (*n)++;
+}
+
 ccb_status ccb_step_compile_res(ccb_pipe *p) {
   // Deterministic output zip paths.
   char *compiled_dir = ccb_path_join(p->intermediates, "compiled_res");
@@ -32,30 +44,17 @@ ccb_status ccb_step_compile_res(ccb_pipe *p) {
   size_t tcount = 0;
   size_t tcap = 0;
   if (p->cfg->res != NULL) {
-    char *zip = ccb_path_join(compiled_dir, "app.zip");
-    if (tcount == tcap) {
-      tcap = tcap == 0 ? 8 : tcap * 2;
-      targets = ccb_xrealloc(targets, tcap * sizeof(*targets));
-    }
-    targets[tcount].res_dir = p->cfg->res;
-    targets[tcount].zip_path = zip;
-    tcount++;
+    ccb_res_target_push(&targets, &tcount, &tcap, p->cfg->res,
+      ccb_path_join(compiled_dir, "app.zip"));
   }
-  for (size_t i = 0; i < p->aar_res_dirs_count; i++) {
+  for (size_t i = 0; i < p->aar_res_dirs.n; i++) {
     char name[32];
     snprintf(name, sizeof(name), "aar-%zu.zip", i);
-    char *zip = ccb_path_join(compiled_dir, name);
-    if (tcount == tcap) {
-      tcap = tcap == 0 ? 8 : tcap * 2;
-      targets = ccb_xrealloc(targets, tcap * sizeof(*targets));
-    }
-    targets[tcount].res_dir = p->aar_res_dirs[i];
-    targets[tcount].zip_path = zip;
-    tcount++;
+    ccb_res_target_push(&targets, &tcount, &tcap, p->aar_res_dirs.v[i],
+      ccb_path_join(compiled_dir, name));
   }
   for (size_t i = 0; i < tcount; i++) {
-    ccb_push_str(&p->aar_res_zips, &p->aar_res_zips_count, &p->aar_res_zips_cap,
-      ccb_xstrdup(targets[i].zip_path));
+    ccb_strlist_push(&p->aar_res_zips, ccb_xstrdup(targets[i].zip_path));
   }
   // Fingerprint over every resource file.
   ccb_fp_builder b;
@@ -84,9 +83,11 @@ ccb_status ccb_step_compile_res(ccb_pipe *p) {
     old = ccb_cache_step_fp(p->cache, "compile-res");
   }
   ccb_fp_free(&b);
+  ccb_status rc = CCB_OK;
   if (failed) {
     ccb_pipe_diag(p, "CCB-E3002", "aapt2-compile", "cannot read resource files");
-    goto compile_fail;
+    rc = CCB_ERR_BUILD;
+    goto compile_done;
   }
   if (!p->opts->dry_run && old != NULL && strcmp(old, fp) == 0) {
     int all_exist = 1;
@@ -118,7 +119,8 @@ ccb_status ccb_step_compile_res(ccb_pipe *p) {
     if (ccb_mkdir_p(compiled_dir) != CCB_OK) {
       ccb_pipe_diag(p, "CCB-E3016", "aapt2-compile", "cannot create compiled resource directory");
       free(fp);
-      goto compile_fail;
+      rc = CCB_ERR_BUILD;
+      goto compile_done;
     }
   }
   for (size_t i = 0; i < tcount; i++) {
@@ -130,12 +132,12 @@ ccb_status ccb_step_compile_res(ccb_pipe *p) {
       continue;
     }
     ccb_free_str_array(files, nfiles);
-    ccb_status rc = ccb_aapt2_compile(p, targets[i].res_dir,
+    rc = ccb_aapt2_compile(p, targets[i].res_dir,
       targets[i].zip_path,
       "check the resource files for errors (bad XML, duplicate names)");
     if (rc != CCB_OK) {
       free(fp);
-      goto compile_fail;
+      goto compile_done;
     }
   }
   ccb_cache_set_step(p->cache, "compile-res", fp);
@@ -149,14 +151,7 @@ compile_done:
   }
   free(targets);
   free(compiled_dir);
-  return CCB_OK;
-compile_fail:
-  for (size_t i = 0; i < tcount; i++) {
-    free(targets[i].zip_path);
-  }
-  free(targets);
-  free(compiled_dir);
-  return CCB_ERR_BUILD;
+  return rc;
 }
 
 // ---------- aapt2 link ----------
@@ -167,15 +162,15 @@ compile_fail:
 // shadowed sources. Runs only when the link runs, so a cached link
 // stays quiet.
 static void ccb_link_warn_collisions(ccb_pipe *p) {
-  size_t nsrc = 1 + p->aar_res_dirs_count;
+  size_t nsrc = 1 + p->aar_res_dirs.n;
   char **names = ccb_xcalloc(nsrc, sizeof(*names));
   ccb_res_entry **entries = ccb_xcalloc(nsrc, sizeof(*entries));
   size_t *counts = ccb_xcalloc(nsrc, sizeof(*counts));
   names[0] = "app";
   ccb_resns_scan_dir(p->cfg->res, &entries[0], &counts[0]);
-  for (size_t i = 0; i < p->aar_res_dirs_count; i++) {
-    names[1 + i] = p->aar_res_names[i];
-    ccb_resns_scan_dir(p->aar_res_dirs[i], &entries[1 + i],
+  for (size_t i = 0; i < p->aar_res_dirs.n; i++) {
+    names[1 + i] = p->aar_res_names.v[i];
+    ccb_resns_scan_dir(p->aar_res_dirs.v[i], &entries[1 + i],
       &counts[1 + i]);
   }
   ccb_res_collision *colls = NULL;
@@ -257,8 +252,8 @@ ccb_status ccb_step_link(ccb_pipe *p) {
   ccb_fp_add(&b, "merge-manifest", p->merge_fp == NULL ? "" : p->merge_fp);
   const char *compile_fp = ccb_cache_step_fp(p->cache, "compile-res");
   ccb_fp_add(&b, "compile-res", compile_fp == NULL ? "" : compile_fp);
-  for (size_t i = 0; i < p->aar_res_zips_count; i++) {
-    ccb_fp_add_file(p, &b, p->aar_res_zips[i]);
+  for (size_t i = 0; i < p->aar_res_zips.n; i++) {
+    ccb_fp_add_file(p, &b, p->aar_res_zips.v[i]);
   }
   int failed = 0;
   if (ccb_fp_add_file(p, &b, p->cfg->manifest) != 0) {
@@ -267,8 +262,8 @@ ccb_status ccb_step_link(ccb_pipe *p) {
   if (ccb_fp_add_file(p, &b, p->sdk->android_jar) != 0) {
     failed = 1;
   }
-  for (size_t i = 0; i < p->aar_packages_count; i++) {
-    ccb_fp_add(&b, "extra-package", p->aar_packages[i]);
+  for (size_t i = 0; i < p->aar_packages.n; i++) {
+    ccb_fp_add(&b, "extra-package", p->aar_packages.v[i]);
   }
   char *fp = NULL;
   const char *old = NULL;
@@ -325,9 +320,9 @@ ccb_status ccb_step_link(ccb_pipe *p) {
   ccb_argv_pushf(&av, "%ld", p->cfg->version_code);
   ccb_argv_push(&av, "--version-name");
   ccb_argv_push(&av, p->cfg->version);
-  for (size_t i = 0; i < p->aar_packages_count; i++) {
+  for (size_t i = 0; i < p->aar_packages.n; i++) {
     ccb_argv_push(&av, "--extra-packages");
-    ccb_argv_push(&av, p->aar_packages[i]);
+    ccb_argv_push(&av, p->aar_packages.v[i]);
   }
   // Overlay semantics (-R): the last conflicting resource wins. The
   // app zip goes last so the app wins; library zips go in reverse
@@ -335,16 +330,16 @@ ccb_status ccb_step_link(ccb_pipe *p) {
   // positional arg would make a same-named app/library resource a
   // hard link error instead.
   size_t app_idx = p->cfg->res != NULL ? 0 : (size_t)-1;
-  for (size_t i = p->aar_res_zips_count; i-- > 0;) {
+  for (size_t i = p->aar_res_zips.n; i-- > 0;) {
     if (i == app_idx) {
       continue;
     }
     ccb_argv_push(&av, "-R");
-    ccb_argv_push(&av, p->aar_res_zips[i]);
+    ccb_argv_push(&av, p->aar_res_zips.v[i]);
   }
   if (app_idx != (size_t)-1) {
     ccb_argv_push(&av, "-R");
-    ccb_argv_push(&av, p->aar_res_zips[app_idx]);
+    ccb_argv_push(&av, p->aar_res_zips.v[app_idx]);
   }
   ccb_status rc = ccb_run_tool(p, "aapt2-link", "CCB-E3003", av.v, NULL,
     "check the manifest and resource configuration");

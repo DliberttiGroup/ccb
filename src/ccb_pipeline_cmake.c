@@ -26,12 +26,16 @@ static void ccb_cmake_page_flags(ccb_argv *av, const char *abi) {
   if (strcmp(abi, "arm64-v8a") != 0) {
     return;
   }
-  ccb_argv_push(av,
-    "-DCMAKE_EXE_LINKER_FLAGS=-Wl,-z,max-page-size=16384");
-  ccb_argv_push(av,
-    "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384");
-  ccb_argv_push(av,
-    "-DCMAKE_MODULE_LINKER_FLAGS=-Wl,-z,max-page-size=16384");
+  static const char *kinds[] = { "EXE", "SHARED", "MODULE" };
+  for (size_t i = 0; i < sizeof(kinds) / sizeof(*kinds); i++) {
+    ccb_str flag;
+    ccb_str_init(&flag);
+    ccb_str_append(&flag, "-DCMAKE_");
+    ccb_str_append(&flag, kinds[i]);
+    ccb_str_append(&flag, "_LINKER_FLAGS=-Wl,-z,max-page-size=16384");
+    ccb_argv_push(av, flag.buf);
+    ccb_str_free(&flag);
+  }
 }
 
 // Push one "-Dname=value" argument built from a prefix and a value.
