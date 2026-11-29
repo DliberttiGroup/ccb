@@ -10,6 +10,8 @@
 // that scenario asserts the build's run set only.
 // Scenarios:
 //   hello project: cold build; no-op (byte-identical APK);
+//     clean + rebuild (same compile-code fingerprint, next build
+//     a no-op — the Step 11 one-time re-run quirk, pinned);
 //     comment-only .kt change (only compile-code reruns);
 //     real code change; version_code change; strings.xml change;
 //     truncated compiled-res zip / linked.ap_ / aligned APK (each
@@ -400,6 +402,18 @@ static void write_lib_aar_with_classes(const char *aar_path,
 
 // ---------- build runners and output parsers ----------
 
+// Run `ccb clean` in proj. Returns 1 when it spawned and exited 0.
+static int run_clean(char *bin, const char *proj, char **env) {
+  char *args[] = { bin, "clean", NULL };
+  ccb_proc_result r;
+  if (ccb_proc_run(args, proj, env, &r) != CCB_OK) {
+    return 0;
+  }
+  int ok = r.exit_code == 0;
+  ccb_proc_result_free(&r);
+  return ok;
+}
+
 // Run `ccb build [extra]` in proj, capturing stdout+stderr. Returns
 // 1 when the process spawned; *exit_code and *combined (malloc'd)
 // report the result. The caller frees *combined.
@@ -761,6 +775,35 @@ static void test_hello(char *bin, char **env, const char *sdk_home,
   char *sha_noop = apk_sha(apk);
   CHECK_STR_EQ(sha_cold, sha_noop);
   free(sha_noop);
+
+  // Clean rebuild (Step 11 compile-code quirk): `ccb clean` +
+  // rebuild records the same compile-code fingerprint as the cold
+  // build, and the build after it is a no-op — compile-code never
+  // re-runs once after a clean build. The fingerprint and the
+  // classes validation must both agree with the clean build's own
+  // output; a mismatch here is the quirk.
+  ccb_cache *c1 = NULL;
+  CHECK(ccb_cache_load(cache, &c1) == CCB_OK);
+  const char *fp_before = ccb_cache_step_fp(c1, "compile-code");
+  CHECK(fp_before != NULL);
+  char *fp_saved = ccb_xstrdup(fp_before);
+  ccb_cache_free(c1);
+  CHECK(run_clean(bin, HELLO_PROJ, env));
+  CHECK(run_json(bin, HELLO_PROJ, env, &done, &skipped));
+  CHECK((done & CORE8) == CORE8);
+  char *sha_clean = apk_sha(apk);
+  CHECK_STR_EQ(sha_cold, sha_clean);
+  free(sha_clean);
+  ccb_cache *c2 = NULL;
+  CHECK(ccb_cache_load(cache, &c2) == CCB_OK);
+  const char *fp_after = ccb_cache_step_fp(c2, "compile-code");
+  CHECK(fp_after != NULL);
+  CHECK_STR_EQ(fp_saved, fp_after);
+  free(fp_saved);
+  ccb_cache_free(c2);
+  CHECK(explain_and_build(bin, HELLO_PROJ, env, CORE8, 1, &done, &skipped));
+  CHECK((done & CORE8) == 0);
+  CHECK((skipped & CORE8) == CORE8);
 
   // Comment-only .kt change: only compile-code reruns (the dex is
   // byte-identical, so dex and everything downstream skip — explain

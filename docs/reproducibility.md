@@ -122,13 +122,15 @@ invalidates the whole cache: every step reruns.
 
 ## Known gaps
 
-- **Winning-branch metadata never prefetched.** Cache-only resolution can still fail with
-  CCB-E3021 for a *winning* branch whose metadata was never
-  prefetched. The losing-branch case is fixed (nearest-wins is
-  decided before version-spec resolution, so a losing branch never
-  fails the build for metadata it does not need). The winning case
-  is a resolver behavior question, not a measurement one, and is
-  left for a later step; no Maven code was changed here.
+- **Winning-branch metadata never prefetched (not reproduced).**
+  Eight fixture shapes (direct/transitive winning range, LATEST,
+  snapshot, parent range, management range, profile range, excluded
+  near branch) all prefetch the winning branch's metadata: setup's
+  walk and the cache-only walk are identical given identical inputs,
+  so the cache pins everything the build needs. Pinned by
+  `test_winning_range_prefetch` in tests/test_maven.c (prefetch,
+  delete the repo, cache-only resolve still succeeds). No Maven code
+  was changed; if a failing fixture ever appears, it goes there first.
 - **Truncated-but-non-empty `classes.jar` / `.flat` zips pass the
   output-existence check** and fail loudly downstream instead of
   triggering re-extraction (noted in

@@ -51,7 +51,10 @@ no-op state.
   the file is restored, so the next plan reruns the tasks the
   restore invalidates (hello: 7 run / 6 skip) — that is the
   restore working, not a cache miss. Do not read these as the
-  mode's own hit rate.
+  mode's own hit rate. A clean build's next plan is all skips
+  (pinned by test_cache_regression.c); a one-time compile-code
+  re-run after a clean build was reported in Step 11 but never
+  reproduced on re-run.
 - **median**: the middle value of the runs (lower middle for an
   even count). **maxrss** on the median line is the maximum across
   runs, not the median: peak memory is a worst case, not a

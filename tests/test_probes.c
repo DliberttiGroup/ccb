@@ -8,6 +8,7 @@
 #include "ccb_proc.h"
 #include "ccb_sdk.h"
 #include "ccb_str.h"
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -149,6 +150,29 @@ int main(int argc, char **argv) {
   CHECK(v != NULL);
   CHECK_STR_EQ(v, "18");
   free(v);
+  // Atomic publish: each store replaces the file by rename, so the
+  // inode changes and no temp sibling is left behind. An in-place
+  // write would keep the inode and could leave a torn file behind
+  // for a concurrent reader.
+  struct stat before;
+  struct stat after;
+  CHECK(stat(CACHE, &before) == 0);
+  ccb_sdk_probe_cache_store(B("proj/build"), "java", B("tool"), "19");
+  CHECK(stat(CACHE, &after) == 0);
+  CHECK(before.st_ino != after.st_ino);
+  v = ccb_sdk_probe_cache_lookup(B("proj/build"), "java", B("tool"));
+  CHECK(v != NULL);
+  CHECK_STR_EQ(v, "19");
+  free(v);
+  {
+    DIR *d = opendir(B("proj/build/intermediates"));
+    CHECK(d != NULL);
+    struct dirent *e = NULL;
+    while ((e = readdir(d)) != NULL) {
+      CHECK(strncmp(e->d_name, "tool-probes.json.tmp-", 21) != 0);
+    }
+    closedir(d);
+  }
   // Miss when the tool grows (size key).
   write_text(B("tool"), "tool-bytes-v1-longer");
   CHECK(ccb_sdk_probe_cache_lookup(B("proj/build"), "java", B("tool")) == NULL);

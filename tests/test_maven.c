@@ -2744,6 +2744,54 @@ static void test_losing_range(void) {
   }
 }
 
+static void test_winning_range_prefetch(void) {
+  // Mirror of test_losing_range for the winning side (Step 9 gap):
+  // winmom wants win:[1.0,2.0) and nothing else claims win, so the
+  // range wins and resolves to 1.9. Prefetch must fetch the range
+  // metadata, the 1.9 POM, and the 1.9 jar: with the repo deleted,
+  // a cache-only resolve still succeeds. A prefetch that skipped
+  // the winning branch's metadata fails here with CCB-E3021.
+  pom_simple("com.example", "win", "1.5", "jar", NULL);
+  pom_simple("com.example", "win", "1.9", "jar", NULL);
+  put_metadata("com.example", "win",
+    "<version>1.5</version><version>1.9</version>", "1.9", "1.9");
+  {
+    ccb_str deps;
+    ccb_str_init(&deps);
+    dep_xml(&deps, "com.example", "win", "[1.0,2.0)");
+    pom_simple("com.example", "winmom", "1.0", "jar", deps.buf);
+    ccb_str_free(&deps);
+  }
+  char *cache_w = ccb_path_join(BASE, "cache_winrange");
+  CHECK(ccb_mkdir_p(cache_w) == CCB_OK);
+  const char *old_cache = getenv("CCB_MAVEN_CACHE");
+  char *saved_cache = old_cache != NULL ? ccb_xstrdup(old_cache) : NULL;
+  setenv("CCB_MAVEN_CACHE", cache_w, 1);
+  ccb_maven_result out;
+  ccb_diag_list diags;
+  ccb_diag_list_init(&diags);
+  const char *coords[] = { "com.example:winmom:1.0" };
+  CHECK(resolve_here(coords, 1, 1, &out, &diags) == CCB_OK);
+  CHECK(result_has(&out, "win-1.9.jar"));
+  ccb_maven_result_free(&out);
+  ccb_diag_list_free(&diags);
+  // The repo is gone: cache-only must still succeed from the
+  // prefetch alone, with no network touch.
+  ccb_remove_recursive(REPO);
+  ccb_diag_list_init(&diags);
+  CHECK(resolve_here(coords, 1, 0, &out, &diags) == CCB_OK);
+  CHECK(result_has(&out, "win-1.9.jar"));
+  ccb_maven_result_free(&out);
+  ccb_diag_list_free(&diags);
+  if (saved_cache != NULL) {
+    setenv("CCB_MAVEN_CACHE", saved_cache, 1);
+    free(saved_cache);
+  } else {
+    unsetenv("CCB_MAVEN_CACHE");
+  }
+  free(cache_w);
+}
+
 // ---------- Step 9: dependencyManagement scope / optional ----------
 
 static void test_mgmt_scope_optional(void) {
@@ -3575,6 +3623,7 @@ int main(int argc, char **argv) {
   test_jvm_variants();
   test_per_dep_exclusions();
   test_losing_range();
+  test_winning_range_prefetch();
   test_mgmt_scope_optional();
   test_parent_coord_props();
   test_bom_import();

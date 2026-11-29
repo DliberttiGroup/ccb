@@ -491,6 +491,9 @@ void ccb_sdk_probe_cache_store(const char *build_dir, const char *tool, const ch
   entries[at].size = size;
   entries[at].version = ccb_xstrdup(version);
   // Serialize. A failed write is silent: the next build just probes.
+  // Atomic publish: a reader never sees a torn file, and a store
+  // over a corrupt file replaces it wholesale (same guarantee as
+  // the cache publication in ccb_cache_save).
   ccb_str s;
   ccb_str_init(&s);
   ccb_str_append(&s, "{\"version\":1,\"probes\":[");
@@ -508,7 +511,7 @@ void ccb_sdk_probe_cache_store(const char *build_dir, const char *tool, const ch
     ccb_str_append(&s, "}");
   }
   ccb_str_append(&s, "]}");
-  ccb_write_file(cpath, s.buf, s.len);
+  (void)ccb_write_file_atomic(cpath, s.buf, s.len);
   ccb_str_free(&s);
   for (size_t i = 0; i < count; i++) {
     free(entries[i].tool);
