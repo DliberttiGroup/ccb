@@ -35,9 +35,9 @@ depends = ["base"]
 
 每个模块按拓扑顺序执行：
 
-1. 指纹：工具版本、模块 manifest、res、assets、Kotlin 和 Java 源码、已声明的 jar、已声明的 AAR 类，以及上游模块输出（AAR + 生成的 R.java）。输入不变则跳过该模块。
+1. 指纹：工具版本、模块 manifest、res、assets、Kotlin 和 Java 源码、已声明的 jar、已声明的 AAR 类、路径库类，以及传递上游模块输出（AAR + 生成的 R.java）——只覆盖该模块自己的上游集合，绝不包括无关模块。输入不变则跳过该模块。
 2. 资源：`aapt2 compile` 编译模块 res，然后 `aapt2 link` 对照模块 manifest 生成该模块 package 的 R.java（以及 R.txt，`--output-text-symbols`）。链接输出（一次性的 `.ap_`）会被丢弃；只保留 R.java 和 R.txt。只要模块有资源，即使没有代码，链接也会运行，因此纯资源模块仍会交付一个真实的 R.txt。
-3. 代码：`kotlinc` 处理模块 Kotlin 源码、Java 源码、生成的 R.java 和上游模块的 R.java（模块可以引用依赖的 R 类），classpath = `android.jar` + 已声明的 jar + 已声明和已构建的模块类。随后 `javac` 按 app 的规范方式编译 Java 源码。没有 Kotlin/Java 源码的模块跳过此步。
+3. 代码：`kotlinc` 处理模块 Kotlin 源码、Java 源码、生成的 R.java 和上游模块的 R.java（模块可以引用依赖的 R 类），classpath = `android.jar` + 已声明的 jar + 已声明的 AAR 类 + 路径库类 + 该模块传递上游模块的类（仅此而已）——绝不包括无关模块的 jar。随后 `javac` 按 app 的规范方式编译 Java 源码。没有 Kotlin/Java 源码的模块跳过此步。
 4. `classes.jar`：除生成的 R 类（`R.class`、`R$*.class`）之外的每个已编译文件。app 链接会为该模块 package 生成真正的 R 类，同时交付两者会使 d8 因重复而拒绝。纯资源模块不贡献任何类。
 5. 中间 AAR（`build/intermediates/modules/<name>/<name>.aar`）：`classes.jar`（如果存在）、`AndroidManifest.xml`（模块 manifest 的副本）、原始 `res/` 和 `assets/` 树、`R.txt`（模块没有资源时为空）。aapt2 在 app 链接时编译 res，与已声明的 AAR 完全相同。
 
@@ -59,6 +59,8 @@ depends = ["base"]
 - 模块类经 app 代码指纹（哈希 classpath jar 的内容，而不只是路径）和 dex 指纹（哈希 classes jar）流动。
 
 对库源码仅改注释只会重建该模块：其类字节不变，因此 AAR 哈希不变，依赖模块、app 代码和 dex 都会正确跳过。
+
+模块指纹只覆盖其自己的上游集合（已声明的 jar 和 AAR、路径库、传递上游模块）：改动无关模块绝不会重建它——其 kotlinc classpath 也从不携带无关模块的 jar，因此构建不依赖于哪些模块先完成。驱动在合并点（`merge-manifest`）按拓扑顺序合并每个已完成模块的产物与缓存增量；失败的构建仍会发布已完成模块的增量，重新构建可以续跑。
 
 ## 限制（v1）
 

@@ -645,6 +645,7 @@ static void ccb_pipe_free(ccb_pipe *p) {
   ccb_strlist_free(&p->aar_packages);
   ccb_strlist_free(&p->aar_assets_dirs);
   ccb_strlist_free(&p->aar_jni_dirs);
+  ccb_mod_pending_free_all(p);
 }
 
 void ccb_build_result_free(ccb_build_result *r) {
@@ -688,6 +689,14 @@ ccb_status ccb_pipeline_build(const ccb_build_opts *opts, ccb_build_result *resu
     }
   }
   rc = ccb_graph_execute(g, &p, &p.log, diags);
+  // Pending module deltas publish here when no join ran: a failed
+  // build (the join never runs, so its deltas would otherwise be
+  // lost and a retry would rebuild completed modules) and a library
+  // graph (no join task exists). Artifacts stay unmerged: on failure
+  // the build is dead and no later step reads the lists; on a
+  // successful app build the join already drained everything, so
+  // this is a no-op.
+  ccb_mod_drain_pending(&p, 0);
   {
     ccb_str sum;
     ccb_str_init(&sum);

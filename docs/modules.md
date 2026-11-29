@@ -72,7 +72,9 @@ Per module, in topological order:
 3. Code: `kotlinc` over module Kotlin sources, Java sources, generated
    R.java, and upstream modules' R.java (a module may reference a
    dependency's R class), classpath = `android.jar` + declared jars +
-   declared and already-built module classes. `javac` then compiles the
+   declared AAR classes + path-library classes + the module's
+   transitive upstream modules' classes only (stage 6 (a)) — never an
+   unrelated module's jar. `javac` then compiles the
    Java sources canonically, as for the app. A module with no Kotlin/Java
    sources skips this step.
 4. `classes.jar`: every compiled file except generated R classes
@@ -126,6 +128,16 @@ so changing a library rebuilds the app:
 A comment-only change to a library source rebuilds only that module: its
 class bytes are unchanged, so the AAR hash is unchanged and dependent
 modules, app code, and dex correctly skip.
+
+A module's fingerprint covers only its own upstream set (stage 6 (a)):
+declared jars and AARs, path libraries, and its transitive upstream
+modules. Changing an unrelated module never rebuilds it — and its
+kotlinc classpath never carries the unrelated module's jar, so the
+build does not depend on which modules finished before it. The
+driver merges each completed module's artifact and cache delta at
+the join (`merge-manifest`), in topological order (stage 6 (b));
+a failed build still publishes completed modules' deltas, so a
+retry resumes them.
 
 ## Limitations (v1)
 

@@ -7,6 +7,8 @@
 #include "test.h"
 #include "ccb_graph.h"
 #include "ccb_pipeline_graph.h"
+#include "ccb_pipeline_internal.h"
+#include "ccb_cache.h"
 #include "ccb_config.h"
 #include "ccb_diag.h"
 #include "ccb_log.h"
@@ -872,6 +874,97 @@ int main(void) {
     }
     ccb_diag_list_free(&gdiags);
     ccb_config_free(cfg);
+  }
+
+  // --- driver-owned delta/artifact merge at the join (stage 6 (b)) ---
+  // Two completed module results wait in the pending list; the join
+  // drain merges both in append (topological) order — artifacts into
+  // the pipe's AAR lists, deltas into the shared cache. A later drain
+  // with merge_artifacts 0 (the failure path, or a graph with no
+  // join) publishes deltas but registers nothing: the build is dead
+  // and no later step reads the lists.
+  {
+    ccb_pipe p;
+    memset(&p, 0, sizeof(p));
+    ccb_cache *cache = NULL;
+    char *cache_path = ccb_path_join(BASE, "cache.json");
+    CHECK(ccb_cache_load(cache_path, &cache) == CCB_OK);
+    free(cache_path);
+    CHECK(cache != NULL);
+    p.cache = cache;
+    ccb_mod_artifact a1;
+    ccb_mod_artifact a2;
+    ccb_cache_delta d1;
+    ccb_cache_delta d2;
+    memset(&a1, 0, sizeof(a1));
+    memset(&a2, 0, sizeof(a2));
+    ccb_cache_delta_init(&d1);
+    ccb_cache_delta_init(&d2);
+    a1.aar_path = ccb_xstrdup("mods/a/a.aar");
+    a1.classes_jar = ccb_xstrdup("mods/a/classes.jar");
+    a1.manifest_src = ccb_xstrdup("liba/AndroidManifest.xml");
+    a1.display_name = ccb_xstrdup("module a");
+    a1.res_dir = ccb_xstrdup("liba/res");
+    a1.package = ccb_xstrdup("com.example.a");
+    a2.aar_path = ccb_xstrdup("mods/b/b.aar");
+    a2.classes_jar = ccb_xstrdup("mods/b/classes.jar");
+    a2.manifest_src = ccb_xstrdup("libb/AndroidManifest.xml");
+    a2.display_name = ccb_xstrdup("module b");
+    a2.package = ccb_xstrdup("com.example.b");
+    ccb_cache_delta_set_step(&d1, "module-a", "fp-a");
+    ccb_cache_delta_set_step(&d2, "module-b", "fp-b");
+    ccb_mod_pending_push(&p, &a1, &d1, 1);
+    ccb_mod_pending_push(&p, &a2, &d2, 1);
+    CHECK(p.mod_pending_count == 2);
+    CHECK(ccb_cache_step_fp(p.cache, "module-a") == NULL);
+    ccb_mod_drain_pending(&p, 1);
+    CHECK(p.mod_pending_count == 0);
+    CHECK(p.cache_dirty == 1);
+    CHECK(p.merge_aar_paths.n == 2);
+    CHECK_STR_EQ(p.merge_aar_paths.v[0], "mods/a/a.aar");
+    CHECK_STR_EQ(p.merge_aar_paths.v[1], "mods/b/b.aar");
+    CHECK_STR_EQ(p.merge_aar_srcs.v[0], "liba/AndroidManifest.xml");
+    CHECK_STR_EQ(p.merge_aar_names.v[0], "module a");
+    CHECK_STR_EQ(p.merge_aar_names.v[1], "module b");
+    CHECK(p.aar_class_jars.n == 2);
+    CHECK_STR_EQ(p.aar_class_jars.v[0], "mods/a/classes.jar");
+    CHECK_STR_EQ(p.aar_class_jars.v[1], "mods/b/classes.jar");
+    CHECK(p.aar_res_dirs.n == 1);
+    CHECK_STR_EQ(p.aar_res_dirs.v[0], "liba/res");
+    CHECK(p.aar_packages.n == 2);
+    CHECK_STR_EQ(p.aar_packages.v[0], "com.example.a");
+    CHECK_STR_EQ(p.aar_packages.v[1], "com.example.b");
+    CHECK_STR_EQ(ccb_cache_step_fp(p.cache, "module-a"), "fp-a");
+    CHECK_STR_EQ(ccb_cache_step_fp(p.cache, "module-b"), "fp-b");
+    // Failure drain: deltas publish, artifacts do not.
+    ccb_mod_artifact a3;
+    ccb_cache_delta d3;
+    memset(&a3, 0, sizeof(a3));
+    ccb_cache_delta_init(&d3);
+    a3.aar_path = ccb_xstrdup("mods/c/c.aar");
+    a3.classes_jar = ccb_xstrdup("mods/c/classes.jar");
+    a3.manifest_src = ccb_xstrdup("libc/AndroidManifest.xml");
+    a3.display_name = ccb_xstrdup("module c");
+    a3.package = ccb_xstrdup("com.example.c");
+    ccb_cache_delta_set_step(&d3, "module-c", "fp-c");
+    ccb_mod_pending_push(&p, &a3, &d3, 1);
+    p.cache_dirty = 0;
+    ccb_mod_drain_pending(&p, 0);
+    CHECK(p.mod_pending_count == 0);
+    CHECK(p.cache_dirty == 1);
+    CHECK(p.merge_aar_paths.n == 2);
+    CHECK(p.aar_class_jars.n == 2);
+    CHECK_STR_EQ(ccb_cache_step_fp(p.cache, "module-c"), "fp-c");
+    ccb_strlist_free(&p.merge_aar_paths);
+    ccb_strlist_free(&p.merge_aar_srcs);
+    ccb_strlist_free(&p.merge_aar_names);
+    ccb_strlist_free(&p.aar_class_jars);
+    ccb_strlist_free(&p.aar_res_dirs);
+    ccb_strlist_free(&p.aar_res_names);
+    ccb_strlist_free(&p.aar_packages);
+    ccb_strlist_free(&p.aar_assets_dirs);
+    ccb_mod_pending_free_all(&p);
+    ccb_cache_free(cache);
   }
 
   // --- pipeline graph: library projects stop after deps ---

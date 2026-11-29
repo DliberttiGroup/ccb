@@ -13,6 +13,17 @@
 #include "ccb_sdk.h"
 #include "ccb_pipeline_internal.h"
 
+static char BASE[256];
+
+// One Kotlin source file in dir, so the module counts as having
+// sources.
+static void write_kt_file(const char *dir) {
+  CHECK(ccb_mkdir_p(dir) == CCB_OK);
+  char *path = ccb_path_join(dir, "F.kt");
+  CHECK(ccb_write_file(path, "class F\n", 8) == CCB_OK);
+  free(path);
+}
+
 // Join a NULL-terminated argv with single spaces. Owned.
 static char *join_argv(char **argv) {
   ccb_str s;
@@ -27,6 +38,7 @@ static char *join_argv(char **argv) {
 }
 
 int main(void) {
+  ccb_test_tmpdir(BASE, sizeof BASE, "shared");
   ccb_config cfg;
   ccb_sdk sdk;
   ccb_pipe p;
@@ -65,6 +77,111 @@ int main(void) {
     p.resolved.jars_count = 2;
     p.aar_class_jars.v = aars;
     p.aar_class_jars.n = 1;
+  }
+
+  // Scoped module classpath (stage 6 (a)): android.jar + resolved
+  // jars + declared AAR jars + path-library jars + the transitive
+  // upstream modules' jars, in that order. An unrelated module's jar
+  // is never on it — even when it already sits in the pipe's AAR
+  // list, as it does for a module that finished earlier. Modules: a
+  // <- b <- c (chain), d independent and resources-only; one path
+  // library with sources, one prebuilt .aar library.
+  {
+    char a_kt[512];
+    char b_kt[512];
+    char c_kt[512];
+    char d_kt[512];
+    char lib_kt[512];
+    char mods_dir[512];
+    char libs_dir[512];
+    snprintf(a_kt, sizeof a_kt, "%s/a/kt", BASE);
+    snprintf(b_kt, sizeof b_kt, "%s/b/kt", BASE);
+    snprintf(c_kt, sizeof c_kt, "%s/c/kt", BASE);
+    snprintf(d_kt, sizeof d_kt, "%s/d/kt", BASE);
+    snprintf(lib_kt, sizeof lib_kt, "%s/lib/kt", BASE);
+    snprintf(mods_dir, sizeof mods_dir, "%s/mods", BASE);
+    snprintf(libs_dir, sizeof libs_dir, "%s/libs", BASE);
+    write_kt_file(a_kt);
+    write_kt_file(b_kt);
+    write_kt_file(c_kt);
+    write_kt_file(lib_kt);
+    CHECK(ccb_mkdir_p(d_kt) == CCB_OK);
+    static ccb_module mods[4];
+    static char *b_deps[] = { "a" };
+    static char *c_deps[] = { "b" };
+    memset(mods, 0, sizeof(mods));
+    mods[0].name = "a";
+    mods[0].kotlin_dir = a_kt;
+    mods[1].name = "b";
+    mods[1].kotlin_dir = b_kt;
+    mods[1].depends = b_deps;
+    mods[1].depends_count = 1;
+    mods[2].name = "c";
+    mods[2].kotlin_dir = c_kt;
+    mods[2].depends = c_deps;
+    mods[2].depends_count = 1;
+    mods[3].name = "d";
+    mods[3].kotlin_dir = d_kt;
+    cfg.modules = mods;
+    cfg.modules_count = 4;
+    static ccb_module libs[2];
+    memset(libs, 0, sizeof(libs));
+    libs[0].name = "lib";
+    libs[0].kotlin_dir = lib_kt;
+    libs[1].name = "prebuilt";
+    libs[1].is_file = 1;
+    cfg.libraries = libs;
+    cfg.libraries_count = 2;
+    p.modules_dir = mods_dir;
+    p.libraries_dir = libs_dir;
+    char *jars[] = { "libs/a.jar", "libs/b.jar" };
+    char *aars[] = { "decl/classes.jar", "mods/d/classes.jar" };
+    p.resolved.jars = jars;
+    p.resolved.jars_count = 2;
+    p.aar_class_jars.v = aars;
+    p.aar_class_jars.n = 2;
+    p.aar_declared_class_jars = 1;
+    // Upstream sets: c sees a and b (transitive), b sees a, a and d
+    // see no module; a module is never its own upstream.
+    CHECK(ccb_mod_is_upstream(&p, &mods[2], &mods[0]));
+    CHECK(ccb_mod_is_upstream(&p, &mods[2], &mods[1]));
+    CHECK(!ccb_mod_is_upstream(&p, &mods[2], &mods[3]));
+    CHECK(ccb_mod_is_upstream(&p, &mods[1], &mods[0]));
+    CHECK(!ccb_mod_is_upstream(&p, &mods[1], &mods[2]));
+    CHECK(!ccb_mod_is_upstream(&p, &mods[0], &mods[0]));
+    CHECK(!ccb_mod_is_upstream(&p, &mods[3], &mods[0]));
+    ccb_str base;
+    ccb_str_init(&base);
+    ccb_str_append(&base,
+      "android.jar:libs/a.jar:libs/b.jar:decl/classes.jar:");
+    ccb_str_append(&base, libs_dir);
+    ccb_str_append(&base, "/lib/classes.jar");
+    char *cp = ccb_build_module_classpath(&p, &mods[0]);
+    CHECK_STR_EQ(cp, base.buf);
+    free(cp);
+    // d is independent and resources-only: the same classpath as a,
+    // and the stray d jar in the pipe list is ignored.
+    cp = ccb_build_module_classpath(&p, &mods[3]);
+    CHECK_STR_EQ(cp, base.buf);
+    free(cp);
+    ccb_str_append(&base, ":");
+    ccb_str_append(&base, mods_dir);
+    ccb_str_append(&base, "/a/classes.jar");
+    cp = ccb_build_module_classpath(&p, &mods[1]);
+    CHECK_STR_EQ(cp, base.buf);
+    free(cp);
+    ccb_str_append(&base, ":");
+    ccb_str_append(&base, mods_dir);
+    ccb_str_append(&base, "/b/classes.jar");
+    cp = ccb_build_module_classpath(&p, &mods[2]);
+    CHECK_STR_EQ(cp, base.buf);
+    free(cp);
+    ccb_str_free(&base);
+    // The app classpath is unchanged: it still sees every jar.
+    cp = ccb_build_classpath(&p);
+    CHECK_STR_EQ(cp,
+      "android.jar:libs/a.jar:libs/b.jar:decl/classes.jar:mods/d/classes.jar");
+    free(cp);
   }
 
   // aapt2 compile: identical for app and module.
@@ -182,5 +299,6 @@ int main(void) {
     free(av.v);
   }
 
+  ccb_remove_recursive(BASE);
   TEST_MAIN_END();
 }

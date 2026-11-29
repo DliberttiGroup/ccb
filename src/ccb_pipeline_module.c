@@ -51,8 +51,7 @@ static void ccb_mod_ctx_init_at(ccb_mod_ctx *c, ccb_pipe *p, ccb_module *m,
   // sources. Resources alone generate R.java at link time, but the R
   // classes are stripped (see below), so a resources-only module
   // contributes no classes.
-  c->has_sources = ccb_mod_file_count(m->kotlin_dir, ".kt") > 0 ||
-    ccb_mod_file_count(m->java_dir, ".java") > 0;
+  c->has_sources = ccb_mod_has_sources(m);
   c->has_res_files = ccb_mod_file_count(m->res, NULL) > 0;
 }
 
@@ -121,13 +120,19 @@ static int ccb_mod_fp_dep(ccb_pipe *p, ccb_fp_builder *b, ccb_module *d) {
 }
 
 // Fingerprint: tool versions, module inputs, declared deps, and
-// upstream module outputs (AAR + generated R.java). Upstream and
-// declared-AAR classes are hashed only when present: in dry-run on
-// a fresh tree they do not exist yet, and their absence must not
-// fail planning (a missing jar still fails the build at dex time
-// with a clear error). Sets *fp_out (owned, NULL on failure) and
-// *old_out (borrowed cache fingerprint, NULL on failure). Returns 0
-// on success, -1 when an input cannot be read.
+// upstream module outputs (AAR + generated R.java). The classes jars
+// are scoped to what the module's compile observes (stage 6 (a)):
+// declared AAR jars, path-library jars, and the transitive upstream
+// modules' jars — never an unrelated module's jar, so the fingerprint
+// no longer depends on which modules finished before this one.
+// Upstream AARs are hashed in config (topological) order over the
+// transitive closure, for the same reason. Upstream and declared-AAR
+// classes are hashed only when present: in dry-run on a fresh tree
+// they do not exist yet, and their absence must not fail planning (a
+// missing jar still fails the build at dex time with a clear error).
+// Sets *fp_out (owned, NULL on failure) and *old_out (borrowed cache
+// fingerprint, NULL on failure). Returns 0 on success, -1 when an
+// input cannot be read.
 static int ccb_mod_fingerprint(ccb_pipe *p, ccb_module *m, char **fp_out,
     const char **old_out, const char *key) {
   ccb_fp_builder b;
@@ -157,10 +162,19 @@ static int ccb_mod_fingerprint(ccb_pipe *p, ccb_module *m, char **fp_out,
     failed = 1;
   }
   ccb_fp_add_jars(p, &b, &failed, 0, p->resolved.jars, p->resolved.jars_count);
-  ccb_fp_add_jars(p, &b, &failed, 1, p->aar_class_jars.v, p->aar_class_jars.n);
+  if (!failed) {
+    ccb_strlist scoped;
+    memset(&scoped, 0, sizeof(scoped));
+    ccb_mod_scoped_jars(p, m, &scoped);
+    ccb_fp_add_jars(p, &b, &failed, 1, scoped.v, scoped.n);
+    ccb_strlist_free(&scoped);
+  }
   ccb_fp_add_plugins(p, &b, &failed);
-  for (size_t j = 0; j < m->depends_count && !failed; j++) {
-    ccb_module *d = ccb_pipe_module(p, m->depends[j]);
+  for (size_t i = 0; i < p->cfg->modules_count && !failed; i++) {
+    ccb_module *d = &p->cfg->modules[i];
+    if (!ccb_mod_is_upstream(p, m, d)) {
+      continue;
+    }
     if (ccb_mod_fp_dep(p, &b, d) != 0) {
       failed = 1;
     }
@@ -295,10 +309,10 @@ done:
 }
 
 static ccb_status ccb_mod_compile_sources(ccb_mod_ctx *c) {
-  // Classpath: android.jar + declared jars + declared and
-  // already-built module AAR classes (dependencies register as they
-  // finish, in topological order). Shared with the app code step.
-  char *cp_str = ccb_build_classpath(c->p);
+  // Classpath: android.jar + declared jars + declared AAR classes +
+  // path-library classes + the module's transitive upstream modules'
+  // classes only (stage 6 (a)) — never an unrelated module's jar.
+  char *cp_str = ccb_build_module_classpath(c->p, c->m);
   ccb_mod_srcs s;
   ccb_mod_collect_srcs(c, &s);
   return ccb_mod_run_kotlinc(c, cp_str, &s);
@@ -472,21 +486,22 @@ void ccb_mod_plan_free(ccb_mod_plan *plan) {
 }
 
 // Build one module (or path library, or the standalone library
-// project): plan, run or skip, register outputs. work_root is the
-// parent of the <name> work dir; aar_path NULL means
+// project): plan, run or skip, and return the task-owned outputs.
+// work_root is the parent of the <name> work dir; aar_path NULL means
 // <work>/<name>.aar. kind is "module" or "library" (display names,
 // explain lines, cache stage). do_register 0 builds the AAR without
-// registering it in the app's merge lists (standalone library).
-// The run owns its outputs through the plan (work dir + delta);
-// registration collects them into a task-owned artifact first and
-// merges that artifact into the pipe's shared lists in this one
-// place, so no two tasks ever append to the shared lists
-// concurrently. The per-module graph task ("module-<name>") calls
-// this for exactly its module; the sequential driver still runs
-// the tasks in plan order.
+// collecting an artifact (standalone library). On success the
+// artifact (when do_register and artifact_out is non-NULL) and the
+// delta (when delta_out is non-NULL) move to the caller, which holds
+// them for the driver join: nothing is merged into the shared cache
+// or registered in the pipe's AAR lists here. On failure nothing is
+// returned and the delta is discarded with the plan. The per-module
+// graph task ("module-<name>") calls this for exactly its module;
+// the sequential driver still runs the tasks in plan order.
 ccb_status ccb_build_module_at(ccb_pipe *p, ccb_module *m,
     const char *work_root, char *aar_path, const char *key,
-    const char *kind, int do_register) {
+    const char *kind, int do_register,
+    ccb_mod_artifact *artifact_out, ccb_cache_delta *delta_out) {
   if (do_register && ccb_mod_name_clash(p, m)) {
     return CCB_ERR_BUILD;
   }
@@ -503,23 +518,20 @@ ccb_status ccb_build_module_at(ccb_pipe *p, ccb_module *m,
   } else if (plan.run) {
     if (ccb_mod_run(&plan.ctx, plan.fp, key, &plan.delta) != CCB_OK) {
       rc = CCB_ERR_BUILD;
-    } else if (plan.delta.steps.count > 0) {
-      // Single-writer merge: the run completed, so its step
-      // fingerprint may publish; a failed run never reaches here
-      // and its delta is discarded with the plan.
-      ccb_cache_delta_merge(p->cache, &plan.delta);
-      p->cache_dirty = 1;
     }
   } else {
     p->steps_skipped++;
     ccb_log_cache(&p->log, strcmp(kind, "library") == 0 ? "libraries" : "modules",
       1, strcmp(kind, "library") == 0 ? "library inputs unchanged" : "module inputs unchanged");
   }
-  if (rc == CCB_OK && do_register) {
-    ccb_mod_artifact artifact;
-    ccb_mod_artifact_collect(&artifact, m, &plan.ctx, kind);
-    ccb_mod_register_artifact(p, &artifact);
-    ccb_mod_artifact_free(&artifact);
+  if (rc == CCB_OK) {
+    if (do_register && artifact_out != NULL) {
+      ccb_mod_artifact_collect(artifact_out, m, &plan.ctx, kind);
+    }
+    if (delta_out != NULL) {
+      *delta_out = plan.delta;
+      memset(&plan.delta, 0, sizeof(plan.delta));
+    }
   }
   ccb_mod_plan_free(&plan);
   return rc;

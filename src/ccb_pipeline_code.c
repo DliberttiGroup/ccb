@@ -205,8 +205,9 @@ ccb_status ccb_step_code(ccb_pipe *p) {
     ccb_log_cache(&p->log, "compile-code", 1, "no sources to compile");
     goto code_done;
   }
-  // Classpath: android.jar + jars + AAR classes.jars (shared with
-  // the module builder: ccb_build_classpath).
+  // Classpath: android.jar + jars + every AAR classes.jar (the app
+  // sees all of them; a module's classpath is scoped instead — see
+  // ccb_build_module_classpath).
   char *cp_str = ccb_build_classpath(p);
   {
     ccb_fp_builder b;

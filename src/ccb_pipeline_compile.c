@@ -100,9 +100,11 @@ void ccb_aapt2_link_argv(ccb_pipe *p, ccb_argv *av, const char *out,
 
 // ---------- compile classpath ----------
 
-// Compile classpath, identical for the app and a module:
-// android.jar, then [deps] jars, then AAR classes.jars (declared
-// AARs and already-built modules, in registration order). Owned.
+// Compile classpath for the app: android.jar, then [deps] jars,
+// then AAR classes.jars (declared AARs and built modules, in
+// registration order). The module builder uses
+// ccb_build_module_classpath instead, scoped to its upstream set.
+// Owned.
 char *ccb_build_classpath(ccb_pipe *p) {
   ccb_str cp;
   ccb_str_init(&cp);
@@ -116,6 +118,25 @@ char *ccb_build_classpath(ccb_pipe *p) {
     ccb_str_append(&cp, p->aar_class_jars.v[i]);
   }
 
+  return ccb_str_steal(&cp);
+}
+
+char *ccb_build_module_classpath(ccb_pipe *p, ccb_module *m) {
+  ccb_str cp;
+  ccb_str_init(&cp);
+  ccb_str_append(&cp, p->sdk->android_jar);
+  for (size_t i = 0; i < p->resolved.jars_count; i++) {
+    ccb_str_append_c(&cp, ':');
+    ccb_str_append(&cp, p->resolved.jars[i]);
+  }
+  ccb_strlist scoped;
+  memset(&scoped, 0, sizeof(scoped));
+  ccb_mod_scoped_jars(p, m, &scoped);
+  for (size_t i = 0; i < scoped.n; i++) {
+    ccb_str_append_c(&cp, ':');
+    ccb_str_append(&cp, scoped.v[i]);
+  }
+  ccb_strlist_free(&scoped);
   return ccb_str_steal(&cp);
 }
 

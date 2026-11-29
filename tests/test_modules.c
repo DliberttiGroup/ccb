@@ -129,6 +129,33 @@ static int str_contains(const char *hay, const char *needle) {
   return hay != NULL && needle != NULL && strstr(hay, needle) != NULL;
 }
 
+// True when the --json finished line for task id reports result
+// ("done", "skipped", or "failed"). The line is one JSON object, so
+// the result must sit on the same line as the task id.
+static int task_result_is(const char *out, const char *task,
+    const char *result) {
+  char id[128];
+  snprintf(id, sizeof id, "\"task\":\"%s\",\"status\":\"finished\"",
+    task);
+  const char *line = strstr(out, id);
+  if (line == NULL) {
+    return 0;
+  }
+  const char *eol = strchr(line, '\n');
+  if (eol == NULL) {
+    eol = line + strlen(line);
+  }
+  char want[64];
+  snprintf(want, sizeof want, "\"result\":\"%s\"", result);
+  size_t wlen = strlen(want);
+  for (const char *q = line; q + wlen <= eol; q++) {
+    if (memcmp(q, want, wlen) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void write_app_scaffold(const char *proj) {
   char *p = NULL;
   ccb_str s;
@@ -400,6 +427,8 @@ int main(int argc, char **argv) {
   mkdir_or_fail(B("proj/app/src/main/kotlin/com/example/hello"));
   mkdir_or_fail(B("proj/app/src/main/res/values"));
   mkdir_or_fail(B("proj/app/src/main/res/layout"));
+  mkdir_or_fail(B("proj/libextra/src/main/kotlin/com/example/extra"));
+  mkdir_or_fail(B("proj/libextra/src/main/res/values"));
   mkdir_or_fail(B("proj/libbase/src/main/kotlin/com/example/base"));
   mkdir_or_fail(B("proj/libbase/src/main/res/values"));
   mkdir_or_fail(B("proj/libcore/src/main/kotlin/com/example/core"));
@@ -420,6 +449,9 @@ int main(int argc, char **argv) {
     "manifest = \"app/src/main/AndroidManifest.xml\"\n"
     "res = \"app/src/main/res\"\n"
     "kotlin = \"app/src/main/kotlin\"\n"
+    "\n"
+    "[modules.extra]\n"
+    "dir = \"libextra\"\n"
     "\n"
     "[modules.base]\n"
     "dir = \"libbase\"\n"
@@ -475,6 +507,23 @@ int main(int argc, char **argv) {
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
     "<resources>\n"
     "  <style name=\"AppTheme\" parent=\"@android:style/Theme.Material.Light.NoActionBar\" />\n"
+    "</resources>\n");
+  write_text(B("proj/libextra/src/main/AndroidManifest.xml"),
+    "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
+    "  package=\"com.example.extra\">\n"
+    "</manifest>\n");
+  write_text(B("proj/libextra/src/main/kotlin/com/example/extra/ExtraHelper.kt"),
+    "package com.example.extra\n"
+    "\n"
+    "object ExtraHelper {\n"
+    "  fun hello(): String {\n"
+    "    return \"extra\"\n"
+    "  }\n"
+    "}\n");
+  write_text(B("proj/libextra/src/main/res/values/strings.xml"),
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<resources>\n"
+    "  <string name=\"extra_text\">from extra</string>\n"
     "</resources>\n");
   write_text(B("proj/libbase/src/main/AndroidManifest.xml"),
     "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
@@ -570,12 +619,14 @@ int main(int argc, char **argv) {
     char *explain_args[] = { bin, "build", "--explain", NULL };
     CHECK(ccb_proc_run(explain_args, PROJ, env_extra, &r) == CCB_OK);
     CHECK(r.exit_code == 0);
+    CHECK(str_contains(r.out, "module extra:"));
     CHECK(str_contains(r.out, "module base:"));
     CHECK(str_contains(r.out, "module core:"));
     ccb_proc_result_free(&r);
     char *dry_args[] = { bin, "build", "--dry-run", NULL };
     CHECK(ccb_proc_run(dry_args, PROJ, env_extra, &r) == CCB_OK);
     CHECK(r.exit_code == 0);
+    CHECK(str_contains(r.out, "libextra"));
     CHECK(str_contains(r.out, "libbase"));
     CHECK(str_contains(r.out, "libcore"));
     ccb_proc_result_free(&r);
@@ -590,6 +641,27 @@ int main(int argc, char **argv) {
     CHECK(ccb_proc_run(noop_args, PROJ, env_extra, &r) == CCB_OK);
     CHECK(r.exit_code == 0);
     CHECK(str_contains(r.out, "up to date"));
+    ccb_proc_result_free(&r);
+  }
+  // Scoped module fingerprint (stage 6 (a)): changing the independent
+  // extra module rebuilds only extra — base and core skip, even
+  // though extra finished before them. Before the scoping, the same
+  // change rebuilt all three (every upstream jar on the classpath).
+  write_text(B("proj/libextra/src/main/kotlin/com/example/extra/ExtraHelper.kt"),
+    "package com.example.extra\n"
+    "\n"
+    "object ExtraHelper {\n"
+    "  fun hello(): String {\n"
+    "    return \"extra2\"\n"
+    "  }\n"
+    "}\n");
+  {
+    char *json_args[] = { bin, "build", "--json", NULL };
+    CHECK(ccb_proc_run(json_args, PROJ, env_extra, &r) == CCB_OK);
+    CHECK(r.exit_code == 0);
+    CHECK(task_result_is(r.out, "module-extra", "done"));
+    CHECK(task_result_is(r.out, "module-base", "skipped"));
+    CHECK(task_result_is(r.out, "module-core", "skipped"));
     ccb_proc_result_free(&r);
   }
   write_text(B("proj/libbase/src/main/kotlin/com/example/base/BaseHelper.kt"),
@@ -636,6 +708,68 @@ int main(int argc, char **argv) {
       B("proj/build/intermediates/modules/base/base.aar"), a2) == CCB_OK);
     CHECK_STR_EQ(m1, m2);
     CHECK_STR_EQ(a1, a2);
+  }
+
+  // Join merge, failure path (stage 6 (b)): base and extra change,
+  // then core breaks — the build fails before the join, so their
+  // deltas publish only through the failure drain. After core is
+  // fixed, base and extra skip (a retry resumes them) and core runs.
+  write_text(B("proj/libbase/src/main/kotlin/com/example/base/BaseHelper.kt"),
+    "package com.example.base\n"
+    "\n"
+    "import android.app.Activity\n"
+    "import android.os.Bundle\n"
+    "\n"
+    "object BaseHelper {\n"
+    "  fun hello(): String {\n"
+    "    return \"base3\"\n"
+    "  }\n"
+    "}\n"
+    "\n"
+    "class LibActivity : Activity() {\n"
+    "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+    "    super.onCreate(savedInstanceState)\n"
+    "    val text = getString(R.string.base_text)\n"
+    "    val unused = text\n"
+    "  }\n"
+    "}\n");
+  write_text(B("proj/libextra/src/main/kotlin/com/example/extra/ExtraHelper.kt"),
+    "package com.example.extra\n"
+    "\n"
+    "object ExtraHelper {\n"
+    "  fun hello(): String {\n"
+    "    return \"extra3\"\n"
+    "  }\n"
+    "}\n");
+  write_text(B("proj/libcore/src/main/kotlin/com/example/core/CoreHelper.kt"),
+    "package com.example.core\n"
+    "\n"
+    "!!! broken !!!\n");
+  CHECK(ccb_proc_run(build_args, PROJ, env_extra, &r) == CCB_OK);
+  CHECK(r.exit_code != 0);
+  ccb_proc_result_free(&r);
+  write_text(B("proj/libcore/src/main/kotlin/com/example/core/CoreHelper.kt"),
+    "package com.example.core\n"
+    "\n"
+    "import com.example.base.BaseHelper\n"
+    "import com.example.base.R as BaseR\n"
+    "\n"
+    "object CoreHelper {\n"
+    "  fun greeting(): String {\n"
+    "    return BaseHelper.hello() + \" core\"\n"
+    "  }\n"
+    "  fun baseResId(): Int {\n"
+    "    return BaseR.string.base_text\n"
+    "  }\n"
+    "}\n");
+  {
+    char *json_args[] = { bin, "build", "--json", NULL };
+    CHECK(ccb_proc_run(json_args, PROJ, env_extra, &r) == CCB_OK);
+    CHECK(r.exit_code == 0);
+    CHECK(task_result_is(r.out, "module-extra", "skipped"));
+    CHECK(task_result_is(r.out, "module-base", "skipped"));
+    CHECK(task_result_is(r.out, "module-core", "done"));
+    ccb_proc_result_free(&r);
   }
 
   // Single-module project: no modules phase, byte-identical rebuilds.

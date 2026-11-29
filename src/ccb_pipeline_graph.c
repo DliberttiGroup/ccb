@@ -55,7 +55,14 @@ static const struct {
   { "verify", ccb_step_verify },
 };
 
+static ccb_status ccb_task_merge_manifest(void *ctx, ccb_task *t);
+
 static ccb_status ccb_task_step(void *ctx, ccb_task *t) {
+  // merge-manifest is the fan-in join: drain pending module results
+  // before the merge step reads the AAR lists.
+  if (strcmp(t->id, "merge-manifest") == 0) {
+    return ccb_task_merge_manifest(ctx, t);
+  }
   for (size_t i = 0; i < sizeof(ccb_stage_steps) /
       sizeof(*ccb_stage_steps); i++) {
     if (strcmp(ccb_stage_steps[i].id, t->id) == 0) {
@@ -69,7 +76,10 @@ static ccb_status ccb_task_step(void *ctx, ccb_task *t) {
 // module. The task ID names the module, so no extra context is
 // needed; the module is looked up in the config, which the graph
 // was built from (a missing module cannot happen — the builder
-// creates one task per configured module).
+// creates one task per configured module). The step returns its
+// task-owned artifact and cache delta; the driver holds them in the
+// pending list until the join (merge-manifest) merges them, so the
+// task body never touches the shared cache or AAR lists.
 static ccb_status ccb_task_module(void *ctx, ccb_task *t) {
   ccb_pipe *p = ctx;
   const char *name = t->id + strlen("module-");
@@ -81,13 +91,36 @@ static ccb_status ccb_task_module(void *ctx, ccb_task *t) {
   ccb_str key;
   ccb_str_init(&key);
   ccb_str_appendf(&key, "module-%s", m->name);
+  ccb_mod_artifact artifact;
+  ccb_cache_delta delta;
+  memset(&artifact, 0, sizeof(artifact));
+  memset(&delta, 0, sizeof(delta));
   ccb_status rc = ccb_build_module_at(p, m, p->modules_dir, NULL,
-    key.buf, "module", 1);
+    key.buf, "module", 1, &artifact, &delta);
   ccb_str_free(&key);
+  if (rc == CCB_OK) {
+    ccb_mod_pending_push(p, &artifact, &delta, 1);
+  } else {
+    ccb_mod_artifact_free(&artifact);
+    ccb_cache_delta_free(&delta);
+  }
   if (rc == CCB_OK && p->steps_skipped > before) {
     t->skipped = 1;
   }
   return rc;
+}
+
+// merge-manifest is the fan-in join: every module task completed
+// before it runs, so the driver merges their task-owned deltas and
+// artifacts here, in topological order, before the merge step reads
+// the AAR lists. A failed module task cancels the join, so its
+// pending results never register — the driver drains deltas on the
+// failure path instead (ccb_pipeline_build), so a retry still
+// resumes completed modules.
+static ccb_status ccb_task_merge_manifest(void *ctx, ccb_task *t) {
+  ccb_pipe *p = ctx;
+  ccb_mod_drain_pending(p, 1);
+  return ccb_run_step(ctx, t, ccb_step_merge_manifest);
 }
 
 // ---------- builder ----------

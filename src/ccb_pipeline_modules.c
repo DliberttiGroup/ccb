@@ -31,9 +31,11 @@
 // package. The module step runs after deps (so declared AAR classes
 // are on the library classpath) and before merge-manifest (so module
 // manifests merge). Modules build in config topological order
-// (dependencies first); each module registers its outputs as it
-// finishes, so a dependent module's classpath already contains its
-// dependencies' classes.
+// (dependencies first). A module task returns its task-owned artifact
+// and cache delta; the driver merges both at the join
+// (merge-manifest), in topological order — a module never reads the
+// shared AAR lists, so its classpath and fingerprint come from its
+// own upstream set, not from which modules finished before it.
 
 // Find a module by name (config order is topological).
 ccb_module *ccb_pipe_module(ccb_pipe *p, const char *name) {
@@ -43,6 +45,121 @@ ccb_module *ccb_pipe_module(ccb_pipe *p, const char *name) {
     }
   }
   return NULL;
+}
+
+int ccb_mod_has_sources(const ccb_module *m) {
+  return ccb_mod_file_count(m->kotlin_dir, ".kt") > 0 ||
+    ccb_mod_file_count(m->java_dir, ".java") > 0;
+}
+
+// True when module `from` (by index) reaches `target` through
+// depends edges. seen guards against cycles (config load already
+// rejects them, CCB-E1010).
+static int ccb_mod_reaches(ccb_pipe *p, size_t from, size_t target,
+    char *seen) {
+  if (seen[from]) {
+    return 0;
+  }
+  seen[from] = 1;
+  ccb_module *m = &p->cfg->modules[from];
+  for (size_t j = 0; j < m->depends_count; j++) {
+    ccb_module *dep = ccb_pipe_module(p, m->depends[j]);
+    if (dep == NULL) {
+      continue;
+    }
+    size_t di = (size_t)(dep - p->cfg->modules);
+    if (di == target) {
+      return 1;
+    }
+    if (ccb_mod_reaches(p, di, target, seen)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int ccb_mod_is_upstream(ccb_pipe *p, ccb_module *m, ccb_module *d) {
+  size_t mi = p->cfg->modules_count;
+  size_t di = p->cfg->modules_count;
+  for (size_t i = 0; i < p->cfg->modules_count; i++) {
+    if (&p->cfg->modules[i] == m) {
+      mi = i;
+    }
+    if (&p->cfg->modules[i] == d) {
+      di = i;
+    }
+  }
+  if (mi == p->cfg->modules_count || di == p->cfg->modules_count ||
+      mi == di) {
+    return 0;
+  }
+  char *seen = ccb_xcalloc(p->cfg->modules_count, 1);
+  int found = ccb_mod_reaches(p, mi, di, seen);
+  free(seen);
+  return found;
+}
+
+void ccb_mod_scoped_jars(ccb_pipe *p, ccb_module *m, ccb_strlist *out) {
+  for (size_t i = 0; i < p->aar_declared_class_jars; i++) {
+    ccb_strlist_push(out, ccb_xstrdup(p->aar_class_jars.v[i]));
+  }
+  for (size_t i = 0; i < p->cfg->libraries_count; i++) {
+    ccb_module *lib = &p->cfg->libraries[i];
+    if (lib == m || lib->is_file || !ccb_mod_has_sources(lib)) {
+      continue;
+    }
+    ccb_strlist_push(out,
+      ccb_path_join3(p->libraries_dir, lib->name, "classes.jar"));
+  }
+  for (size_t i = 0; i < p->cfg->modules_count; i++) {
+    ccb_module *d = &p->cfg->modules[i];
+    if (!ccb_mod_is_upstream(p, m, d) || !ccb_mod_has_sources(d)) {
+      continue;
+    }
+    ccb_strlist_push(out,
+      ccb_path_join3(p->modules_dir, d->name, "classes.jar"));
+  }
+}
+
+void ccb_mod_pending_push(ccb_pipe *p, ccb_mod_artifact *artifact,
+    ccb_cache_delta *delta, int has_artifact) {
+  if (p->mod_pending_count == p->mod_pending_cap) {
+    size_t ncap = p->mod_pending_cap == 0 ? 4 : p->mod_pending_cap * 2;
+    p->mod_pending = ccb_xrealloc(p->mod_pending,
+      ncap * sizeof(*p->mod_pending));
+    p->mod_pending_cap = ncap;
+  }
+  ccb_mod_pending *r = &p->mod_pending[p->mod_pending_count++];
+  r->artifact = *artifact;
+  r->delta = *delta;
+  r->has_artifact = has_artifact;
+  memset(artifact, 0, sizeof(*artifact));
+  memset(delta, 0, sizeof(*delta));
+}
+
+void ccb_mod_pending_free_all(ccb_pipe *p) {
+  for (size_t i = 0; i < p->mod_pending_count; i++) {
+    ccb_mod_artifact_free(&p->mod_pending[i].artifact);
+    ccb_cache_delta_free(&p->mod_pending[i].delta);
+  }
+  free(p->mod_pending);
+  p->mod_pending = NULL;
+  p->mod_pending_count = 0;
+  p->mod_pending_cap = 0;
+}
+
+void ccb_mod_drain_pending(ccb_pipe *p, int merge_artifacts) {
+  for (size_t i = 0; i < p->mod_pending_count; i++) {
+    ccb_mod_pending *r = &p->mod_pending[i];
+    if (r->delta.steps.count > 0) {
+      ccb_cache_delta_merge(p->cache, &r->delta);
+      p->cache_dirty = 1;
+    }
+    if (merge_artifacts && r->has_artifact) {
+      ccb_mod_register_artifact(p, &r->artifact);
+    }
+  }
+  ccb_mod_pending_free_all(p);
 }
 
 // Rewrite generated R.java files so fields are non-final: a library's
@@ -255,12 +372,21 @@ ccb_status ccb_step_libraries(ccb_pipe *p) {
     ccb_str_init(&key);
     ccb_str_append(&key, "library-");
     ccb_str_append(&key, m->name);
+    ccb_mod_artifact artifact;
+    ccb_cache_delta delta;
+    memset(&artifact, 0, sizeof(artifact));
+    memset(&delta, 0, sizeof(delta));
     ccb_status rc = ccb_build_module_at(p, m, p->libraries_dir, NULL,
-      key.buf, "library", 1);
+      key.buf, "library", 1, &artifact, &delta);
     ccb_str_free(&key);
     if (rc != CCB_OK) {
+      ccb_mod_artifact_free(&artifact);
+      ccb_cache_delta_free(&delta);
       return rc;
     }
+    // The libraries step is the driver for its own loop: hold the
+    // result for the join, in declaration order.
+    ccb_mod_pending_push(p, &artifact, &delta, 1);
   }
   return CCB_OK;
 }
@@ -294,7 +420,19 @@ ccb_status ccb_step_library(ccb_pipe *p) {
   m.java_dir = cfg->java_dir;
   m.package = cfg->package;
   char *aar_path = ccb_library_aar_path(cfg);
-  // aar_path ownership moves into the module context.
-  return ccb_build_module_at(p, &m, p->libraries_dir, aar_path,
-    "library", "library", 0);
+  // aar_path ownership moves into the module context. No join exists
+  // in a library graph, so the result waits in the pending list and
+  // the driver drains its delta after execution.
+  ccb_mod_artifact artifact;
+  ccb_cache_delta delta;
+  memset(&artifact, 0, sizeof(artifact));
+  memset(&delta, 0, sizeof(delta));
+  ccb_status rc = ccb_build_module_at(p, &m, p->libraries_dir, aar_path,
+    "library", "library", 0, NULL, &delta);
+  if (rc != CCB_OK) {
+    ccb_cache_delta_free(&delta);
+    return rc;
+  }
+  ccb_mod_pending_push(p, &artifact, &delta, 0);
+  return CCB_OK;
 }

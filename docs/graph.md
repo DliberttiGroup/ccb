@@ -205,12 +205,15 @@ wire real tasks in:
   source, res/assets dirs, package) and never touches the pipe's
   shared AAR lists; the driver merges it with
   `ccb_mod_register_artifact`, in topological order, from the
-  single driver thread.
+  single driver thread, at the join (`merge-manifest`).
 - Single-writer cache publication: a completed task records its
   step fingerprint in a task-owned `ccb_cache_delta`; the driver
-  merges it into the shared cache after the task succeeds, and a
-  failed task's delta is discarded with the task, so a failed step
-  never publishes a cache entry. The cache file itself is
+  merges it into the shared cache at the join after the task
+  succeeds, and a failed task's delta is discarded with the task,
+  so a failed step never publishes a cache entry. When no join
+  runs — a failed build, or a library graph — the driver merges
+  pending deltas after execution instead, so a retry still resumes
+  completed modules. The cache file itself is
   published at most once per build, atomically (temp file +
   rename), from the driver thread only, and only when something
   changed (`cache_dirty` — a no-op build leaves the file
@@ -229,12 +232,14 @@ workers), stage 4 (cancellation mid-run and before run, 64-task
 stress at 4 workers), stage 5 (cache deltas: invisible until
 merged, later merge wins, failed delta discarded). Stage 6 —
 parallel execution of real build tasks, with sequential-vs-parallel
-byte-identical APK equivalence — is NOT reached: it needs
-per-task diag/log/cache/pipe state first. Two known parallel-mode
-limits follow from the shared state above: a skipped task's
-`skip_reason` is `null` (the sequential executor reads it from
-the shared log stash), and diagnostics a failed task adds are not
-stamped with its task ID.
+byte-identical APK equivalence — is NOT reached: (a) and (b) below
+have landed (scoped module classpath and fingerprint, driver-owned
+merge at the join), but (c)–(f) are still missing, so per-task
+diag/log/cache/pipe state is not complete yet. Two known
+parallel-mode limits follow from the shared state above: a skipped
+task's `skip_reason` is `null` (the sequential executor reads it
+from the shared log stash), and diagnostics a failed task adds are
+not stamped with its task ID.
 
 ### Stage 6 audit: what exactly is missing
 
@@ -249,12 +254,13 @@ read in the tree as audited.
 execution of real builds is wired in, and no `--jobs` flag
 exists: the scheduler (`src/ccb_sched.{h,c}`) stays unused by
 any build path, and the sequential executor remains the only
-way a real build runs. What is missing is exactly (a)–(f) in
-"What remains for stage 6" below, in that order — per-task
-diag/log/cache/pipe state first (scoped module classpath and
-fingerprint, task-owned delta and artifact merged at the join,
-driver-aggregated run/skip counts, per-task log and diag lists,
-one-time zip CRC init), then the driver opt-in, then the
+way a real build runs. What is missing is (c)–(f) in
+"What remains for stage 6" below, in that order — (a) and (b)
+have landed (scoped module classpath and fingerprint,
+task-owned delta and artifact merged at the join); what is left
+is per-task diag/log/cache/pipe state (driver-aggregated
+run/skip counts, per-task log and diag lists, one-time zip CRC
+init), then the driver opt-in, then the
 sequential-vs-parallel byte-identical APK equivalence test
 against an independent-modules fixture (the scaling
 matrix chains its modules, so it cannot exercise concurrency).
@@ -289,13 +295,17 @@ inside `ccb_task_module` → `ccb_build_module_at`,
    `ccb_run_tool` failure path push onto the shared list, whose
    `ccb_diag_list_push` reallocs it (`src/ccb_diag.c`, no mutex).
 3. `ccb_cache`: the fingerprint reads it
-   (`ccb_cache_step_fp`, a linear scan) while another task's
-   `ccb_cache_delta_merge` reallocs its arrays
-   (`ccb_cache_map_set`, `src/ccb_cache.c:10`).
-4. Pipe AAR lists: `ccb_mod_register_artifact` appends to eight
-   shared lists (`src/ccb_pipeline_modules.c:220`), while another
-   task's `ccb_build_classpath` (`src/ccb_pipeline_compile.c:114`)
-   and `ccb_fp_add_aar_class_jars` iterate them.
+   (`ccb_cache_step_fp`, a linear scan) and writes the file map
+   (`ccb_cache_set_file`, via `ccb_fp_add_file`) from inside the
+   task. Delta merges no longer happen in tasks — the driver merges
+   them at the join — but the fingerprint's cache read and file-map
+   write are still shared-state access from task context.
+4. Pipe AAR lists: closed by (b) — `ccb_mod_register_artifact`
+   runs only at the join, from the driver thread, and the module
+   classpath and fingerprint no longer read the lists at all (they
+   are scoped to the module's upstream set, from paths plus the
+   declared-AAR prefix). The app steps still read the lists, but
+   only after the join drained them.
 5. Pipe counters: `p->steps_run++` / `p->steps_skipped++`
    (`src/ccb_pipeline_module.c:454,528`), read back by the
    `ccb_task_module` wrapper as a before/after skip detector —
@@ -309,34 +319,27 @@ inside `ccb_task_module` → `ccb_build_module_at`,
    identical, but it is still a data race under concurrent
    module AAR writes.
 
-Two comments describe the intended design, not the code: the
+Stage 6 (a) and (b) have landed, so the two comments that
+described the intended design are now true: the
 `ccb_cache_delta` comment (`src/ccb_cache.h`) says the driver
 merges each task's delta, and `ccb_mod_register_artifact` says
-only the driver thread calls it — but both the delta merge
-(`src/ccb_pipeline_module.c:524`) and the registration happen
-inside `ccb_build_module_at`, i.e. inside the task body. That is
-harmless sequentially (the executor thread is the driver thread)
-and is exactly what must move for stage 6.
-
-**Mutexes alone do not restore byte-identical output.** A
-module's compile classpath and fingerprint read the *global*
-AAR lists (`ccb_build_classpath`, `ccb_fp_add_aar_class_jars`),
-which today contain every module that finished before it. Under
-parallel completion order an unrelated module may or may not
-have registered yet when a task fingerprints, so the classpath
-and the fingerprint itself would vary run to run — nondeterministic skips, not just nondeterministic output order. Guarding
-the lists with a mutex fixes the memory race and keeps the
-determinism bug. Registration must move to the driver join, in
-topological order, *and* the module classpath and fingerprint
-must be scoped to the module's declared upstream set, so they
-do not depend on completion order at all.
+only the driver thread calls it — and both the delta merge and
+the registration now happen in the driver, at the join
+(`merge-manifest`), not inside `ccb_build_module_at`. What the
+audit found about mutexes still stands as the reason: guarding
+the lists with a mutex would have fixed the memory race and kept
+the determinism bug, so registration moved to the driver join in
+topological order *and* the module classpath and fingerprint are
+scoped to the module's declared upstream set, so they do not
+depend on completion order at all.
 
 **What remains for stage 6**, in order: (a) scope the module
-classpath and fingerprint to the module's upstream set; (b)
-return the task-owned delta and artifact from
+classpath and fingerprint to the module's upstream set — done;
+(b) return the task-owned delta and artifact from
 `ccb_build_module_at` instead of merging/registering inline,
 and have the driver merge both at the join in topological order
-(this also makes the two comments above true); (c) report
+— done (deltas also merge after execution when no join ran, so a
+failed build still resumes completed modules); (c) report
 run/skip and its reason from the task instead of the shared
 counter delta, and aggregate `steps_run` / `steps_skipped` in
 the driver; (d) give each task its own log and diag list (or

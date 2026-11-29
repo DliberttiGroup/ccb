@@ -100,11 +100,10 @@ static int ccb_cache_pair_cmp(const void *a, const void *b) {
 
 // Writes one map as a JSON object, entries sorted by key. Canonical
 // order makes the file byte-identical for equivalent caches no matter
-// the order steps were recorded in. That order is not stable in
-// general: module steps merge into the cache in task-completion order,
-// which varies between equivalent parallel builds (see
-// ccb_build_module_at). Load is a map lookup, so order never affects
-// behavior.
+// the order steps were recorded in (module deltas merge at the join
+// in topological order, so recording order is deterministic, but the
+// sort is what guarantees it). Load is a map lookup, so order never
+// affects behavior.
 static void write_map(ccb_str *s, const char *name, const ccb_strmap *m) {
   ccb_cache_pair *pairs = NULL;
   if (m->count > 0) {

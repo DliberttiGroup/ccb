@@ -292,9 +292,10 @@ file: module assets
 file: module Kotlin sources (.kt)
 file: module Java sources (.java)
 file: [deps] jars
-file: AAR classes.jars (when present)
+file: scoped classes jars — declared AAR jars, path-library jars,
+  transitive upstream modules' jars (when present)
 file: Kotlin plugin jars (when present)
-file: upstream module AARs + their generated R.java
+file: transitive upstream module AARs + their generated R.java
 ```
 
 The module `name` is in the cache key, not the fingerprint. Skip

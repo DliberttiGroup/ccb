@@ -148,6 +148,10 @@ ccb_status ccb_step_deps(ccb_pipe *p, int *ran) {
     free(base);
     free(dest);
   }
+  // Declared AAR classes jars are the head of aar_class_jars: the
+  // libraries and module steps append after this. The scoped module
+  // classpath reads only this prefix.
+  p->aar_declared_class_jars = p->aar_class_jars.n;
   ccb_fp_builder b;
   memset(&b, 0, sizeof(b));
   for (size_t i = 0; i < p->resolved.aars_count; i++) {

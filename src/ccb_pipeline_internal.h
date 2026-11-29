@@ -37,6 +37,10 @@ typedef struct {
 void ccb_strlist_push(ccb_strlist *l, char *s);
 void ccb_strlist_free(ccb_strlist *l);
 
+// Forward: the pipe holds pending module results (defined below,
+// after ccb_mod_artifact).
+typedef struct ccb_mod_pending ccb_mod_pending;
+
 typedef struct {
   const ccb_build_opts *opts;
   ccb_log log;
@@ -66,6 +70,10 @@ typedef struct {
   char *unsigned_aab;
   // AAR-derived inputs. Parallel lists share an index where noted.
   ccb_strlist aar_res_dirs;
+  // Number of head entries of aar_class_jars from declared AARs
+  // (set by the deps step): the scoped module classpath reads only
+  // this prefix, never a module jar registered later.
+  size_t aar_declared_class_jars;
   // Display names for resource-collision warnings ("app" never
   // appears here; declared AARs use their path, modules and path
   // libraries "module <name>" / "library <name>").
@@ -108,6 +116,15 @@ typedef struct {
   int steps_run;
   int steps_skipped;
   char *tool_fingerprint;
+  // Completed module/library results awaiting the join: each task
+  // returns its task-owned artifact + cache delta, and the driver
+  // merges them at merge-manifest (artifacts + deltas) or after
+  // execution (deltas only, when no join ran). Append order is
+  // topological — libraries in declaration order, then modules in
+  // config order — so the drain merges in that order.
+  ccb_mod_pending *mod_pending;
+  size_t mod_pending_count;
+  size_t mod_pending_cap;
 } ccb_pipe;
 
 typedef struct {
@@ -165,6 +182,46 @@ void ccb_mod_artifact_free(ccb_mod_artifact *a);
 // topological order, never by a worker.
 void ccb_mod_register_artifact(ccb_pipe *p,
     const ccb_mod_artifact *a);
+
+// One completed module/library build, owned by its task until the
+// driver merges it at the join (stage 6 (b)): the artifact the task
+// wrote plus the step fingerprint it completed. has_artifact is 0
+// for a standalone library build (do_register 0), which has a delta
+// but nothing to register.
+struct ccb_mod_pending {
+  ccb_mod_artifact artifact;
+  ccb_cache_delta delta;
+  int has_artifact;
+};
+
+// True when the module has Kotlin or Java sources to compile: a
+// resources-only module contributes no classes jar.
+int ccb_mod_has_sources(const ccb_module *m);
+// True when d is an upstream module of m: m depends on d directly,
+// or on a module that depends on d (transitively). Config order is
+// topological, so callers iterate config order and test each
+// candidate: the result is in topological order.
+int ccb_mod_is_upstream(ccb_pipe *p, ccb_module *m, ccb_module *d);
+// The classes jars one module's compile observes, in classpath
+// order: declared AAR jars (the head of the pipe list), path-library
+// classes jars, and the transitive upstream modules' classes jars.
+// Entries are owned strings; a jar that does not exist yet is still
+// listed (the caller decides whether a missing jar fails or is
+// skipped).
+void ccb_mod_scoped_jars(ccb_pipe *p, ccb_module *m, ccb_strlist *out);
+// Hold one completed module/library result for the join: moves the
+// artifact and delta into the pending list (the caller's structs are
+// zeroed, so it owns nothing after the call).
+void ccb_mod_pending_push(ccb_pipe *p, ccb_mod_artifact *artifact,
+    ccb_cache_delta *delta, int has_artifact);
+// Merge every pending result, in append (topological) order. Deltas
+// publish into the shared cache; artifacts register in the pipe's
+// AAR lists only when merge_artifacts is set — a failed build merges
+// deltas so a retry resumes, but registers nothing: no later step
+// reads the lists. The list is empty afterwards.
+void ccb_mod_drain_pending(ccb_pipe *p, int merge_artifacts);
+// Free every pending result without merging (pipe teardown).
+void ccb_mod_pending_free_all(ccb_pipe *p);
 
 // One module's build plan (Step 7, audit D-4): the read-only
 // fingerprint + run/skip decision, separate from execution
@@ -273,9 +330,22 @@ int ccb_mod_plan_init(ccb_pipe *p, ccb_module *m,
     const char *work_root, char *aar_path, const char *key,
     ccb_mod_plan *plan);
 void ccb_mod_plan_free(ccb_mod_plan *plan);
+// Build one module (or path library, or the standalone library
+// project): plan, run or skip. work_root is the parent of the <name>
+// work dir; aar_path NULL means <work>/<name>.aar. kind is "module"
+// or "library" (display names, explain lines, cache stage).
+// do_register 0 builds the AAR without collecting an artifact
+// (standalone library). The run owns its outputs through the plan
+// (work dir + delta); on success the task-owned artifact (when
+// do_register and artifact_out is non-NULL) and delta (when delta_out
+// is non-NULL) move to the caller, which holds them for the driver
+// join — nothing is merged or registered here. On failure nothing is
+// returned and the delta is discarded with the plan, so a failed
+// module never publishes a cache entry.
 ccb_status ccb_build_module_at(ccb_pipe *p, ccb_module *m,
     const char *work_root, char *aar_path, const char *key,
-    const char *kind, int do_register);
+    const char *kind, int do_register,
+    ccb_mod_artifact *artifact_out, ccb_cache_delta *delta_out);
 ccb_status ccb_step_libraries(ccb_pipe *p);
 char *ccb_library_aar_path(const ccb_config *cfg);
 ccb_status ccb_step_library(ccb_pipe *p);
@@ -295,6 +365,12 @@ void ccb_aapt2_link_argv(ccb_pipe *p, ccb_argv *av, const char *out,
     const char *manifest, const char *gen_dir, const char *rtxt,
     int is_aab);
 char *ccb_build_classpath(ccb_pipe *p);
+// Module compile classpath, scoped to the module's upstream set
+// (stage 6 (a)): android.jar, [deps] jars, declared AAR classes
+// jars, path-library classes jars, and the transitive upstream
+// modules' classes jars — in that order. An unrelated module's jar
+// is never on it. Owned.
+char *ccb_build_module_classpath(ccb_pipe *p, ccb_module *m);
 void ccb_kotlinc_argv(ccb_pipe *p, ccb_argv *av, const char *out_dir,
     const char *cp, char **kt, size_t nkt, char **rjava, size_t nrjava,
     char **extra, size_t nextra, char **java, size_t njava);
