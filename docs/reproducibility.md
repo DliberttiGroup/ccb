@@ -4,9 +4,8 @@
 
 *ccb-reproducibility*
 
-Step 10 of the remediation directive. This defines what "the same
-build" means for CCB: which inputs must match for outputs to match,
-what is guaranteed, and what is explicitly not guaranteed. The
+What "the same build" means: which inputs must match for outputs to
+match, what is guaranteed, and what is explicitly not guaranteed. The
 guarantees are pinned by `tests/test_repro.c` (fast, no real build)
 and verified end to end by `benchmarks/check-repro.sh` (two clean
 builds, byte comparison).
@@ -41,7 +40,7 @@ bytes are not part of the contract.
 Environment variables are not recorded as such. What a step keys
 on is the *resolved* toolchain identity (tool paths and versions),
 so changing `JAVA_HOME` between two JDKs of the same major version
-invalidates nothing (Step 2 decision). A toolchain change
+invalidates nothing. A toolchain change
 invalidates the whole cache: every step reruns.
 
 ## Why the outputs are byte-stable
@@ -121,12 +120,11 @@ invalidates the whole cache: every step reruns.
 - Benchmarks that re-run the suite: see
   [benchmarks/README.md](../benchmarks/README.md).
 
-## Known gaps (not fixed in this step)
+## Known gaps
 
-- **Winning-branch metadata never prefetched (Step 9
-  follow-up).** Cache-only resolution can still fail with
+- **Winning-branch metadata never prefetched.** Cache-only resolution can still fail with
   CCB-E3021 for a *winning* branch whose metadata was never
-  prefetched. Step 9 fixed the losing-branch case (nearest-wins is
+  prefetched. The losing-branch case is fixed (nearest-wins is
   decided before version-spec resolution, so a losing branch never
   fails the build for metadata it does not need). The winning case
   is a resolver behavior question, not a measurement one, and is

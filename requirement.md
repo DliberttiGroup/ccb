@@ -36,8 +36,10 @@ CCB **is**:
 - A Maven resolver for remote AAR/JAR dependencies (§5.4).
 - A library builder: in-tree library modules and standalone library
   projects (§4.3, §5.12).
-- A terminal UI preview for projects that follow the preview convention
-  (§10). A linter with a picture, not a simulator.
+- A static UI analysis core for projects that follow the preview convention
+  (§10): flow/layout/nav-graph analysis and CCB-P diagnostics, served
+  through `ccb lsp`. The terminal render is gone; there is no `ccb preview`
+  command.
 
 CCB **is not**:
 
@@ -96,10 +98,11 @@ build fast, it does not go in.
 8. **Modular, memory-safe C.** Small modules with clear boundaries,
    explicit ownership, safety wrappers that make classic C bugs hard
    to write and easy to catch (§9).
-9. **Preview without a device.** For projects that follow the CCB UI
-   convention (CSS styling + Kotlin flow sources), CCB renders an
-   approximation of each screen in the terminal plus a logic tree of
-   the app flow (§10). An approximation tool, not a simulator.
+9. **Analysis without a device.** For projects that follow the CCB UI
+   convention (CSS styling + Kotlin flow sources), the analysis core
+   derives the logic tree of the app flow and reports structural
+   problems (§10), served through `ccb lsp`. No terminal render, no
+   simulator.
 
 ## 3. Non-goals
 
@@ -697,14 +700,14 @@ not agent-oriented. CCB must satisfy all of the following.
 |---|---|
 | `ccb init [dir]` | Scaffold a minimal project: `ccb.toml`, manifest, one Kotlin Activity, `res/`, `.gitignore`. Must work offline. Flags: `--package`, `--name`. Without them, name `hello` and package `com.example.hello` regardless of the directory name. |
 | `ccb setup` | Provision the toolchain: install a JDK 17+ (via the platform package manager, interactively or `--yes`), SDK command-line tools, platform, and build-tools (checksum-verified downloads), the official kotlinc 2.4.21 compiler into the SDK home when missing, the NDK revision for `[ndk]` projects, r8 9.5.28 into the SDK home for minify projects without an explicit jar, and missing host tools from the platform package manager (Termux: aapt2/android-tools from the official repos, zipalign from the rendiix repo only when the official repos have no candidate; Linux: adb from the distro manager). In a project with `[deps] maven`, also prefetches every direct + transitive artifact into the local Maven cache (see §5.4) and writes `ccb.lock`; in a project with `[build] kotlin_plugins`, also prefetches the plugin jars. Ends with a final verification pass (toolchain resolve + adb) reported as warnings. `--upgrade` reinstalls setup-managed kotlinc/r8 to pinned versions and implies `--yes`; `--print-env` prints shell exports instead of the ready line. Pinned downloads are cached under `~/.cache/ccb/downloads` with resume. This is the only command allowed network access; builds stay hermetic. |
-| `ccb check` | Validate config + toolchain only. No build output. Exit non-zero with all problems listed. Reports consumed libraries (name, version, path/coordinates, AAR contents summary); for a library project, the library itself and its AAR. Flags: `--json`, `--preview-gate`, `--no-preview-gate`. |
-| `ccb build` | Full pipeline (§5). Flags: `--variant`, `--config`, `--json`, `--dry-run`, `--verbose`, `--explain`, `--aab`, `--kotlinc-daemon`, `--no-kotlinc-daemon`, `--preview-gate`, `--no-preview-gate`. |
+| `ccb check` | Validate config + toolchain only. No build output. Exit non-zero with all problems listed. Reports consumed libraries (name, version, path/coordinates, AAR contents summary); for a library project, the library itself and its AAR. Flags: `--json`. |
+| `ccb build` | Full pipeline (§5). Flags: `--variant`, `--config`, `--json`, `--dry-run`, `--verbose`, `--explain`, `--aab`, `--kotlinc-daemon`, `--no-kotlinc-daemon`. |
 | `ccb clean` | Remove the build directory only. Never touches sources. |
 | `ccb doctor` | Check every tool CCB needs (SDK, build-tools, platform, kotlinc, d8, apksigner, zipalign, adb, NDK if configured). For each missing item print what it is, where CCB looked, and the exact install command. Flag: `--json`. |
 | `ccb install` | `adb install` the built APK (device selection via `--device`, error if 0 or 2+ devices and no selection). |
 | `ccb run` | Install + launch the app's main activity via `adb shell am start`. |
 | `ccb logcat` | Stream `adb logcat` filtered to the app's package (convenience for agents reading crash logs). |
-| `ccb preview` | Render the app's screens in the terminal from CSS + Kotlin flow sources, and print the logic tree (see §10). No device or emulator needed. Flags: §10.5. |
+| `ccb lsp` | Serve the analysis core (§10) over LSP: flow/layout/nav-graph analysis and CCB-P diagnostics. The `ccb preview` command (terminal render, walk/watch/diff/scenario/trace modes, build gate) was removed; the analysis core replaced it. |
 | `ccb daemon stop` | Ask the project's kotlinc daemon to shut down (§5.13). |
 | `ccb version` | Print CCB version, supported compileSdk range, and embedded tool expectations. Flag: `--json`. |
 
@@ -749,7 +752,7 @@ not agent-oriented. CCB must satisfy all of the following.
 | 4 | Signing error (keystore/alias/password problem). |
 | 5 | Device error (`install`/`run`/`logcat` with no device or adb failure). |
 
-Preview reuses these codes: 2 for preview config errors, 1 for preview
+The removed `ccb preview` command reused these codes: 2 for preview config errors, 1 for preview
 failures such as an unresolvable navigation target (§10.5).
 
 ### 6.5 Logging rules
@@ -858,7 +861,7 @@ not met and stays open work.
     badging` and `apksigner verify`.
   - A `ccb check`-style self-test in CI: `ccb doctor` against a
     container with a known SDK.
-  - Test suite: 55 tests total (46 fast + 9 slow). Every test has two
+  - Test suite: 49 tests total (38 fast + 11 slow). Every test has two
     labels: speed (`fast` / `slow`) and area. Fast means no real Android
     build, seconds each. Slow means a real `ccb build` or a timeout
     wait. Run suites sequentially, never concurrently
@@ -896,7 +899,7 @@ every pointer it returns: who owns it, who frees it, and when.
 | `ccb_graph` | Task graph engine: task abstraction, validation, cycle detection, build plan, sequential executor. |
 | `ccb_pipeline_graph` | Pipeline graph builder: one task per stage, declared inputs/outputs, linear dependency chain. |
 | `ccb_manifest` | Android manifest subset parser + AAR manifest merger (§5.2). |
-| `ccb_preview` | CSS parser, box layout, Kotlin structure parser, terminal renderer, logic tree (see §10). |
+| `ccb_analyze` | Kotlin flow parser, layout/nav-graph analysis, logic tree, CCB-P diagnostics (see §10). The CSS parser, box layout, and terminal renderer of the old `ccb_preview` module are gone. |
 | `ccb_cli` | Argument parsing and command dispatch. |
 
 Dependency rules (enforced by code review and CI include checks):
@@ -953,6 +956,16 @@ list (`strcpy`, `strcat`, `sprintf`, `gets`, and friends) with grep.
   CSS, and Kotlin-structure parsers.
 
 ## 10. CCB Preview — terminal UI preview
+
+> REMOVED: the `ccb preview` command is gone — no terminal render, no
+> `--walk` / `--watch` / `--diff` / `--scenario` / `--trace` / `--record` /
+> `--tree-live` modes, no build gate, no `--preview-gate` flags. What
+> remains is the analysis core: flow/layout/nav-graph parsing, the logic
+> tree, and the CCB-P diagnostics, served through `ccb lsp`. The detail
+> below (§10.1–§10.6) describes the removed command's behavior and is
+> kept as the record of what the analysis core was built from; it is no
+> longer a requirement on any command. `docs/preview.md` and the
+> `docs/preview-*.md` pages no longer exist.
 
 ### 10.1 The idea
 

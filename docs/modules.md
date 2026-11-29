@@ -4,11 +4,10 @@
 
 *ccb-modules*
 
-A project can declare library modules in its root `ccb.toml`. Each module
-builds into an intermediate AAR and is consumed through the existing AAR
-machinery: manifest merges, res merges at link, classes dex, assets
-package. The app module is the only APK/AAB output; library modules
-produce no APK/AAB.
+Declare library modules in the root `ccb.toml`. Each module builds into
+an intermediate AAR and is consumed through the existing AAR machinery:
+manifest merges, res merges at link, classes dex, assets package. The app
+module is the only APK/AAB output; library modules produce no APK/AAB.
 
 ## Config
 
@@ -99,7 +98,7 @@ at runtime.
 
 - Library code may reference its own R class and its dependencies' R
   classes.
-- Don't name your own class `R` in a module with resources: it would
+- Do not name your own class `R` in a module with resources: it would
   collide with the generated R class.
 - R symbols are namespaced by package: the app link passes every
   module package as `--extra-packages`, so each module gets its own

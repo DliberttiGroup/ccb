@@ -43,10 +43,10 @@ directory, not a system package, so no prompt and no `--yes` needed.
 Archive from JetBrains' official GitHub release
 (`kotlin-compiler-2.4.21.zip`), verified against a pinned SHA-256 before
 unzipping; after installing, setup runs the new `kotlinc -version` and
-fails if it doesn't report 2.x. Needs `unzip` on PATH.
+fails if it does not report 2.x. Needs `unzip` on PATH.
 
 Non-2.x kotlinc found (e.g. old one on PATH): setup still installs 2.4.21
-but warns builds will keep picking the old one until it's removed or
+but warns builds will keep picking the old one until it is removed or
 `[sdk] kotlin_home` / `KOTLIN_HOME` points at the SDK-home install — the
 SDK-home copy is last in resolution order and never shadows an explicit
 config, env, or PATH kotlinc.
@@ -57,7 +57,7 @@ URL without custom hash skips checksum verification, with a notice — the
 pinned hash only applies to the official release.
 
 `ccb setup --upgrade` reinstalls the setup-managed (SDK-home) kotlinc when
-it's not the pinned version. A user-managed kotlinc (config, `KOTLIN_HOME`,
+it is not the pinned version. A user-managed kotlinc (config, `KOTLIN_HOME`,
 PATH) is never touched by `--upgrade`, and SDK component versions stay
 pinned by config — `--upgrade` is not a "newest everything" switch.
 
@@ -68,14 +68,14 @@ pinned by config — `--upgrade` is not a "newest everything" switch.
 Project declares `[ndk]` with `[sdk] ndk_version`: setup installs that
 revision through sdkmanager (`ndk;<version>`) when
 `<sdk-home>/ndk/<version>` is missing, and verifies the directory landed.
-No `[ndk]`: skipped. `[ndk]` but no `ndk_version`: can't be installed
+No `[ndk]`: skipped. `[ndk]` but no `ndk_version`: cannot be installed
 (the build reports the missing version); setup skips it too.
 
 ## r8
 
 *ccb-setup-r8*
 
-r8 doesn't ship in build-tools; it's distributed via Google's Maven
+r8 does not ship in build-tools; it is distributed via Google's Maven
 repository (`com.android.tools:r8`). Set `[sdk] r8_jar` to a downloaded
 r8 jar (e.g. `r8-9.5.28.jar` from
 `https://dl.google.com/dl/android/maven2/com/android/tools/r8/`), or run
@@ -92,10 +92,10 @@ custom URLs/hashes are not upgrade-managed.
 `[build] minify = true` with `[build] proguard_rules` pointing at your
 rules file. Release builds with `minify = true` and no `r8_jar`
 (explicit or setup-managed) fail with `CCB-E3014`. Your rules file is
-passed to r8 as well, for keeps CCB can't infer — reflection-only
-references (`Class.forName` strings) — so it's still required when
+passed to r8 as well, for keeps CCB cannot infer — reflection-only
+references (`Class.forName` strings) — so it is still required when
 `minify = true`, but may hold only a comment when the app needs no extra
-keeps. Keep rules CCB generates for entry points r8 can't see: see
+keeps. Keep rules CCB generates for entry points r8 cannot see: see
 [build.md](build.md#dex-stage-8).
 
 ## Host tools (Termux and Linux)
@@ -120,7 +120,7 @@ Gated like the JDK install: `--yes` (or `--upgrade`, which implies
 `--yes` for these prompts) installs without asking; on a TTY setup asks
 once, naming the tools (and the rendiix repo when zipalign needs it);
 without a TTY and without `--yes`, setup prints a note and continues —
-host tools are best effort, unlike the JDK, which setup can't proceed
+host tools are best effort, unlike the JDK, which setup cannot proceed
 without. Declining just skips the installs. A failed install errors
 (setup promised it); after each install setup verifies a runnable copy is
 on PATH. Overrides (`[sdk]` key or `CCB_*` env) pin the choice: setup
@@ -130,7 +130,7 @@ never installs for an overridden tool.
 
 *ccb-setup-rendiix*
 
-Official Termux repos don't carry `zipalign`. When setup needs it on
+Official Termux repos do not carry `zipalign`. When setup needs it on
 Termux, it first checks `apt-cache policy zipalign`: a candidate means the
 official (or an already-added) repo carries it and setup installs
 directly. Only when there is no candidate does setup add the rendiix repo
@@ -148,7 +148,7 @@ before anything is added.
 
 *ccb-setup-custom-paths*
 
-`aapt2`, `zipalign`, and `adb` don't have to come from the SDK. Set `[sdk]
+`aapt2`, `zipalign`, and `adb` do not have to come from the SDK. Set `[sdk]
 aapt2` / `[sdk] zipalign` / `[sdk] adb` in `ccb.toml`, or the env vars
 `CCB_AAPT2` / `CCB_ZIPALIGN` / `CCB_ADB`. Precedence, highest first:
 `[sdk]` key, env var, default (`<sdk-home>/build-tools/<version>/<tool>`
@@ -158,7 +158,7 @@ used exactly as written (relative to the working directory when the tool
 runs, not to the project root or SDK home). A set-but-broken override fails
 before any build stage with `CCB-E2009` naming the source and the path —
 CCB never silently falls back from an explicit choice. But a default SDK
-copy that is missing or can't run (wrong architecture) does fall back to
+copy that is missing or cannot run (wrong architecture) does fall back to
 PATH: "runnable" is proved by spawning the tool (`aapt2 version`, `adb
 version`, `zipalign` with no arguments — any exit except 127, the
 exec-failure exit, counts). `ccb doctor` and `ccb check` print the
@@ -166,7 +166,7 @@ effective path and its source (`config`, `env`, `default`, or `path`) for
 aapt2 and zipalign, in text and `--json` output.
 
 Example: on Termux (aarch64), the SDK's build-tools `aapt2` is an
-x86-64-only binary that can't run natively, while the Termux package
+x86-64-only binary that cannot run natively, while the Termux package
 `aapt2` runs natively. Point CCB at it with `[sdk] aapt2 =
 "/data/data/com.termux/files/usr/bin/aapt2"` (TOML values are not
 shell-expanded) or `CCB_AAPT2=$PREFIX/bin/aapt2` in the shell — or just

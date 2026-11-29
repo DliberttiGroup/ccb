@@ -21,10 +21,9 @@ the final result is one JSON object.
 {"event":"build_done","apk":"build/outputs/debug/app.apk","steps_run":2,"steps_skipped":8,"up_to_date":false,"tasks":[{"id":"config","state":"done","duration_ms":41,"skipped":false,"skip_reason":null}]}
 ```
 
-Task events (Phase 1) carry the task ID and per-task timing;
-`result` is `done`, `skipped`, or `failed`. A skipped task carries
-its `reason` (absent when the skip logged no reason).
-`build_done` gains a `tasks` array with one
+Task events carry the task ID and per-task timing; `result` is `done`,
+`skipped`, or `failed`. A skipped task carries its `reason` (absent when
+the skip logged no reason). `build_done` gains a `tasks` array with one
 `{id, state, duration_ms, skipped, skip_reason}` object per task in
 plan order (see [graph engine](graph.md)); `skip_reason` is the
 reason string for a skipped task, else `null`. On a failed

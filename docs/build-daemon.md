@@ -4,9 +4,8 @@
 
 *ccb-build-daemon*
 
-Default: plain `kotlinc` subprocess. Opt in to reuse a kotlinc compile
-daemon across builds of the same project — warm rebuilds skip the
-kotlinc JVM startup.
+Default: plain `kotlinc` subprocess. Opt in to reuse one compile daemon
+across builds of the same project. Warm rebuilds skip kotlinc JVM startup.
 
 ```toml
 [build]
@@ -21,18 +20,18 @@ ccb daemon stop                 # ask the project's daemon to shut down
 ```
 
 Combining both flags is an error. `ccb clean` stops the daemon
-best-effort (only when daemon mode is enabled in config) before removing
+best-effort (only when daemon mode is on in config) before removing
 `build/`.
 
 - Per-project: run files under `build/kotlin-daemon`. Two projects never
   share one; `ccb clean` removes it with `build/`.
-- CCB invokes the daemon client
+- CCB calls the daemon client
   (`org.jetbrains.kotlin.daemon.client.KotlinCompilerClient`) directly
   with an explicit classpath — 7 jars for the client, 6 for the compiler
   (including `kotlin-daemon.jar`) — never a `lib/*` wildcard. Missing jar
   falls back to plain kotlinc, silently.
-- Client and daemon JVMs get `-Djava.net.preferIPv4Stack=true`. Don't
-  remove it: the daemon handshake hangs without it.
+- Client and daemon JVMs get `-Djava.net.preferIPv4Stack=true`. Keep it:
+  the daemon handshake hangs without it.
 - Both JVMs capped at 512 MB heap (`-Xmx512m`, not configurable).
 - Idle shutdown needs both options:
   `--daemon-autoshutdownIdleSeconds=<idle>` and
@@ -42,18 +41,18 @@ best-effort (only when daemon mode is enabled in config) before removing
 - `ccb daemon stop` asks the daemon to shut down, but the daemon still
   honors the shutdown delay: the process exits within the idle timeout,
   not instantly. Poll if you need to wait.
-- The daemon client exits 0 even when compilation fails, so CCB doesn't
+- The daemon client exits 0 even when compilation fails, so CCB does not
   trust its exit code: it parses captured output for `result code: 0`
   (success) and line-start `ERROR\t` (compile errors, reported as
   `CCB-E3004`).
-- Stale or crashed daemon never fails the build: client can't connect (or
+- Stale or crashed daemon never fails the build: client cannot connect (or
   exits without a result code and without error lines) → CCB logs a
-  fallback note, runs plain kotlinc. Build fails only if plain kotlinc
+  fallback note, runs plain kotlinc. The build fails only if plain kotlinc
   also fails.
 - The daemon log may contain a `ClassNotFoundException` for the scripting
   plugin (`ScriptingK2CompilerPluginRegistrar`): benign, the scripting
-  plugin isn't on the daemon classpath and CCB never compiles scripts.
-- Toggling the daemon doesn't invalidate outputs: same compiler, same
+  plugin is not on the daemon classpath and CCB never compiles scripts.
+- Toggling the daemon does not invalidate outputs: same compiler, same
   arguments, compile-code fingerprint unchanged.
 
 Measured (2026-11-25, kotlinc 2.4.21, single runs, shared VM, ~1.5 CPUs):

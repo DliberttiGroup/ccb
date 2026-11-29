@@ -13,11 +13,8 @@ Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
 | [setup-tools.md](setup-tools.md) | Installing tools: JDK, kotlinc, NDK, r8, host tools, custom paths |
 | [build.md](build.md) | Pipeline stages, dex, AAB, caching, reproducible builds, limits |
 | [graph.md](graph.md) | Task graph engine: task model, validation, plan, build summary |
-| [architecture-audit.md](architecture-audit.md) | Phase 0 audit: layer map, coupling, correctness risks, migration plan per phase, scope freeze, benchmark baseline |
-| [remediation-baseline.md](remediation-baseline.md) | Step 1 remediation baseline: branch/commit, fast-suite result, benchmark status, verified findings, work queue for Steps 2–12; §8 records the job's completion state |
-| [advanced-features-reassessment.md](advanced-features-reassessment.md) | Step 12 reassessment of the frozen advanced features (AAB split, remote cache, plugin/task API, external providers, plugin isolation, preview expansion, scheduler stage 6, N=100 retry) plus the small follow-ups, with a prioritized recommendation for the next step |
-| [cache-fingerprints.md](cache-fingerprints.md) | Step 3 fingerprint table: task → fingerprint inputs, config coverage, verified against the code by test_cache_meta |
-| [reproducibility.md](reproducibility.md) | Step 10 reproducibility contract: guaranteed inputs/outputs, what is not guaranteed, how to verify, known gaps |
+| [cache-fingerprints.md](cache-fingerprints.md) | Fingerprint table: task → fingerprint inputs, config coverage, verified against the code by test_cache_meta |
+| [reproducibility.md](reproducibility.md) | Reproducibility contract: guaranteed inputs/outputs, what is not guaranteed, how to verify, known gaps |
 | [build-daemon.md](build-daemon.md) | Opt-in kotlinc daemon |
 | [build-release.md](build-release.md) | Static + stripped release binary |
 | [build-tests.md](build-tests.md) | Running the test suite |
@@ -45,8 +42,6 @@ Pipeline → [build.md](build.md). Daemon → [build-daemon.md](build-daemon.md)
 Release binary → [build-release.md](build-release.md). Test counts →
 [build-tests.md](build-tests.md). Terminal UI library → [tui.md](tui.md). Error-code meanings and exit codes →
 [diagnostics.md](diagnostics.md). Measured numbers → [build.md](build.md).
-Architecture audit, scope freeze, migration plan, benchmark baseline →
-[architecture-audit.md](architecture-audit.md).
 Maven resolution → [maven-resolve.md](maven-resolve.md). Maven cache and
 lockfile → [maven-cache.md](maven-cache.md). Maven troubleshooting →
 [maven-troubleshooting.md](maven-troubleshooting.md).
@@ -58,15 +53,6 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | Tag | Page | Section |
 | --- | --- | --- |
 | `*ccb-build*` | build.md | Build pipeline |
-| `*ccb-architecture-audit*` | architecture-audit.md | Architecture audit and migration plan |
-| `*ccb-architecture-map*` | architecture-audit.md | Layer map: what exists today |
-| `*ccb-architecture-coupling*` | architecture-audit.md | Coupling findings |
-| `*ccb-architecture-duplicates*` | architecture-audit.md | Duplicate responsibilities |
-| `*ccb-architecture-risks*` | architecture-audit.md | Correctness risks |
-| `*ccb-architecture-phases*` | architecture-audit.md | FINAL DIRECTIVE answers, per phase |
-| `*ccb-architecture-scope*` | architecture-audit.md | Scope freeze list |
-| `*ccb-architecture-benchmarks*` | architecture-audit.md | Benchmark baseline |
-| `*ccb-architecture-next*` | architecture-audit.md | What Phase 1 should start with |
 | `*ccb-build-stages*` | build.md | Stages |
 | `*ccb-build-dex*` | build.md | Dex |
 | `*ccb-build-aab*` | build.md | AAB output |
@@ -78,6 +64,16 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-build-daemon*` | build-daemon.md | Kotlinc daemon |
 | `*ccb-build-release*` | build-release.md | Release binary |
 | `*ccb-build-tests*` | build-tests.md | Running the tests |
+| `*ccb-graph*` | graph.md | Task graph engine |
+| `*ccb-graph-task*` | graph.md | Task model |
+| `*ccb-graph-builder-inputs*` | graph.md | What the builder declares per task |
+| `*ccb-graph-validation*` | graph.md | Validation |
+| `*ccb-graph-execution*` | graph.md | Execution |
+| `*ccb-graph-parallel*` | graph.md | Parallel execution |
+| `*ccb-graph-plan*` | graph.md | Inspecting the plan |
+| `*ccb-graph-summary*` | graph.md | Build summary and task events |
+| `*ccb-graph-equivalence*` | graph.md | Equivalence proof |
+| `*ccb-graph-not-done*` | graph.md | What the graph deliberately does not do |
 | `*ccb-setup*` | setup.md | Toolchain setup |
 | `*ccb-setup-needs*` | setup.md | What CCB needs |
 | `*ccb-setup-resolution*` | setup.md | Resolution order |

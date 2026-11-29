@@ -10,7 +10,7 @@ anyone who can reach an adb port can run commands on the device. Never
 forward an adb port through ngrok, a Cloudflare tunnel, or any other
 public tunnel, and never run `adb tcpip` on a public network.
 
-## The supported route: wireless debugging over Tailscale
+## Wireless debugging over Tailscale
 
 *ccb-device-wireless*
 
@@ -36,7 +36,7 @@ After that, `ccb install`, `ccb run`, and `ccb logcat` work unchanged. The
 pairing survives reconnects; if the phone reboots or the tailnet address
 changes, repeat steps 3–5.
 
-## What CCB does when no device is attached
+## No device attached
 
 *ccb-device-no-device*
 

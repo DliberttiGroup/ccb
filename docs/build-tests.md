@@ -34,6 +34,6 @@ totals: pipeline ~8.5 min, modules ~7.5 min, daemon ~5.5 min, maven
 Never run two `ctest` invocations at once (plain + sanitizer, or two plain
 runs): run them sequentially. Each test binary uses a per-process `mkdtemp`
 dir (`/tmp/ccb_test_<name>_XXXXXX`), so parallel tests within one `ctest
---jN` run can't collide — but two concurrent `ctest` runs still share CPU
+--jN` run cannot collide — but two concurrent `ctest` runs still share CPU
 and memory. On this VM `-j4` plain measured 1037s vs 739s sequential, `-j2`
 1082s (2026-11-25, 47 tests). 49 tests total.

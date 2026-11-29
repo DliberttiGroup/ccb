@@ -68,7 +68,7 @@ silent fallback to the default SDK home; defaults apply only when no
 After every install step, setup resolves the toolchain (plus adb) and
 reports what still needs attention, as warnings — e.g. an old kotlinc on
 PATH shadowing the SDK-home install, or a host tool with no package fix.
-Warnings don't fail setup: setup already did what it can, the remaining
+Warnings do not fail setup: setup already did what it can, the remaining
 items need user action. When everything resolves, setup prints `toolchain
 check: ok`. "SDK ready" means the SDK components are ready; the final pass
 is what makes it mean the toolchain is usable.
@@ -89,7 +89,7 @@ is what makes it mean the toolchain is usable.
   printed: with the PATH fallbacks, CCB finds Termux tools on PATH without
   them.
 
-## Known limitation: authenticated egress proxies
+## Authenticated egress proxies
 
 *ccb-setup-proxy*
 
@@ -98,4 +98,4 @@ stack fails against authenticated egress proxies. In such an environment,
 `ccb setup` fails at the sdkmanager step with the repository error; the
 SDK must then be provisioned by direct download (curl handles proxy auth
 fine). A missing JDK is reported separately before sdkmanager ever runs,
-so the proxy note doesn't mask it.
+so the proxy note does not mask it.

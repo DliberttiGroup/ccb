@@ -54,7 +54,7 @@ maven_central = true
   dependency is a config error at load with `CCB-E1005` naming both the
   exclusion and the dependency; excluding some other version of a direct
   dependency is allowed. Per-dependency `<exclusions>` in POMs are
-  honored too (see [resolution](maven-resolve.md#exclusions)).
+  honored too (see [resolution](maven-resolve.md)).
 
 ## Compiler plugins
 
