@@ -7,33 +7,49 @@
 #include "ccb_fs.h"
 #include "ccb_cache.h"
 
-static void ccb_cache_map_set(char ***keys, char ***vals, size_t *count, size_t *cap,
-    const char *key, const char *val) {
-  for (size_t i = 0; i < *count; i++) {
-    if (strcmp((*keys)[i], key) == 0) {
-      free((*vals)[i]);
-      (*vals)[i] = ccb_xstrdup(val);
+static void strmap_set(ccb_strmap *m, const char *key, const char *val) {
+  for (size_t i = 0; i < m->count; i++) {
+    if (strcmp(m->keys[i], key) == 0) {
+      free(m->vals[i]);
+      m->vals[i] = ccb_xstrdup(val);
       return;
     }
   }
-  if (*count == *cap) {
-    size_t ncap = *cap == 0 ? 16 : *cap * 2;
-    *keys = ccb_xrealloc(*keys, ncap * sizeof(**keys));
-    *vals = ccb_xrealloc(*vals, ncap * sizeof(**vals));
-    *cap = ncap;
+  if (m->count == m->cap) {
+    size_t ncap = m->cap == 0 ? 16 : m->cap * 2;
+    m->keys = ccb_xrealloc(m->keys, ncap * sizeof(*m->keys));
+    m->vals = ccb_xrealloc(m->vals, ncap * sizeof(*m->vals));
+    m->cap = ncap;
   }
-  (*keys)[*count] = ccb_xstrdup(key);
-  (*vals)[*count] = ccb_xstrdup(val);
-  (*count)++;
+  m->keys[m->count] = ccb_xstrdup(key);
+  m->vals[m->count] = ccb_xstrdup(val);
+  m->count++;
 }
 
-static const char *ccb_cache_map_get(char **keys, char **vals, size_t count, const char *key) {
-  for (size_t i = 0; i < count; i++) {
-    if (strcmp(keys[i], key) == 0) {
-      return vals[i];
+static const char *strmap_get(const ccb_strmap *m, const char *key) {
+  for (size_t i = 0; i < m->count; i++) {
+    if (strcmp(m->keys[i], key) == 0) {
+      return m->vals[i];
     }
   }
   return NULL;
+}
+
+static void strmap_free(ccb_strmap *m) {
+  ccb_free_str_array(m->keys, m->count);
+  ccb_free_str_array(m->vals, m->count);
+  memset(m, 0, sizeof(*m));
+}
+
+static void load_map(const ccb_json_value *obj, ccb_strmap *m) {
+  if (obj == NULL || obj->type != CCB_JSON_OBJ) {
+    return;
+  }
+  for (size_t i = 0; i < obj->kcount; i++) {
+    if (obj->vals[i]->type == CCB_JSON_STR) {
+      strmap_set(m, obj->keys[i], obj->vals[i]->str);
+    }
+  }
 }
 
 ccb_status ccb_cache_load(const char *path, ccb_cache **out) {
@@ -64,31 +80,13 @@ ccb_status ccb_cache_load(const char *path, ccb_cache **out) {
   if (tools != NULL && tools->type == CCB_JSON_STR) {
     c->tool_fingerprint = ccb_xstrdup(tools->str);
   }
-  const ccb_json_value *steps = ccb_json_obj_get(root, "steps");
-  if (steps != NULL && steps->type == CCB_JSON_OBJ) {
-    for (size_t i = 0; i < steps->kcount; i++) {
-      const ccb_json_value *v = steps->vals[i];
-      if (v->type == CCB_JSON_STR) {
-        ccb_cache_map_set(&c->step_names, &c->step_fps, &c->step_count, &c->step_cap,
-          steps->keys[i], v->str);
-      }
-    }
-  }
-  const ccb_json_value *files = ccb_json_obj_get(root, "files");
-  if (files != NULL && files->type == CCB_JSON_OBJ) {
-    for (size_t i = 0; i < files->kcount; i++) {
-      const ccb_json_value *v = files->vals[i];
-      if (v->type == CCB_JSON_STR) {
-        ccb_cache_map_set(&c->file_paths, &c->file_hashes, &c->file_count, &c->file_cap,
-          files->keys[i], v->str);
-      }
-    }
-  }
+  load_map(ccb_json_obj_get(root, "steps"), &c->steps);
+  load_map(ccb_json_obj_get(root, "files"), &c->files);
   ccb_json_free(root);
   return CCB_OK;
 }
 
-// One cache entry borrowed from the cache, for canonical sorting on save.
+// One cache entry borrowed from the map, for canonical sorting on save.
 typedef struct {
   const char *key;
   const char *val;
@@ -100,31 +98,43 @@ static int ccb_cache_pair_cmp(const void *a, const void *b) {
   return strcmp(x->key, y->key);
 }
 
+// Writes one map as a JSON object, entries sorted by key. Canonical
+// order makes the file byte-identical for equivalent caches no matter
+// the order steps were recorded in. That order is not stable in
+// general: module steps merge into the cache in task-completion order,
+// which varies between equivalent parallel builds (see
+// ccb_build_module_at). Load is a map lookup, so order never affects
+// behavior.
+static void write_map(ccb_str *s, const char *name, const ccb_strmap *m) {
+  ccb_cache_pair *pairs = NULL;
+  if (m->count > 0) {
+    pairs = ccb_xmalloc(m->count * sizeof(*pairs));
+    for (size_t i = 0; i < m->count; i++) {
+      pairs[i].key = m->keys[i];
+      pairs[i].val = m->vals[i];
+    }
+    qsort(pairs, m->count, sizeof(*pairs), ccb_cache_pair_cmp);
+  }
+  ccb_str_append(s, ",\n  \"");
+  ccb_str_append(s, name);
+  ccb_str_append(s, "\": {");
+  for (size_t i = 0; i < m->count; i++) {
+    if (i > 0) {
+      ccb_str_append(s, ",");
+    }
+    ccb_str_append(s, "\n    ");
+    ccb_json_escape(s, pairs[i].key);
+    ccb_str_append(s, ": ");
+    ccb_json_escape(s, pairs[i].val);
+  }
+  if (m->count > 0) {
+    ccb_str_append(s, "\n  ");
+  }
+  ccb_str_append(s, "}");
+  free(pairs);
+}
+
 ccb_status ccb_cache_save(const ccb_cache *cache, const char *path) {
-  // Canonical order: entries are written sorted by key, so the file
-  // is byte-identical for equivalent caches no matter the order steps
-  // were recorded in. That order is not stable in general: module
-  // steps merge into the cache in task-completion order, which varies
-  // between equivalent parallel builds (see ccb_build_module_at).
-  // Load is a map lookup, so order never affects behavior.
-  ccb_cache_pair *steps = NULL;
-  ccb_cache_pair *files = NULL;
-  if (cache->step_count > 0) {
-    steps = ccb_xmalloc(cache->step_count * sizeof(*steps));
-    for (size_t i = 0; i < cache->step_count; i++) {
-      steps[i].key = cache->step_names[i];
-      steps[i].val = cache->step_fps[i];
-    }
-    qsort(steps, cache->step_count, sizeof(*steps), ccb_cache_pair_cmp);
-  }
-  if (cache->file_count > 0) {
-    files = ccb_xmalloc(cache->file_count * sizeof(*files));
-    for (size_t i = 0; i < cache->file_count; i++) {
-      files[i].key = cache->file_paths[i];
-      files[i].val = cache->file_hashes[i];
-    }
-    qsort(files, cache->file_count, sizeof(*files), ccb_cache_pair_cmp);
-  }
   ccb_str s;
   ccb_str_init(&s);
   ccb_str_append(&s, "{\n  \"version\": 1");
@@ -134,35 +144,9 @@ ccb_status ccb_cache_save(const ccb_cache *cache, const char *path) {
   } else {
     ccb_str_append(&s, "null");
   }
-  ccb_str_append(&s, ",\n  \"steps\": {");
-  for (size_t i = 0; i < cache->step_count; i++) {
-    if (i > 0) {
-      ccb_str_append(&s, ",");
-    }
-    ccb_str_append(&s, "\n    ");
-    ccb_json_escape(&s, steps[i].key);
-    ccb_str_append(&s, ": ");
-    ccb_json_escape(&s, steps[i].val);
-  }
-  if (cache->step_count > 0) {
-    ccb_str_append(&s, "\n  ");
-  }
-  ccb_str_append(&s, "},\n  \"files\": {");
-  for (size_t i = 0; i < cache->file_count; i++) {
-    if (i > 0) {
-      ccb_str_append(&s, ",");
-    }
-    ccb_str_append(&s, "\n    ");
-    ccb_json_escape(&s, files[i].key);
-    ccb_str_append(&s, ": ");
-    ccb_json_escape(&s, files[i].val);
-  }
-  if (cache->file_count > 0) {
-    ccb_str_append(&s, "\n  ");
-  }
-  ccb_str_append(&s, "}\n}\n");
-  free(steps);
-  free(files);
+  write_map(&s, "steps", &cache->steps);
+  write_map(&s, "files", &cache->files);
+  ccb_str_append(&s, "\n}\n");
   // Atomic publish: an interrupted save leaves the previous cache
   // intact instead of a torn ccb-cache.json. A corrupt cache still
   // loads as empty (see ccb_cache_load), so the worst case of any
@@ -177,27 +161,25 @@ void ccb_cache_free(ccb_cache *cache) {
     return;
   }
   free(cache->tool_fingerprint);
-  ccb_free_str_array(cache->step_names, cache->step_count);
-  ccb_free_str_array(cache->step_fps, cache->step_count);
-  ccb_free_str_array(cache->file_paths, cache->file_count);
-  ccb_free_str_array(cache->file_hashes, cache->file_count);
+  strmap_free(&cache->steps);
+  strmap_free(&cache->files);
   free(cache);
 }
 
 const char *ccb_cache_step_fp(const ccb_cache *c, const char *step) {
-  return ccb_cache_map_get(c->step_names, c->step_fps, c->step_count, step);
+  return strmap_get(&c->steps, step);
 }
 
 void ccb_cache_set_step(ccb_cache *c, const char *step, const char *fp) {
-  ccb_cache_map_set(&c->step_names, &c->step_fps, &c->step_count, &c->step_cap, step, fp);
+  strmap_set(&c->steps, step, fp);
 }
 
 const char *ccb_cache_file_hash(const ccb_cache *c, const char *relpath) {
-  return ccb_cache_map_get(c->file_paths, c->file_hashes, c->file_count, relpath);
+  return strmap_get(&c->files, relpath);
 }
 
 void ccb_cache_set_file(ccb_cache *c, const char *relpath, const char *hash) {
-  ccb_cache_map_set(&c->file_paths, &c->file_hashes, &c->file_count, &c->file_cap, relpath, hash);
+  strmap_set(&c->files, relpath, hash);
 }
 
 void ccb_cache_delta_init(ccb_cache_delta *d) {
@@ -208,20 +190,17 @@ void ccb_cache_delta_free(ccb_cache_delta *d) {
   if (d == NULL) {
     return;
   }
-  ccb_free_str_array(d->step_names, d->step_count);
-  ccb_free_str_array(d->step_fps, d->step_count);
-  memset(d, 0, sizeof(*d));
+  strmap_free(&d->steps);
 }
 
 void ccb_cache_delta_set_step(ccb_cache_delta *d, const char *step,
     const char *fp) {
-  ccb_cache_map_set(&d->step_names, &d->step_fps, &d->step_count,
-    &d->step_cap, step, fp);
+  strmap_set(&d->steps, step, fp);
 }
 
 void ccb_cache_delta_merge(ccb_cache *c, const ccb_cache_delta *d) {
-  for (size_t i = 0; i < d->step_count; i++) {
-    ccb_cache_set_step(c, d->step_names[i], d->step_fps[i]);
+  for (size_t i = 0; i < d->steps.count; i++) {
+    ccb_cache_set_step(c, d->steps.keys[i], d->steps.vals[i]);
   }
 }
 

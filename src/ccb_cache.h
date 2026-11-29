@@ -9,16 +9,19 @@
 
 #include "ccb_common.h"
 
+// A string map: parallel key/value arrays, linear lookup. Caches are
+// small (tens of entries); a hash table would cost more than it saves.
+typedef struct {
+  char **keys;
+  char **vals;
+  size_t count;
+  size_t cap;
+} ccb_strmap;
+
 typedef struct {
   char *tool_fingerprint;
-  char **step_names;
-  char **step_fps;
-  size_t step_count;
-  size_t step_cap;
-  char **file_paths;
-  char **file_hashes;
-  size_t file_count;
-  size_t file_cap;
+  ccb_strmap steps;
+  ccb_strmap files;
 } ccb_cache;
 
 // Missing or unreadable files yield an empty cache with CCB_OK.
@@ -49,10 +52,7 @@ char *ccb_cache_fingerprint(const char **keys, const char **values, size_t count
 // itself is published once per build, atomically, by
 // ccb_cache_save (temp file + rename) from that same thread.
 typedef struct {
-  char **step_names;
-  char **step_fps;
-  size_t step_count;
-  size_t step_cap;
+  ccb_strmap steps;
 } ccb_cache_delta;
 
 void ccb_cache_delta_init(ccb_cache_delta *d);

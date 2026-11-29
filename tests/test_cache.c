@@ -41,7 +41,7 @@ int main(void) {
     // Overwrite keeps one entry per key.
     ccb_cache_set_step(c, "kotlinc", "ccc");
     CHECK_STR_EQ(ccb_cache_step_fp(c, "kotlinc"), "ccc");
-    CHECK(c->step_count == 2);
+    CHECK(c->steps.count == 2);
     ccb_cache_free(c);
   }
   // Corrupt cache loads as empty, not an error.

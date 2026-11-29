@@ -517,7 +517,7 @@ ccb_status ccb_build_module_at(ccb_pipe *p, ccb_module *m,
   } else if (plan.run) {
     if (ccb_mod_run(&plan.ctx, plan.fp, key, &plan.delta) != CCB_OK) {
       rc = CCB_ERR_BUILD;
-    } else if (plan.delta.step_count > 0) {
+    } else if (plan.delta.steps.count > 0) {
       // Single-writer merge: the run completed, so its step
       // fingerprint may publish; a failed run never reaches here
       // and its delta is discarded with the plan.
