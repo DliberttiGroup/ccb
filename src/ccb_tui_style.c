@@ -35,27 +35,29 @@ int ccb_tui_style_equal(ccb_tui_style a, ccb_tui_style b) {
     ccb_tui_color_equal(a.bg, b.bg);
 }
 
+// Semantic styles as a table, indexed by ccb_tui_style_id.
+// fg_ansi is the ANSI palette index, or -1 for default fg.
+static const struct {
+  uint16_t mods;
+  int fg_ansi;
+} tui_semantic_styles[CCB_TUI_STYLE_COUNT] = {
+  [CCB_TUI_STYLE_DEFAULT] = { 0, -1 },
+  [CCB_TUI_STYLE_BORDER] = { 0, -1 },
+  [CCB_TUI_STYLE_TITLE] = { CCB_TUI_BOLD, -1 },
+  [CCB_TUI_STYLE_SELECTED] = { CCB_TUI_REVERSE, -1 },
+  [CCB_TUI_STYLE_ERROR] = { 0, 1 }, // red
+  [CCB_TUI_STYLE_DIMMED] = { CCB_TUI_DIM, -1 },
+};
+
 ccb_tui_style ccb_tui_style_resolve(ccb_tui_style_id id) {
   ccb_tui_style s = ccb_tui_style_default();
-  switch (id) {
-    case CCB_TUI_STYLE_BORDER:
-      break; // plain default: borders are shape, not colour
-    case CCB_TUI_STYLE_TITLE:
-      s.mods = CCB_TUI_BOLD;
-      break;
-    case CCB_TUI_STYLE_SELECTED:
-      s.mods = CCB_TUI_REVERSE;
-      break;
-    case CCB_TUI_STYLE_ERROR:
-      s.fg = ccb_tui_color_ansi(1); // red
-      break;
-    case CCB_TUI_STYLE_DIMMED:
-      s.mods = CCB_TUI_DIM;
-      break;
-    case CCB_TUI_STYLE_DEFAULT:
-    case CCB_TUI_STYLE_COUNT:
-    default:
-      break;
+  if (id < 0 || id >= CCB_TUI_STYLE_COUNT) {
+    return s; // unknown id resolves to default
+  }
+  s.mods = tui_semantic_styles[id].mods;
+  if (tui_semantic_styles[id].fg_ansi >= 0) {
+    s.fg = ccb_tui_color_ansi(
+      (unsigned)tui_semantic_styles[id].fg_ansi);
   }
   return s;
 }
@@ -87,7 +89,6 @@ uint8_t ccb_tui_rgb_to_16(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 static uint8_t tui_cube_step(uint8_t v) {
-  // Round v (0..255) to a 0..5 cube step.
   return (uint8_t)((v * 5 + 127) / 255);
 }
 
@@ -136,6 +137,24 @@ static void tui_256_to_rgb(uint8_t idx, uint8_t *r, uint8_t *g,
 // Append one colour as SGR parameters (no ESC[ or m yet): fg uses
 // 38, bg uses 48. level NONE emits nothing. `first` tracks whether
 // a ';' separator is needed before the next parameter.
+static void tui_append_code(ccb_str *out, int code, int *first) {
+  ccb_str_appendf(out, "%s%d", *first ? "" : ";", code);
+  *first = 0;
+}
+
+// Append a 16-colour palette index: 30-37 / 90-97 fg, 40-47 /
+// 100-107 bg.
+static void tui_append_ansi16(ccb_str *out, uint8_t idx, int is_bg,
+    int *first) {
+  int code = 0;
+  if (idx < 8) {
+    code = (is_bg ? 40 : 30) + idx;
+  } else {
+    code = (is_bg ? 100 : 90) + (idx - 8);
+  }
+  tui_append_code(out, code, first);
+}
+
 static void tui_append_color(ccb_str *out, ccb_tui_color_level level,
     ccb_tui_color c, int is_bg, int *first) {
   int base = is_bg ? 48 : 38;
@@ -147,19 +166,24 @@ static void tui_append_color(ccb_str *out, ccb_tui_color_level level,
     return;
   }
   if (c.kind == CCB_TUI_COLOR_DEFAULT) {
-    ccb_str_appendf(out, "%s%d", *first ? "" : ";", base + 1);
-    *first = 0;
+    tui_append_code(out, base + 1, first);
     return;
   }
   if (c.kind == CCB_TUI_COLOR_ANSI) {
-    int code = 0;
-    if (c.idx < 8) {
-      code = (is_bg ? 40 : 30) + c.idx;
+    tui_append_ansi16(out, c.idx, is_bg, first);
+    return;
+  }
+  // 256 / RGB from here: quantise down to the level, then emit
+  // one 38;5 / 48;5 sequence — except RGB at RGB level, which
+  // goes out as truecolour.
+  if (level == CCB_TUI_LEVEL_16) {
+    if (c.kind == CCB_TUI_COLOR_RGB) {
+      idx = ccb_tui_rgb_to_16(c.r, c.g, c.b);
     } else {
-      code = (is_bg ? 100 : 90) + (c.idx - 8);
+      tui_256_to_rgb(c.idx, &r, &g, &b);
+      idx = ccb_tui_rgb_to_16(r, g, b);
     }
-    ccb_str_appendf(out, "%s%d", *first ? "" : ";", code);
-    *first = 0;
+    tui_append_ansi16(out, idx, is_bg, first);
     return;
   }
   if (level == CCB_TUI_LEVEL_RGB && c.kind == CCB_TUI_COLOR_RGB) {
@@ -168,48 +192,27 @@ static void tui_append_color(ccb_str *out, ccb_tui_color_level level,
     *first = 0;
     return;
   }
-  if (c.kind == CCB_TUI_COLOR_RGB) {
-    if (level == CCB_TUI_LEVEL_256) {
-      idx = ccb_tui_rgb_to_256(c.r, c.g, c.b);
-    } else {
-      idx = ccb_tui_rgb_to_16(c.r, c.g, c.b);
-      if (idx < 8) {
-        ccb_str_appendf(out, "%s%d", *first ? "" : ";",
-          (is_bg ? 40 : 30) + idx);
-      } else {
-        ccb_str_appendf(out, "%s%d", *first ? "" : ";",
-          (is_bg ? 100 : 90) + (idx - 8));
-      }
-      *first = 0;
-      return;
-    }
-  } else if (c.kind == CCB_TUI_COLOR_256) {
-    if (level == CCB_TUI_LEVEL_16) {
-      tui_256_to_rgb(c.idx, &r, &g, &b);
-      idx = ccb_tui_rgb_to_16(r, g, b);
-      if (idx < 8) {
-        ccb_str_appendf(out, "%s%d", *first ? "" : ";",
-          (is_bg ? 40 : 30) + idx);
-      } else {
-        ccb_str_appendf(out, "%s%d", *first ? "" : ";",
-          (is_bg ? 100 : 90) + (idx - 8));
-      }
-      *first = 0;
-      return;
-    }
-    idx = c.idx;
-  } else {
-    idx = c.idx;
-  }
+  idx = c.kind == CCB_TUI_COLOR_RGB
+    ? ccb_tui_rgb_to_256(c.r, c.g, c.b) : c.idx;
   ccb_str_appendf(out, "%s%d;5;%d", *first ? "" : ";", base, idx);
   *first = 0;
 }
 
-// Append one modifier on/off code, with separator handling.
-static void tui_append_code(ccb_str *out, int code, int *first) {
-  ccb_str_appendf(out, "%s%d", *first ? "" : ";", code);
-  *first = 0;
-}
+// Modifier on/off SGR codes. Bold and dim share off code 22,
+// so the removed path handles them together below and skips
+// them in the table loop.
+static const struct {
+  uint16_t mask;
+  int off;
+  int on;
+} tui_mod_codes[] = {
+  { CCB_TUI_BOLD, 22, 1 },
+  { CCB_TUI_DIM, 22, 2 },
+  { CCB_TUI_ITALIC, 23, 3 },
+  { CCB_TUI_UNDERLINE, 24, 4 },
+  { CCB_TUI_REVERSE, 27, 7 },
+  { CCB_TUI_STRIKE, 29, 9 },
+};
 
 void ccb_tui_sgr_diff(ccb_str *out, ccb_tui_color_level level,
     const ccb_tui_style *from, const ccb_tui_style *to) {
@@ -217,6 +220,7 @@ void ccb_tui_sgr_diff(ccb_str *out, ccb_tui_color_level level,
   uint16_t removed = 0;
   uint16_t added = 0;
   uint16_t kept = 0;
+  size_t i = 0;
   if (out == NULL || from == NULL || to == NULL) {
     return;
   }
@@ -238,35 +242,17 @@ void ccb_tui_sgr_diff(ccb_str *out, ccb_tui_color_level level,
       tui_append_code(out, 2, &first);
     }
   }
-  if ((removed & CCB_TUI_ITALIC) != 0) {
-    tui_append_code(out, 23, &first);
+  // Bold/dim are entries 0-1, handled above; the rest have
+  // their own off codes.
+  for (i = 2; i < CCB_ARRAY_LEN(tui_mod_codes); i++) {
+    if ((removed & tui_mod_codes[i].mask) != 0) {
+      tui_append_code(out, tui_mod_codes[i].off, &first);
+    }
   }
-  if ((removed & CCB_TUI_UNDERLINE) != 0) {
-    tui_append_code(out, 24, &first);
-  }
-  if ((removed & CCB_TUI_REVERSE) != 0) {
-    tui_append_code(out, 27, &first);
-  }
-  if ((removed & CCB_TUI_STRIKE) != 0) {
-    tui_append_code(out, 29, &first);
-  }
-  if ((added & CCB_TUI_BOLD) != 0) {
-    tui_append_code(out, 1, &first);
-  }
-  if ((added & CCB_TUI_DIM) != 0) {
-    tui_append_code(out, 2, &first);
-  }
-  if ((added & CCB_TUI_ITALIC) != 0) {
-    tui_append_code(out, 3, &first);
-  }
-  if ((added & CCB_TUI_UNDERLINE) != 0) {
-    tui_append_code(out, 4, &first);
-  }
-  if ((added & CCB_TUI_REVERSE) != 0) {
-    tui_append_code(out, 7, &first);
-  }
-  if ((added & CCB_TUI_STRIKE) != 0) {
-    tui_append_code(out, 9, &first);
+  for (i = 0; i < CCB_ARRAY_LEN(tui_mod_codes); i++) {
+    if ((added & tui_mod_codes[i].mask) != 0) {
+      tui_append_code(out, tui_mod_codes[i].on, &first);
+    }
   }
   if (!ccb_tui_color_equal(from->fg, to->fg)) {
     tui_append_color(out, level, to->fg, 0, &first);

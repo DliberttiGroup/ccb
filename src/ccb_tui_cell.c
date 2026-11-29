@@ -1,36 +1,39 @@
 // ccb_tui_cell: the cell, UTF-8 codec, and the width table.
 #include "ccb_tui_cell.h"
 
+// Clamp to one byte: palette indices and RGB channels share it,
+// ANSI indices clamp tighter (15) via tui_color_indexed.
+static uint8_t tui_clamp_u8(unsigned v) {
+  return v > 255 ? 255 : (uint8_t)v;
+}
+
 ccb_tui_color ccb_tui_color_default(void) {
-  ccb_tui_color c;
-  c.kind = CCB_TUI_COLOR_DEFAULT;
-  c.idx = 0;
-  c.r = 0;
-  c.g = 0;
-  c.b = 0;
+  // All-zero is the default colour: kind DEFAULT, no index, no RGB.
+  return (ccb_tui_color){ 0 };
+}
+
+static ccb_tui_color tui_color_indexed(ccb_tui_color_kind kind,
+    unsigned idx, unsigned max) {
+  ccb_tui_color c = ccb_tui_color_default();
+  c.kind = kind;
+  c.idx = (uint8_t)(idx > max ? max : idx);
   return c;
 }
 
 ccb_tui_color ccb_tui_color_ansi(unsigned idx) {
-  ccb_tui_color c = ccb_tui_color_default();
-  c.kind = CCB_TUI_COLOR_ANSI;
-  c.idx = idx > 15 ? 15 : (uint8_t)idx;
-  return c;
+  return tui_color_indexed(CCB_TUI_COLOR_ANSI, idx, 15);
 }
 
 ccb_tui_color ccb_tui_color_256(unsigned idx) {
-  ccb_tui_color c = ccb_tui_color_default();
-  c.kind = CCB_TUI_COLOR_256;
-  c.idx = idx > 255 ? 255 : (uint8_t)idx;
-  return c;
+  return tui_color_indexed(CCB_TUI_COLOR_256, idx, 255);
 }
 
 ccb_tui_color ccb_tui_color_rgb(unsigned r, unsigned g, unsigned b) {
   ccb_tui_color c = ccb_tui_color_default();
   c.kind = CCB_TUI_COLOR_RGB;
-  c.r = r > 255 ? 255 : (uint8_t)r;
-  c.g = g > 255 ? 255 : (uint8_t)g;
-  c.b = b > 255 ? 255 : (uint8_t)b;
+  c.r = tui_clamp_u8(r);
+  c.g = tui_clamp_u8(g);
+  c.b = tui_clamp_u8(b);
   return c;
 }
 
@@ -40,13 +43,9 @@ int ccb_tui_color_equal(ccb_tui_color a, ccb_tui_color b) {
 }
 
 ccb_tui_cell ccb_tui_cell_blank(void) {
-  ccb_tui_cell c;
-  memset(&c, 0, sizeof(c));
-  c.text[0] = ' ';
-  c.width = 1;
-  c.fg = ccb_tui_color_default();
-  c.bg = ccb_tui_color_default();
-  return c;
+  // " " inits text[0]; the rest zeroes: width 1, default colours,
+  // no modifiers. The fg/bg structs are all-zero, i.e. DEFAULT.
+  return (ccb_tui_cell){ .text = " ", .width = 1 };
 }
 
 int ccb_tui_cell_equal(const ccb_tui_cell *a, const ccb_tui_cell *b) {
@@ -68,6 +67,23 @@ int ccb_tui_cell_is_blank(const ccb_tui_cell *c) {
     c->bg.kind == CCB_TUI_COLOR_DEFAULT;
 }
 
+// Multi-byte lead bytes: mask/pattern to recognise the length,
+// the value bits kept from the lead byte, and the smallest
+// codepoint that length may encode (shorter is an overlong form).
+typedef struct {
+  unsigned char mask;
+  unsigned char pattern;
+  size_t len;
+  uint32_t bits;
+  uint32_t min;
+} tui_utf8_lead;
+
+static const tui_utf8_lead tui_utf8_leads[] = {
+  { 0xE0, 0xC0, 2, 0x1F, 0x80 },
+  { 0xF0, 0xE0, 3, 0x0F, 0x800 },
+  { 0xF8, 0xF0, 4, 0x07, 0x10000 },
+};
+
 size_t ccb_tui_utf8_decode(const char *s, size_t n, uint32_t *cp) {
   unsigned char c = 0;
   size_t len = 0;
@@ -82,20 +98,16 @@ size_t ccb_tui_utf8_decode(const char *s, size_t n, uint32_t *cp) {
     *cp = c;
     return 1;
   }
-  if ((c & 0xE0) == 0xC0) {
-    len = 2;
-    v = c & 0x1F;
-    min = 0x80;
-  } else if ((c & 0xF0) == 0xE0) {
-    len = 3;
-    v = c & 0x0F;
-    min = 0x800;
-  } else if ((c & 0xF8) == 0xF0) {
-    len = 4;
-    v = c & 0x07;
-    min = 0x10000;
-  } else {
-    return (size_t)-1;
+  for (i = 0; i < CCB_ARRAY_LEN(tui_utf8_leads); i++) {
+    if ((c & tui_utf8_leads[i].mask) == tui_utf8_leads[i].pattern) {
+      len = tui_utf8_leads[i].len;
+      v = c & tui_utf8_leads[i].bits;
+      min = tui_utf8_leads[i].min;
+      break;
+    }
+  }
+  if (len == 0) {
+    return (size_t)-1; // continuation byte or 0xF8+ lead: invalid
   }
   if (n < len) {
     return 0;
@@ -115,35 +127,31 @@ size_t ccb_tui_utf8_decode(const char *s, size_t n, uint32_t *cp) {
 }
 
 size_t ccb_tui_utf8_encode(uint32_t cp, char out[4]) {
+  // Largest codepoint per length; the lead byte is the length's
+  // prefix ORed with the top bits left after the continuations.
+  static const uint32_t tui_utf8_max[4] = {
+    0x7F, 0x7FF, 0xFFFF, 0x10FFFF,
+  };
+  static const unsigned char tui_utf8_lead[4] = {
+    0x00, 0xC0, 0xE0, 0xF0,
+  };
+  size_t len = 1;
+  size_t i = 0;
   if (out == NULL) {
     return 0;
   }
-  if (cp < 0x80) {
-    out[0] = (char)cp;
-    return 1;
-  }
-  if (cp < 0x800) {
-    out[0] = (char)(0xC0 | (cp >> 6));
-    out[1] = (char)(0x80 | (cp & 0x3F));
-    return 2;
-  }
-  if (cp < 0x10000) {
-    if (cp >= 0xD800 && cp <= 0xDFFF) {
-      return 0;
-    }
-    out[0] = (char)(0xE0 | (cp >> 12));
-    out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-    out[2] = (char)(0x80 | (cp & 0x3F));
-    return 3;
-  }
-  if (cp > 0x10FFFF) {
+  if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
     return 0;
   }
-  out[0] = (char)(0xF0 | (cp >> 18));
-  out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
-  out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
-  out[3] = (char)(0x80 | (cp & 0x3F));
-  return 4;
+  while (cp > tui_utf8_max[len - 1]) {
+    len++;
+  }
+  for (i = len; i > 1; i--) {
+    out[i - 1] = (char)(0x80 | (cp & 0x3F));
+    cp >>= 6;
+  }
+  out[0] = (char)(tui_utf8_lead[len - 1] | cp);
+  return len;
 }
 
 // Width ranges, sorted by first codepoint for binary search.

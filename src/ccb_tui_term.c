@@ -19,6 +19,24 @@
 static ccb_tui_term *tui_active_term = NULL;
 static int tui_atexit_installed = 0;
 
+// Signals the handler forwards to the self-pipe, and the byte
+// each one writes: W resize, S interrupt, T stop, C continue.
+// The handler only writes one byte (async-signal-safe); the
+// poll loop does the real work.
+static const struct {
+  int sig;
+  char byte;
+} tui_signals[] = {
+  { SIGWINCH, 'W' },
+  { SIGINT, 'S' },
+  { SIGTERM, 'S' },
+  { SIGHUP, 'S' },
+  { SIGQUIT, 'S' },
+  { SIGTSTP, 'T' },
+  { SIGCONT, 'C' },
+};
+#define TUI_NSIG CCB_ARRAY_LEN(tui_signals)
+
 struct ccb_tui_term {
   int in_fd;
   int out_fd;
@@ -34,13 +52,7 @@ struct ccb_tui_term {
   int entered; // modes + raw mode currently active
   int pipe_rd;
   int pipe_wr;
-  struct sigaction old_winch;
-  struct sigaction old_int;
-  struct sigaction old_term;
-  struct sigaction old_hup;
-  struct sigaction old_quit;
-  struct sigaction old_tstp;
-  struct sigaction old_cont;
+  struct sigaction old_sig[TUI_NSIG]; // saved handlers, same order
   ccb_tui_input *input;
   ccb_tui_screen *prev; // previous frame, NULL until first present
 };
@@ -146,19 +158,16 @@ static void tui_atexit_restore(void) {
 // Signal handler: write one byte to the self-pipe and nothing
 // else. write() is async-signal-safe; nothing else here is.
 static void tui_on_signal(int sig) {
+  size_t i = 0;
   char b = '?';
   if (tui_active_term == NULL) {
     return;
   }
-  switch (sig) {
-    case SIGWINCH: b = 'W'; break;
-    case SIGINT:
-    case SIGTERM:
-    case SIGHUP:
-    case SIGQUIT: b = 'S'; break;
-    case SIGTSTP: b = 'T'; break;
-    case SIGCONT: b = 'C'; break;
-    default: break;
+  for (i = 0; i < TUI_NSIG; i++) {
+    if (tui_signals[i].sig == sig) {
+      b = tui_signals[i].byte;
+      break;
+    }
   }
   if (b != '?') {
     ssize_t r = write(tui_active_term->pipe_wr, &b, 1);
@@ -168,48 +177,46 @@ static void tui_on_signal(int sig) {
 
 static int tui_install_handlers(ccb_tui_term *t) {
   struct sigaction sa;
+  size_t i = 0;
   memset(&sa, 0, sizeof(sa));
   sa.sa_handler = tui_on_signal;
   // No SA_RESTART: select() must return EINTR so the poll loop
   // notices the pipe promptly.
-  if (sigaction(SIGWINCH, &sa, &t->old_winch) != 0) {
-    return -1;
-  }
-  if (sigaction(SIGINT, &sa, &t->old_int) != 0) {
-    return -1;
-  }
-  if (sigaction(SIGTERM, &sa, &t->old_term) != 0) {
-    return -1;
-  }
-  if (sigaction(SIGHUP, &sa, &t->old_hup) != 0) {
-    return -1;
-  }
-  if (sigaction(SIGQUIT, &sa, &t->old_quit) != 0) {
-    return -1;
-  }
-  if (sigaction(SIGTSTP, &sa, &t->old_tstp) != 0) {
-    return -1;
-  }
-  if (sigaction(SIGCONT, &sa, &t->old_cont) != 0) {
-    return -1;
+  for (i = 0; i < TUI_NSIG; i++) {
+    if (sigaction(tui_signals[i].sig, &sa, &t->old_sig[i]) != 0) {
+      return -1;
+    }
   }
   return 0;
 }
 
 static void tui_remove_handlers(ccb_tui_term *t) {
-  sigaction(SIGWINCH, &t->old_winch, NULL);
-  sigaction(SIGINT, &t->old_int, NULL);
-  sigaction(SIGTERM, &t->old_term, NULL);
-  sigaction(SIGHUP, &t->old_hup, NULL);
-  sigaction(SIGQUIT, &t->old_quit, NULL);
-  sigaction(SIGTSTP, &t->old_tstp, NULL);
-  sigaction(SIGCONT, &t->old_cont, NULL);
+  size_t i = 0;
+  for (i = 0; i < TUI_NSIG; i++) {
+    sigaction(tui_signals[i].sig, &t->old_sig[i], NULL);
+  }
 }
 
 static long long tui_now_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+// Drop a half-opened terminal: forget it as the active term,
+// close the self-pipe ends that exist, free it. Callers that
+// installed handlers remove them first.
+static void tui_abandon(ccb_tui_term *t) {
+  if (tui_active_term == t) {
+    tui_active_term = NULL;
+  }
+  if (t->pipe_rd >= 0) {
+    close(t->pipe_rd);
+  }
+  if (t->pipe_wr >= 0) {
+    close(t->pipe_wr);
+  }
+  free(t);
 }
 
 ccb_status ccb_tui_term_open(const ccb_tui_term_opts *opts,
@@ -237,11 +244,11 @@ ccb_status ccb_tui_term_open(const ccb_tui_term_opts *opts,
   t->pipe_rd = -1;
   t->pipe_wr = -1;
   if (!isatty(t->in_fd) || !isatty(t->out_fd)) {
-    free(t);
+    tui_abandon(t);
     return CCB_ERR_IO;
   }
   if (pipe(fds) != 0) {
-    free(t);
+    tui_abandon(t);
     return CCB_ERR_IO;
   }
   t->pipe_rd = fds[0];
@@ -250,18 +257,12 @@ ccb_status ccb_tui_term_open(const ccb_tui_term_opts *opts,
   fcntl(t->pipe_wr, F_SETFL, O_NONBLOCK);
   tui_active_term = t;
   if (tui_install_handlers(t) != 0) {
-    tui_active_term = NULL;
-    close(t->pipe_rd);
-    close(t->pipe_wr);
-    free(t);
+    tui_abandon(t);
     return CCB_ERR_IO;
   }
   if (tui_enter(t) != 0) {
     tui_remove_handlers(t);
-    tui_active_term = NULL;
-    close(t->pipe_rd);
-    close(t->pipe_wr);
-    free(t);
+    tui_abandon(t);
     return CCB_ERR_IO;
   }
   if (!tui_atexit_installed) {
@@ -409,6 +410,39 @@ static void tui_stop_resume(ccb_tui_term *t) {
   tui_enter(t);
 }
 
+// Drain the self-pipe after select says it is readable.
+// Returns 1 when ev was filled (resize / interrupt), 0 to keep
+// waiting (stop handled inline, continue and no-change resize
+// are no-ops), -1 on a read error. A 'W' with no size change
+// does not invalidate: the frame is still good.
+static int tui_drain_pipe(ccb_tui_term *t, ccb_tui_event *ev) {
+  char bytes[64];
+  ssize_t m = read(t->pipe_rd, bytes, sizeof(bytes));
+  ssize_t i = 0;
+  if (m < 0 && errno != EAGAIN && errno != EINTR) {
+    return -1;
+  }
+  if (m <= 0) {
+    return 0;
+  }
+  for (i = 0; i < m; i++) {
+    if (bytes[i] == 'W') {
+      if (ccb_tui_term_query_size(t) == 1) {
+        ccb_tui_term_invalidate(t);
+        ev->kind = CCB_TUI_EV_RESIZE;
+        return 1;
+      }
+    } else if (bytes[i] == 'S') {
+      ev->kind = CCB_TUI_EV_INTERRUPT;
+      return 1;
+    } else if (bytes[i] == 'T') {
+      tui_stop_resume(t);
+    }
+    // 'C' (continued): nothing to do, keep waiting.
+  }
+  return 0;
+}
+
 ccb_status ccb_tui_term_poll_event(ccb_tui_term *t, int timeout_ms,
     ccb_tui_event *ev) {
   long long deadline = -1;
@@ -477,28 +511,12 @@ ccb_status ccb_tui_term_poll_event(ccb_tui_term *t, int timeout_ms,
       return CCB_ERR_IO;
     }
     if (FD_ISSET(t->pipe_rd, &rfds)) {
-      char bytes[64];
-      ssize_t m = read(t->pipe_rd, bytes, sizeof(bytes));
-      ssize_t i = 0;
-      if (m < 0 && errno != EAGAIN && errno != EINTR) {
+      int drained = tui_drain_pipe(t, ev);
+      if (drained < 0) {
         return CCB_ERR_IO;
       }
-      if (m > 0) {
-        for (i = 0; i < m; i++) {
-          if (bytes[i] == 'W') {
-            if (ccb_tui_term_query_size(t) == 1) {
-              ccb_tui_term_invalidate(t);
-              ev->kind = CCB_TUI_EV_RESIZE;
-              return CCB_OK;
-            }
-          } else if (bytes[i] == 'S') {
-            ev->kind = CCB_TUI_EV_INTERRUPT;
-            return CCB_OK;
-          } else if (bytes[i] == 'T') {
-            tui_stop_resume(t);
-          }
-          // 'C' (continued): nothing to do, keep waiting.
-        }
+      if (drained > 0) {
+        return CCB_OK;
       }
     }
     // Input readable (or the pipe dance consumed the slot):

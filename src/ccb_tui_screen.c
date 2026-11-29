@@ -17,10 +17,16 @@ static const ccb_tui_cell *tui_cell_at_const(
   return &s->cells[(size_t)y * (size_t)s->w + (size_t)x];
 }
 
+static void tui_fill_blank(ccb_tui_cell *cells, size_t n) {
+  size_t i = 0;
+  for (i = 0; i < n; i++) {
+    cells[i] = ccb_tui_cell_blank();
+  }
+}
+
 ccb_tui_screen *ccb_tui_screen_new(int w, int h) {
   ccb_tui_screen *s = NULL;
   size_t n = 0;
-  size_t i = 0;
   if (w < 1 || h < 1) {
     return NULL;
   }
@@ -30,9 +36,7 @@ ccb_tui_screen *ccb_tui_screen_new(int w, int h) {
   s->arena = ccb_arena_create();
   n = (size_t)w * (size_t)h;
   s->cells = ccb_arena_alloc(s->arena, n * sizeof(ccb_tui_cell));
-  for (i = 0; i < n; i++) {
-    s->cells[i] = ccb_tui_cell_blank();
-  }
+  tui_fill_blank(s->cells, n);
   return s;
 }
 
@@ -56,7 +60,6 @@ ccb_status ccb_tui_screen_resize(ccb_tui_screen *s, int w, int h) {
   ccb_arena *na = NULL;
   ccb_tui_cell *nc = NULL;
   size_t n = 0;
-  size_t i = 0;
   int cw = 0;
   int ch = 0;
   int y = 0;
@@ -72,9 +75,7 @@ ccb_status ccb_tui_screen_resize(ccb_tui_screen *s, int w, int h) {
   na = ccb_arena_create();
   n = (size_t)w * (size_t)h;
   nc = ccb_arena_alloc(na, n * sizeof(ccb_tui_cell));
-  for (i = 0; i < n; i++) {
-    nc[i] = ccb_tui_cell_blank();
-  }
+  tui_fill_blank(nc, n);
   cw = w < s->w ? w : s->w;
   ch = h < s->h ? h : s->h;
   for (y = 0; y < ch; y++) {
@@ -92,21 +93,15 @@ ccb_status ccb_tui_screen_resize(ccb_tui_screen *s, int w, int h) {
 }
 
 void ccb_tui_screen_clear(ccb_tui_screen *s) {
-  size_t n = 0;
-  size_t i = 0;
   if (s == NULL) {
     return;
   }
-  n = (size_t)s->w * (size_t)s->h;
-  for (i = 0; i < n; i++) {
-    s->cells[i] = ccb_tui_cell_blank();
-  }
+  tui_fill_blank(s->cells, (size_t)s->w * (size_t)s->h);
 }
 
 ccb_status ccb_tui_screen_copy(ccb_tui_screen *dst,
     const ccb_tui_screen *src) {
   size_t n = 0;
-  size_t i = 0;
   ccb_status st = CCB_OK;
   if (dst == NULL || src == NULL) {
     return CCB_ERR_USAGE;
@@ -118,9 +113,7 @@ ccb_status ccb_tui_screen_copy(ccb_tui_screen *dst,
     }
   }
   n = (size_t)dst->w * (size_t)dst->h;
-  for (i = 0; i < n; i++) {
-    dst->cells[i] = src->cells[i];
-  }
+  memcpy(dst->cells, src->cells, n * sizeof(*dst->cells));
   return CCB_OK;
 }
 
@@ -145,6 +138,30 @@ static void tui_set_cell(ccb_tui_screen *s, int x, int y,
   c->bg = style.bg;
 }
 
+// Clear stale wide-glyph state around (x, y) before a width-1
+// write lands there: a continuation cell's glyph to the left,
+// a wide glyph's continuation to the right, and the
+// continuation at x+1 that belonged to the glyph at x.
+static void tui_clear_wide_around(ccb_tui_screen *s, int x, int y) {
+  if (tui_cell_at(s, x, y)->width == 0 && x > 0) {
+    *tui_cell_at(s, x - 1, y) = ccb_tui_cell_blank();
+  }
+  if (tui_cell_at(s, x, y)->width == 2) {
+    *tui_cell_at(s, x + 1, y) = ccb_tui_cell_blank();
+  }
+  if (x + 1 < s->w && tui_cell_at(s, x + 1, y)->width == 0) {
+    *tui_cell_at(s, x + 1, y) = ccb_tui_cell_blank();
+  }
+}
+
+// A wide glyph's second cell: empty text, width 0, default style.
+static void tui_set_continuation(ccb_tui_screen *s, int x, int y) {
+  ccb_tui_cell *c = tui_cell_at(s, x, y);
+  *c = ccb_tui_cell_blank();
+  c->text[0] = '\0';
+  c->width = 0;
+}
+
 int ccb_tui_screen_put(ccb_tui_screen *s, int x, int y, uint32_t cp,
     ccb_tui_style style) {
   int width = 0;
@@ -162,29 +179,14 @@ int ccb_tui_screen_put(ccb_tui_screen *s, int x, int y, uint32_t cp,
     tui_set_cell(s, x, y, " ", 1, 1, style);
     return 1;
   }
-  // Clear stale wide-glyph state around the target cell.
-  if (tui_cell_at(s, x, y)->width == 0 && x > 0) {
-    // x is a continuation: the glyph to its left is gone.
-    *tui_cell_at(s, x - 1, y) = ccb_tui_cell_blank();
-  }
-  if (tui_cell_at(s, x, y)->width == 2) {
-    // Overwriting a wide glyph: clear its continuation.
-    *tui_cell_at(s, x + 1, y) = ccb_tui_cell_blank();
-  }
-  if (x + 1 < s->w && tui_cell_at(s, x + 1, y)->width == 0) {
-    // The continuation at x+1 belonged to the glyph at x.
-    *tui_cell_at(s, x + 1, y) = ccb_tui_cell_blank();
-  }
+  tui_clear_wide_around(s, x, y);
   n = ccb_tui_utf8_encode(cp, encoded);
   if (n == 0) {
     return 0;
   }
   tui_set_cell(s, x, y, encoded, n, (uint8_t)width, style);
   if (width == 2) {
-    // Continuation cell: empty text, width 0, default style.
-    *tui_cell_at(s, x + 1, y) = ccb_tui_cell_blank();
-    tui_cell_at(s, x + 1, y)->text[0] = '\0';
-    tui_cell_at(s, x + 1, y)->width = 0;
+    tui_set_continuation(s, x + 1, y);
   }
   return width;
 }
@@ -196,15 +198,7 @@ int ccb_tui_screen_put_byte(ccb_tui_screen *s, int x, int y,
     return 0;
   }
   // Same wide-glyph clearing as put(): a raw byte is width 1.
-  if (tui_cell_at(s, x, y)->width == 0 && x > 0) {
-    *tui_cell_at(s, x - 1, y) = ccb_tui_cell_blank();
-  }
-  if (tui_cell_at(s, x, y)->width == 2) {
-    *tui_cell_at(s, x + 1, y) = ccb_tui_cell_blank();
-  }
-  if (x + 1 < s->w && tui_cell_at(s, x + 1, y)->width == 0) {
-    *tui_cell_at(s, x + 1, y) = ccb_tui_cell_blank();
-  }
+  tui_clear_wide_around(s, x, y);
   raw[0] = (char)b;
   tui_set_cell(s, x, y, raw, 1, 1, style);
   return 1;

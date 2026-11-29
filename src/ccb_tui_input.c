@@ -94,22 +94,25 @@ static void tui_make_key(ccb_tui_event *ev, ccb_tui_key key,
 // Modifier bits from a CSI parameter (1 + bitmask: Shift 1,
 // Alt 2, Ctrl 4, Super 8). p <= 1 means no modifiers.
 static uint16_t tui_mods_from_param(int p) {
+  static const struct {
+    int bit;
+    uint16_t mod;
+  } tui_mod_bits[] = {
+    { 1, CCB_TUI_MOD_SHIFT },
+    { 2, CCB_TUI_MOD_ALT },
+    { 4, CCB_TUI_MOD_CTRL },
+    { 8, CCB_TUI_MOD_SUPER },
+  };
   uint16_t mods = 0;
   int bits = p - 1;
+  size_t i = 0;
   if (bits <= 0) {
     return 0;
   }
-  if ((bits & 1) != 0) {
-    mods |= CCB_TUI_MOD_SHIFT;
-  }
-  if ((bits & 2) != 0) {
-    mods |= CCB_TUI_MOD_ALT;
-  }
-  if ((bits & 4) != 0) {
-    mods |= CCB_TUI_MOD_CTRL;
-  }
-  if ((bits & 8) != 0) {
-    mods |= CCB_TUI_MOD_SUPER;
+  for (i = 0; i < CCB_ARRAY_LEN(tui_mod_bits); i++) {
+    if ((bits & tui_mod_bits[i].bit) != 0) {
+      mods |= tui_mod_bits[i].mod;
+    }
   }
   return mods;
 }
@@ -172,6 +175,20 @@ static ccb_tui_key tui_fkey_from_param(int p) {
   return CCB_TUI_KEY_UNKNOWN;
 }
 
+// CSI final bytes that map straight to a key (modifiers from
+// p1). 'Z' (shift-tab), 'R' (F3 or a cursor report), '~' and
+// 'u' need their own dispatch and are not in this table.
+static const struct {
+  char fin;
+  ccb_tui_key key;
+} tui_csi_keys[] = {
+  { 'A', CCB_TUI_KEY_UP }, { 'B', CCB_TUI_KEY_DOWN },
+  { 'C', CCB_TUI_KEY_RIGHT }, { 'D', CCB_TUI_KEY_LEFT },
+  { 'H', CCB_TUI_KEY_HOME }, { 'F', CCB_TUI_KEY_END },
+  { 'P', CCB_TUI_KEY_F1 }, { 'Q', CCB_TUI_KEY_F2 },
+  { 'S', CCB_TUI_KEY_F4 },
+};
+
 // Dispatch one CSI sequence (params p[0..n), final byte fin).
 // Fills ev on an event. Returns a TUI_STEP_* outcome. A paste
 // start sets in->in_paste; the caller then routes the rest of
@@ -184,6 +201,7 @@ static int tui_csi_dispatch(ccb_tui_input *in,
   int nf = 0;
   int p0 = 0;
   int p1 = 1;
+  size_t i = 0;
   if (fin == 'M' && n == 0) {
     // X10 mouse: ESC[M plus 3 coordinate bytes, consumed and
     // ignored in v1. The caller guarantees 6 bytes buffered.
@@ -202,41 +220,16 @@ static int tui_csi_dispatch(ccb_tui_input *in,
   if (nf > 1) {
     p1 = tui_field_int(fields[1], flens[1]);
   }
+  for (i = 0; i < CCB_ARRAY_LEN(tui_csi_keys); i++) {
+    if (tui_csi_keys[i].fin == fin) {
+      tui_make_key(ev, tui_csi_keys[i].key, 0,
+        tui_mods_from_param(p1), 1);
+      return TUI_STEP_EVENT;
+    }
+  }
   switch (fin) {
-    case 'A':
-      tui_make_key(ev, CCB_TUI_KEY_UP, 0,
-        tui_mods_from_param(p1), 1);
-      return TUI_STEP_EVENT;
-    case 'B':
-      tui_make_key(ev, CCB_TUI_KEY_DOWN, 0,
-        tui_mods_from_param(p1), 1);
-      return TUI_STEP_EVENT;
-    case 'C':
-      tui_make_key(ev, CCB_TUI_KEY_RIGHT, 0,
-        tui_mods_from_param(p1), 1);
-      return TUI_STEP_EVENT;
-    case 'D':
-      tui_make_key(ev, CCB_TUI_KEY_LEFT, 0,
-        tui_mods_from_param(p1), 1);
-      return TUI_STEP_EVENT;
-    case 'H':
-      tui_make_key(ev, CCB_TUI_KEY_HOME, 0,
-        tui_mods_from_param(p1), 1);
-      return TUI_STEP_EVENT;
-    case 'F':
-      tui_make_key(ev, CCB_TUI_KEY_END, 0,
-        tui_mods_from_param(p1), 1);
-      return TUI_STEP_EVENT;
     case 'Z':
       tui_make_key(ev, CCB_TUI_KEY_TAB, 0, CCB_TUI_MOD_SHIFT, 1);
-      return TUI_STEP_EVENT;
-    case 'P':
-      tui_make_key(ev, CCB_TUI_KEY_F1, 0,
-        tui_mods_from_param(p1), 1);
-      return TUI_STEP_EVENT;
-    case 'Q':
-      tui_make_key(ev, CCB_TUI_KEY_F2, 0,
-        tui_mods_from_param(p1), 1);
       return TUI_STEP_EVENT;
     case 'R':
       // Kitty legacy F3 is "1" or "1;mods"; anything else is a
@@ -247,10 +240,6 @@ static int tui_csi_dispatch(ccb_tui_input *in,
         return TUI_STEP_EVENT;
       }
       return TUI_STEP_CONSUMED;
-    case 'S':
-      tui_make_key(ev, CCB_TUI_KEY_F4, 0,
-        tui_mods_from_param(p1), 1);
-      return TUI_STEP_EVENT;
     case '~':
       return tui_tilde_dispatch(in, p0, p1, ev);
     case 'u':
@@ -263,8 +252,17 @@ static int tui_csi_dispatch(ccb_tui_input *in,
 // CSI ... ~ dispatch: p0 selects the key, p1 the modifiers.
 static int tui_tilde_dispatch(ccb_tui_input *in, int p0, int p1,
     ccb_tui_event *ev) {
+  static const struct {
+    int param;
+    ccb_tui_key key;
+  } tui_tilde_keys[] = {
+    { 1, CCB_TUI_KEY_HOME }, { 2, CCB_TUI_KEY_INSERT },
+    { 3, CCB_TUI_KEY_DELETE }, { 4, CCB_TUI_KEY_END },
+    { 5, CCB_TUI_KEY_PAGE_UP }, { 6, CCB_TUI_KEY_PAGE_DOWN },
+  };
   uint16_t mods = tui_mods_from_param(p1);
   ccb_tui_key key = CCB_TUI_KEY_UNKNOWN;
+  size_t i = 0;
   if (p0 == 200) {
     in->in_paste = 1;
     ccb_str_free(&in->paste);
@@ -274,14 +272,14 @@ static int tui_tilde_dispatch(ccb_tui_input *in, int p0, int p1,
   if (p0 == 201) {
     return TUI_STEP_CONSUMED; // stray paste end: ignored
   }
-  switch (p0) {
-    case 1: key = CCB_TUI_KEY_HOME; break;
-    case 2: key = CCB_TUI_KEY_INSERT; break;
-    case 3: key = CCB_TUI_KEY_DELETE; break;
-    case 4: key = CCB_TUI_KEY_END; break;
-    case 5: key = CCB_TUI_KEY_PAGE_UP; break;
-    case 6: key = CCB_TUI_KEY_PAGE_DOWN; break;
-    default: key = tui_fkey_from_param(p0); break;
+  for (i = 0; i < CCB_ARRAY_LEN(tui_tilde_keys); i++) {
+    if (tui_tilde_keys[i].param == p0) {
+      key = tui_tilde_keys[i].key;
+      break;
+    }
+  }
+  if (key == CCB_TUI_KEY_UNKNOWN) {
+    key = tui_fkey_from_param(p0);
   }
   if (key == CCB_TUI_KEY_UNKNOWN) {
     return TUI_STEP_CONSUMED;
@@ -321,25 +319,26 @@ static int tui_kitty_dispatch(ccb_tui_input *in,
   if (evtype < 1 || evtype > 3) {
     evtype = 1;
   }
-  switch (code) {
-    case 13:
-      tui_make_key(ev, CCB_TUI_KEY_ENTER, 0,
-        tui_mods_from_param(mods), evtype);
-      return TUI_STEP_EVENT;
-    case 9:
-      tui_make_key(ev, CCB_TUI_KEY_TAB, 0,
-        tui_mods_from_param(mods), evtype);
-      return TUI_STEP_EVENT;
-    case 127:
-      tui_make_key(ev, CCB_TUI_KEY_BACKSPACE, 0,
-        tui_mods_from_param(mods), evtype);
-      return TUI_STEP_EVENT;
-    case 27:
-      tui_make_key(ev, CCB_TUI_KEY_ESC, 0,
-        tui_mods_from_param(mods), evtype);
-      return TUI_STEP_EVENT;
-    default:
-      break;
+  {
+    // Kitty key codes that map straight to a key (enter, tab,
+    // backspace, escape); anything else is a char or dropped.
+    static const struct {
+      int code;
+      ccb_tui_key key;
+    } tui_kitty_keys[] = {
+      { 13, CCB_TUI_KEY_ENTER },
+      { 9, CCB_TUI_KEY_TAB },
+      { 127, CCB_TUI_KEY_BACKSPACE },
+      { 27, CCB_TUI_KEY_ESC },
+    };
+    size_t k = 0;
+    for (k = 0; k < CCB_ARRAY_LEN(tui_kitty_keys); k++) {
+      if (tui_kitty_keys[k].code == code) {
+        tui_make_key(ev, tui_kitty_keys[k].key, 0,
+          tui_mods_from_param(mods), evtype);
+        return TUI_STEP_EVENT;
+      }
+    }
   }
   if (code >= 32 && code <= 126) {
     tui_make_key(ev, CCB_TUI_KEY_CHAR, (uint32_t)code,
@@ -357,19 +356,23 @@ static int tui_kitty_dispatch(ccb_tui_input *in,
 
 // SS3 dispatch (ESC O x): arrows, Home/End, F1-F4.
 static int tui_ss3_dispatch(unsigned char c, ccb_tui_event *ev) {
+  static const struct {
+    unsigned char c;
+    ccb_tui_key key;
+  } tui_ss3_keys[] = {
+    { 'A', CCB_TUI_KEY_UP }, { 'B', CCB_TUI_KEY_DOWN },
+    { 'C', CCB_TUI_KEY_RIGHT }, { 'D', CCB_TUI_KEY_LEFT },
+    { 'H', CCB_TUI_KEY_HOME }, { 'F', CCB_TUI_KEY_END },
+    { 'P', CCB_TUI_KEY_F1 }, { 'Q', CCB_TUI_KEY_F2 },
+    { 'R', CCB_TUI_KEY_F3 }, { 'S', CCB_TUI_KEY_F4 },
+  };
   ccb_tui_key key = CCB_TUI_KEY_UNKNOWN;
-  switch (c) {
-    case 'A': key = CCB_TUI_KEY_UP; break;
-    case 'B': key = CCB_TUI_KEY_DOWN; break;
-    case 'C': key = CCB_TUI_KEY_RIGHT; break;
-    case 'D': key = CCB_TUI_KEY_LEFT; break;
-    case 'H': key = CCB_TUI_KEY_HOME; break;
-    case 'F': key = CCB_TUI_KEY_END; break;
-    case 'P': key = CCB_TUI_KEY_F1; break;
-    case 'Q': key = CCB_TUI_KEY_F2; break;
-    case 'R': key = CCB_TUI_KEY_F3; break;
-    case 'S': key = CCB_TUI_KEY_F4; break;
-    default: break;
+  size_t i = 0;
+  for (i = 0; i < CCB_ARRAY_LEN(tui_ss3_keys); i++) {
+    if (tui_ss3_keys[i].c == c) {
+      key = tui_ss3_keys[i].key;
+      break;
+    }
   }
   if (key == CCB_TUI_KEY_UNKNOWN) {
     return TUI_STEP_CONSUMED;
@@ -491,23 +494,26 @@ static int tui_parse_csi(ccb_tui_input *in, ccb_tui_event *ev) {
 // Control bytes and DEL in ground state.
 static int tui_parse_control(ccb_tui_input *in, ccb_tui_event *ev,
     unsigned char b0) {
+  static const struct {
+    unsigned char b;
+    ccb_tui_key key;
+  } tui_control_keys[] = {
+    { '\r', CCB_TUI_KEY_ENTER },
+    { '\t', CCB_TUI_KEY_TAB },
+    { 0x7F, CCB_TUI_KEY_BACKSPACE },
+    { 0x08, CCB_TUI_KEY_BACKSPACE },
+  };
+  size_t i = 0;
   tui_buf_consume(in, 1);
-  switch (b0) {
-    case '\r':
-      tui_make_key(ev, CCB_TUI_KEY_ENTER, 0, 0, 1);
+  for (i = 0; i < CCB_ARRAY_LEN(tui_control_keys); i++) {
+    if (tui_control_keys[i].b == b0) {
+      tui_make_key(ev, tui_control_keys[i].key, 0, 0, 1);
       return TUI_STEP_EVENT;
-    case '\t':
-      tui_make_key(ev, CCB_TUI_KEY_TAB, 0, 0, 1);
-      return TUI_STEP_EVENT;
-    case 0x7F:
-    case 0x08:
-      tui_make_key(ev, CCB_TUI_KEY_BACKSPACE, 0, 0, 1);
-      return TUI_STEP_EVENT;
-    case 0x00:
-      tui_make_key(ev, CCB_TUI_KEY_CHAR, ' ', CCB_TUI_MOD_CTRL, 1);
-      return TUI_STEP_EVENT;
-    default:
-      break;
+    }
+  }
+  if (b0 == 0x00) {
+    tui_make_key(ev, CCB_TUI_KEY_CHAR, ' ', CCB_TUI_MOD_CTRL, 1);
+    return TUI_STEP_EVENT;
   }
   if (b0 >= 0x01 && b0 <= 0x1A) {
     tui_make_key(ev, CCB_TUI_KEY_CHAR, (uint32_t)('a' + b0 - 1),
@@ -640,6 +646,47 @@ int ccb_tui_input_esc_timeout(ccb_tui_input *in, ccb_tui_event *ev) {
   return 1;
 }
 
+// One blocking wait for input bytes, then feed them. Returns 1
+// when ev was filled (an event, or EOF), 0 to keep waiting
+// (timeout, EINTR, or a feed that needs more bytes), -1 on a
+// read error. A parse error inside the feed also means keep
+// waiting: the buffer was cleared, nothing was lost.
+static int tui_wait_read(ccb_tui_input *in, long long wait_ms,
+    ccb_tui_event *ev) {
+  fd_set rfds;
+  struct timeval tv;
+  int sel = 0;
+  unsigned char chunk[256];
+  ssize_t m = 0;
+  int r = 0;
+  FD_ZERO(&rfds);
+  FD_SET(in->fd, &rfds);
+  tv.tv_sec = (time_t)(wait_ms < 0 ? 0 : wait_ms / 1000);
+  tv.tv_usec = (suseconds_t)(wait_ms < 0 ? 0 :
+    (wait_ms % 1000) * 1000);
+  if (wait_ms < 0) {
+    sel = select(in->fd + 1, &rfds, NULL, NULL, NULL);
+  } else {
+    sel = select(in->fd + 1, &rfds, NULL, NULL, &tv);
+  }
+  if (sel == 0) {
+    return 0; // timeout: loop re-checks feed + ESC grace
+  }
+  if (sel < 0) {
+    return errno == EINTR ? 0 : -1;
+  }
+  m = read(in->fd, chunk, sizeof(chunk));
+  if (m == 0) {
+    ev->kind = CCB_TUI_EV_EOF;
+    return 1;
+  }
+  if (m < 0) {
+    return errno == EINTR ? 0 : -1;
+  }
+  r = ccb_tui_input_feed(in, chunk, (size_t)m, ev);
+  return r == 1 ? 1 : 0;
+}
+
 ccb_status ccb_tui_input_poll(ccb_tui_input *in, int timeout_ms,
     ccb_tui_event *ev) {
   long long deadline = -1;
@@ -656,11 +703,6 @@ ccb_status ccb_tui_input_poll(ccb_tui_input *in, int timeout_ms,
     int r = ccb_tui_input_feed(in, NULL, 0, ev);
     long long now = 0;
     long long wait_ms = -1;
-    fd_set rfds;
-    struct timeval tv;
-    int sel = 0;
-    unsigned char chunk[256];
-    ssize_t m = 0;
     if (r == 1) {
       return CCB_OK;
     }
@@ -697,40 +739,13 @@ ccb_status ccb_tui_input_poll(ccb_tui_input *in, int timeout_ms,
     if (in->fd < 0) {
       return CCB_OK; // feed-only parser: never blocks
     }
-    FD_ZERO(&rfds);
-    FD_SET(in->fd, &rfds);
-    tv.tv_sec = (time_t)(wait_ms < 0 ? 0 : wait_ms / 1000);
-    tv.tv_usec = (suseconds_t)(wait_ms < 0 ? 0 :
-      (wait_ms % 1000) * 1000);
-    if (wait_ms < 0) {
-      sel = select(in->fd + 1, &rfds, NULL, NULL, NULL);
-    } else {
-      sel = select(in->fd + 1, &rfds, NULL, NULL, &tv);
-    }
     attempted = 1;
-    if (sel == 0) {
-      continue; // timeout: loop re-checks feed + ESC grace
-    }
-    if (sel < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      return CCB_ERR_IO;
-    }
-    m = read(in->fd, chunk, sizeof(chunk));
-    if (m == 0) {
-      ev->kind = CCB_TUI_EV_EOF;
-      return CCB_OK;
-    }
-    if (m < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      return CCB_ERR_IO;
-    }
-    r = ccb_tui_input_feed(in, chunk, (size_t)m, ev);
+    r = tui_wait_read(in, wait_ms, ev);
     if (r == 1) {
       return CCB_OK;
+    }
+    if (r < 0) {
+      return CCB_ERR_IO;
     }
   }
 }
