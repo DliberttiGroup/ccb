@@ -29,6 +29,19 @@
 // a profile using them is inactive unless its id is listed in
 // [deps] maven_profiles (diagnosed verbosely at resolve time).
 
+static int mv_stack_matches(mv_parser *x, const char *const *names,
+    int n) {
+  if (x->depth != n) {
+    return 0;
+  }
+  for (int i = 0; i < n; i++) {
+    if (strcmp(x->stack[i], names[i]) != 0) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static int mv_path_is(mv_parser *x, const char *n0, const char *n1,
     const char *n2, const char *n3, const char *n4) {
   const char *want[5];
@@ -41,15 +54,7 @@ static int mv_path_is(mv_parser *x, const char *n0, const char *n1,
   while (depth < 5 && want[depth] != NULL) {
     depth++;
   }
-  if (x->depth != depth) {
-    return 0;
-  }
-  for (int i = 0; i < depth; i++) {
-    if (strcmp(x->stack[i], want[i]) != 0) {
-      return 0;
-    }
-  }
-  return 1;
+  return mv_stack_matches(x, want, depth);
 }
 
 static void mv_set_field(char **field, const char *val) {
@@ -102,25 +107,16 @@ static int mv_numeric_entity(const char *ent, size_t elen, char *out) {
 // Decode one entity body (between '&' and ';'): the five named
 // entities, or a numeric reference. Returns 1 with *out set, else 0.
 static int mv_entity_char(const char *ent, size_t elen, char *out) {
-  if (elen == 3 && memcmp(ent, "amp", 3) == 0) {
-    *out = '&';
-    return 1;
-  }
-  if (elen == 2 && memcmp(ent, "lt", 2) == 0) {
-    *out = '<';
-    return 1;
-  }
-  if (elen == 2 && memcmp(ent, "gt", 2) == 0) {
-    *out = '>';
-    return 1;
-  }
-  if (elen == 4 && memcmp(ent, "quot", 4) == 0) {
-    *out = '"';
-    return 1;
-  }
-  if (elen == 4 && memcmp(ent, "apos", 4) == 0) {
-    *out = '\'';
-    return 1;
+  static const struct { const char *name; char ch; } named[] = {
+    { "amp", '&' }, { "lt", '<' }, { "gt", '>' }, { "quot", '"' },
+    { "apos", '\'' },
+  };
+  for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
+    if (strlen(named[i].name) == elen &&
+        memcmp(ent, named[i].name, elen) == 0) {
+      *out = named[i].ch;
+      return 1;
+    }
   }
   if (elen > 1 && ent[0] == '#') {
     return mv_numeric_entity(ent, elen, out);
@@ -174,12 +170,11 @@ static char *mv_decode_entities(mv_parser *x, const char *text, size_t len) {
 
 // Trim ASCII whitespace from both ends of an arena string in place.
 char *mv_trim(char *s) {
-  while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') {
+  while (mv_is_space(*s)) {
     s++;
   }
   size_t n = strlen(s);
-  while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n' ||
-      s[n - 1] == '\r')) {
+  while (n > 0 && mv_is_space(s[n - 1])) {
     s[--n] = '\0';
   }
   return s;
@@ -195,51 +190,74 @@ static int mv_tail_is(mv_parser *x, const char *a, const char *b,
     strcmp(x->stack[x->depth - 1], c) == 0;
 }
 
-static void mv_text(mv_parser *x, const char *text, size_t len, int decode) {
-  char *decoded = decode != 0 ? mv_decode_entities(x, text, len) :
-    ccb_arena_strndup(x->a, text, len);
-  char *val = mv_trim(decoded);
-  if (val[0] == '\0') {
-    return;
-  }
-  mv_pom *pom = x->pom;
-  if (mv_path_is(x, "project", "packaging", NULL, NULL, NULL)) {
-    mv_set_field(&pom->packaging, val);
-  } else if (mv_path_is(x, "project", "groupId", NULL, NULL, NULL)) {
-    mv_set_field(&pom->group, val);
-  } else if (mv_path_is(x, "project", "artifactId", NULL, NULL, NULL)) {
-    mv_set_field(&pom->artifact, val);
-  } else if (mv_path_is(x, "project", "version", NULL, NULL, NULL)) {
-    mv_set_field(&pom->version, val);
-  } else if (mv_path_is(x, "project", "parent", "groupId", NULL, NULL)) {
-    mv_set_field(&pom->parent_group, val);
-  } else if (mv_path_is(x, "project", "parent", "artifactId", NULL, NULL)) {
-    mv_set_field(&pom->parent_artifact, val);
-  } else if (mv_path_is(x, "project", "parent", "version", NULL, NULL)) {
-    mv_set_field(&pom->parent_version, val);
-  } else if (x->depth == 3 && strcmp(x->stack[0], "project") == 0 &&
-      strcmp(x->stack[1], "properties") == 0) {
-    // A direct child of <properties>: the element name is the key.
-    // Later duplicates keep the first value, like Maven's ordering.
-    for (size_t i = 0; i < pom->props_count; i++) {
-      if (strcmp(pom->props[i].key, x->stack[2]) == 0) {
-        return;
+// Project coordinates and packaging, by element name: one table
+// for project/<field>, one for project/parent/<field>.
+static int mv_text_coords(mv_parser *x, const char *val) {
+  static const struct { const char *name; size_t off; } fields[] = {
+    { "packaging", offsetof(mv_pom, packaging) },
+    { "groupId", offsetof(mv_pom, group) },
+    { "artifactId", offsetof(mv_pom, artifact) },
+    { "version", offsetof(mv_pom, version) },
+  };
+  static const struct { const char *name; size_t off; } parent_fields[] = {
+    { "groupId", offsetof(mv_pom, parent_group) },
+    { "artifactId", offsetof(mv_pom, parent_artifact) },
+    { "version", offsetof(mv_pom, parent_version) },
+  };
+  if (x->depth == 2 && strcmp(x->stack[0], "project") == 0) {
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+      if (strcmp(x->stack[1], fields[i].name) == 0) {
+        mv_set_field((char **)((char *)x->pom + fields[i].off), val);
+        return 1;
       }
     }
-    MV_GROW(x->a, pom->props, pom->props_count, pom->props_cap, mv_prop);
-    pom->props[pom->props_count].key = ccb_arena_strdup(x->a, x->stack[2]);
-    pom->props[pom->props_count].val = val;
-    pom->props_count++;
-  } else if (mv_path_is(x, "project", "profiles", "profile", "id", NULL)) {
+  }
+  if (x->depth == 3 && strcmp(x->stack[0], "project") == 0 &&
+      strcmp(x->stack[1], "parent") == 0) {
+    for (size_t i = 0; i < sizeof(parent_fields) / sizeof(parent_fields[0]);
+        i++) {
+      if (strcmp(x->stack[2], parent_fields[i].name) == 0) {
+        mv_set_field((char **)((char *)x->pom + parent_fields[i].off),
+          val);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+// A direct child of <properties>: the element name is the key.
+// Later duplicates keep the first value, like Maven's ordering.
+static int mv_text_props(mv_parser *x, const char *val) {
+  if (x->depth == 3 && strcmp(x->stack[0], "project") == 0 &&
+      strcmp(x->stack[1], "properties") == 0) {
+    mv_pom *pom = x->pom;
+    mv_prop_put(x->a, &pom->props, &pom->props_count, &pom->props_cap,
+      ccb_arena_strdup(x->a, x->stack[2]), val, 0);
+    return 1;
+  }
+  return 0;
+}
+
+// Profile id, <activeByDefault> activation, the first unsupported
+// <activation> form (jdk, os, property, file — see mv_profile),
+// and a direct child of the profile's <properties> (same first-wins
+// rule as the POM's own properties).
+static int mv_text_profile(mv_parser *x, const char *val) {
+  if (mv_path_is(x, "project", "profiles", "profile", "id", NULL)) {
     if (x->cur_profile != NULL) {
       mv_set_field(&x->cur_profile->id, val);
     }
-  } else if (mv_path_is(x, "project", "profiles", "profile", "activation",
+    return 1;
+  }
+  if (mv_path_is(x, "project", "profiles", "profile", "activation",
       "activeByDefault")) {
     if (x->cur_profile != NULL) {
       x->cur_profile->active_default = strcmp(val, "true") == 0;
     }
-  } else if (x->depth >= 5 && strcmp(x->stack[0], "project") == 0 &&
+    return 1;
+  }
+  if (x->depth >= 5 && strcmp(x->stack[0], "project") == 0 &&
       strcmp(x->stack[1], "profiles") == 0 &&
       strcmp(x->stack[2], "profile") == 0 &&
       strcmp(x->stack[3], "activation") == 0 &&
@@ -256,67 +274,86 @@ static void mv_text(mv_parser *x, const char *text, size_t len, int decode) {
       x->cur_profile->unsupported_activation =
         ccb_arena_strdup(x->a, form);
     }
-  } else if (x->depth == 5 && strcmp(x->stack[0], "project") == 0 &&
+    return 1;
+  }
+  if (x->depth == 5 && strcmp(x->stack[0], "project") == 0 &&
       strcmp(x->stack[1], "profiles") == 0 &&
       strcmp(x->stack[2], "profile") == 0 &&
       strcmp(x->stack[3], "properties") == 0) {
-    // A direct child of a profile's <properties>: same first-wins
-    // rule as the POM's own properties.
     if (x->cur_profile != NULL) {
       mv_profile *prof = x->cur_profile;
-      int seen = 0;
-      for (size_t i = 0; i < prof->props_count; i++) {
-        if (strcmp(prof->props[i].key, x->stack[4]) == 0) {
-          seen = 1;
-          break;
-        }
-      }
-      if (!seen) {
-        MV_GROW(x->a, prof->props, prof->props_count, prof->props_cap,
-          mv_prop);
-        prof->props[prof->props_count].key =
-          ccb_arena_strdup(x->a, x->stack[4]);
-        prof->props[prof->props_count].val = val;
-        prof->props_count++;
-      }
+      mv_prop_put(x->a, &prof->props, &prof->props_count, &prof->props_cap,
+        ccb_arena_strdup(x->a, x->stack[4]), val, 0);
     }
-  } else if (x->cur != NULL && x->in_excl &&
-      (mv_tail_is(x, "exclusions", "exclusion", "groupId") ||
-        mv_tail_is(x, "exclusions", "exclusion", "artifactId"))) {
-    // Text inside a dependency's <exclusions><exclusion>: the
-    // groupId/artifactId of one excluded artifact.
-    if (strcmp(x->stack[x->depth - 1], "groupId") == 0) {
-      mv_set_field(&x->cur_excl.group, val);
-    } else {
-      mv_set_field(&x->cur_excl.artifact, val);
-    }
-  } else if (x->cur != NULL) {
-    // Text arrives with the field element still on the stack, so a
-    // dependency field sits exactly one level below its container:
-    // depth 4 (plain), 5 (managed), 6 (profile), or 7 (profile
-    // managed). Anything deeper (e.g. text inside <exclusions>)
-    // is not a dependency field and is handled above.
-    int field_depth = x->cur_where == 0 ? 4 : x->cur_where == 1 ? 5 :
-      x->cur_where == 2 ? 6 : 7;
-    if (x->depth == field_depth) {
-      const char *field = x->stack[x->depth - 1];
-      if (strcmp(field, "groupId") == 0) {
-        mv_set_field(&x->cur->group, val);
-      } else if (strcmp(field, "artifactId") == 0) {
-        mv_set_field(&x->cur->artifact, val);
-      } else if (strcmp(field, "version") == 0) {
-        mv_set_field(&x->cur->version, val);
-      } else if (strcmp(field, "scope") == 0) {
-        mv_set_field(&x->cur->scope, val);
-      } else if (strcmp(field, "optional") == 0) {
-        mv_set_field(&x->cur->optional, val);
-      } else if (strcmp(field, "classifier") == 0) {
-        mv_set_field(&x->cur->classifier, val);
-      } else if (strcmp(field, "type") == 0) {
-        mv_set_field(&x->cur->type, val);
-      }
+    return 1;
+  }
+  return 0;
+}
+
+// Text inside a dependency's <exclusions><exclusion>: the
+// groupId/artifactId of one excluded artifact.
+static int mv_text_exclusion(mv_parser *x, const char *val) {
+  if (x->cur == NULL || !x->in_excl ||
+      (!mv_tail_is(x, "exclusions", "exclusion", "groupId") &&
+        !mv_tail_is(x, "exclusions", "exclusion", "artifactId"))) {
+    return 0;
+  }
+  if (strcmp(x->stack[x->depth - 1], "groupId") == 0) {
+    mv_set_field(&x->cur_excl.group, val);
+  } else {
+    mv_set_field(&x->cur_excl.artifact, val);
+  }
+  return 1;
+}
+
+// A dependency field: text arrives with the field element still on
+// the stack, so a field sits exactly one level below its container:
+// depth 4 (plain), 5 (managed), 6 (profile), or 7 (profile
+// managed). Anything deeper (e.g. text inside <exclusions>) is not
+// a dependency field and is handled above.
+static void mv_text_dep_field(mv_parser *x, const char *val) {
+  static const int field_depths[] = { 4, 5, 6, 7 };
+  static const struct { const char *name; size_t off; } fields[] = {
+    { "groupId", offsetof(mv_dep, group) },
+    { "artifactId", offsetof(mv_dep, artifact) },
+    { "version", offsetof(mv_dep, version) },
+    { "scope", offsetof(mv_dep, scope) },
+    { "optional", offsetof(mv_dep, optional) },
+    { "classifier", offsetof(mv_dep, classifier) },
+    { "type", offsetof(mv_dep, type) },
+  };
+  if (x->cur == NULL || x->depth != field_depths[x->cur_where]) {
+    return;
+  }
+  const char *field = x->stack[x->depth - 1];
+  for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+    if (strcmp(field, fields[i].name) == 0) {
+      mv_set_field((char **)((char *)x->cur + fields[i].off), val);
+      return;
     }
   }
+}
+
+static void mv_text(mv_parser *x, const char *text, size_t len, int decode) {
+  char *decoded = decode != 0 ? mv_decode_entities(x, text, len) :
+    ccb_arena_strndup(x->a, text, len);
+  char *val = mv_trim(decoded);
+  if (val[0] == '\0') {
+    return;
+  }
+  if (mv_text_coords(x, val)) {
+    return;
+  }
+  if (mv_text_props(x, val)) {
+    return;
+  }
+  if (mv_text_profile(x, val)) {
+    return;
+  }
+  if (mv_text_exclusion(x, val)) {
+    return;
+  }
+  mv_text_dep_field(x, val);
 }
 
 static int mv_is_name_char(char ch) {
@@ -354,6 +391,19 @@ static int mv_read_name(mv_parser *x, const char **pp, char *out, size_t out_siz
   return 1;
 }
 
+// The four <dependency> containers, by stack path: plain,
+// managed, profile, profile-managed. cur_where is the index.
+static const struct {
+  const char *path[6];
+  int len;
+} mv_dep_containers[] = {
+  { { "project", "dependencies", "dependency" }, 3 },
+  { { "project", "dependencyManagement", "dependencies", "dependency" }, 4 },
+  { { "project", "profiles", "profile", "dependencies", "dependency" }, 5 },
+  { { "project", "profiles", "profile", "dependencyManagement",
+      "dependencies", "dependency" }, 6 },
+};
+
 static void mv_open(mv_parser *x, const char *name) {
   if (x->depth >= 32) {
     x->failed = 1;
@@ -364,33 +414,16 @@ static void mv_open(mv_parser *x, const char *name) {
   if (mv_path_is(x, "project", "profiles", "profile", NULL, NULL)) {
     x->cur_profile = ccb_arena_alloc(x->a, sizeof(*x->cur_profile));
     memset(x->cur_profile, 0, sizeof(*x->cur_profile));
-  } else if (mv_path_is(x, "project", "dependencies", "dependency", NULL, NULL)) {
-    x->cur = ccb_arena_alloc(x->a, sizeof(*x->cur));
-    memset(x->cur, 0, sizeof(*x->cur));
-    x->cur_where = 0;
-  } else if (mv_path_is(x, "project", "dependencyManagement", "dependencies",
-      "dependency", NULL)) {
-    x->cur = ccb_arena_alloc(x->a, sizeof(*x->cur));
-    memset(x->cur, 0, sizeof(*x->cur));
-    x->cur_where = 1;
-  } else if (mv_path_is(x, "project", "profiles", "profile", "dependencies",
-      "dependency")) {
-    x->cur = ccb_arena_alloc(x->a, sizeof(*x->cur));
-    memset(x->cur, 0, sizeof(*x->cur));
-    x->cur_where = 2;
   }
-  // mv_path_is only matches five levels, so the profile-managed
-  // dependency (project/profiles/profile/dependencyManagement/
-  // dependencies/dependency, depth 6) is matched by hand.
-  if (x->depth == 6 && strcmp(x->stack[0], "project") == 0 &&
-      strcmp(x->stack[1], "profiles") == 0 &&
-      strcmp(x->stack[2], "profile") == 0 &&
-      strcmp(x->stack[3], "dependencyManagement") == 0 &&
-      strcmp(x->stack[4], "dependencies") == 0 &&
-      strcmp(x->stack[5], "dependency") == 0) {
-    x->cur = ccb_arena_alloc(x->a, sizeof(*x->cur));
-    memset(x->cur, 0, sizeof(*x->cur));
-    x->cur_where = 3;
+  for (size_t i = 0; i < sizeof(mv_dep_containers) /
+      sizeof(mv_dep_containers[0]); i++) {
+    if (mv_stack_matches(x, mv_dep_containers[i].path,
+        mv_dep_containers[i].len)) {
+      x->cur = ccb_arena_alloc(x->a, sizeof(*x->cur));
+      memset(x->cur, 0, sizeof(*x->cur));
+      x->cur_where = (int)i;
+      break;
+    }
   }
   if (x->cur != NULL && strcmp(name, "exclusion") == 0 &&
       x->depth >= 2 &&
@@ -401,37 +434,47 @@ static void mv_open(mv_parser *x, const char *name) {
 }
 
 // True when the element now closing is a <dependency> in one of the
-// four containers (plain, managed, profile, profile-managed).
-// mv_path_is only matches five levels, so the six-level
-// profile-managed path is matched by hand.
+// four containers.
 static int mv_is_dep_close(mv_parser *x) {
-  if (x->depth == 3 && strcmp(x->stack[0], "project") == 0 &&
-      strcmp(x->stack[1], "dependencies") == 0 &&
-      strcmp(x->stack[2], "dependency") == 0) {
-    return 1;
-  }
-  if (x->depth == 4 && strcmp(x->stack[0], "project") == 0 &&
-      strcmp(x->stack[1], "dependencyManagement") == 0 &&
-      strcmp(x->stack[2], "dependencies") == 0 &&
-      strcmp(x->stack[3], "dependency") == 0) {
-    return 1;
-  }
-  if (x->depth == 5 && strcmp(x->stack[0], "project") == 0 &&
-      strcmp(x->stack[1], "profiles") == 0 &&
-      strcmp(x->stack[2], "profile") == 0 &&
-      strcmp(x->stack[3], "dependencies") == 0 &&
-      strcmp(x->stack[4], "dependency") == 0) {
-    return 1;
-  }
-  if (x->depth == 6 && strcmp(x->stack[0], "project") == 0 &&
-      strcmp(x->stack[1], "profiles") == 0 &&
-      strcmp(x->stack[2], "profile") == 0 &&
-      strcmp(x->stack[3], "dependencyManagement") == 0 &&
-      strcmp(x->stack[4], "dependencies") == 0 &&
-      strcmp(x->stack[5], "dependency") == 0) {
-    return 1;
+  for (size_t i = 0; i < sizeof(mv_dep_containers) /
+      sizeof(mv_dep_containers[0]); i++) {
+    if (mv_stack_matches(x, mv_dep_containers[i].path,
+        mv_dep_containers[i].len)) {
+      return 1;
+    }
   }
   return 0;
+}
+
+// The list a closing <dependency> appends to, by cur_where: the
+// POM's own lists for plain/managed, the open profile's for
+// profile/profile-managed.
+typedef struct {
+  mv_dep **arr;
+  size_t *count;
+  size_t *cap;
+} mv_dep_list;
+
+static mv_dep_list mv_dep_target(mv_parser *x) {
+  mv_dep_list t;
+  if (x->cur_where == 0) {
+    t.arr = &x->pom->deps;
+    t.count = &x->pom->deps_count;
+    t.cap = &x->pom->deps_cap;
+  } else if (x->cur_where == 1) {
+    t.arr = &x->pom->mgmt;
+    t.count = &x->pom->mgmt_count;
+    t.cap = &x->pom->mgmt_cap;
+  } else if (x->cur_where == 2) {
+    t.arr = &x->cur_profile->deps;
+    t.count = &x->cur_profile->deps_count;
+    t.cap = &x->cur_profile->deps_cap;
+  } else {
+    t.arr = &x->cur_profile->mgmt;
+    t.count = &x->cur_profile->mgmt_count;
+    t.cap = &x->cur_profile->mgmt_cap;
+  }
+  return t;
 }
 
 static void mv_close(mv_parser *x, const char *name) {
@@ -449,21 +492,10 @@ static void mv_close(mv_parser *x, const char *name) {
     x->in_excl = 0;
   }
   if (x->cur != NULL && mv_is_dep_close(x)) {
-    mv_pom *pom = x->pom;
-    if (x->cur_where == 0) {
-      MV_GROW(x->a, pom->deps, pom->deps_count, pom->deps_cap, mv_dep);
-      pom->deps[pom->deps_count++] = *x->cur;
-    } else if (x->cur_where == 1) {
-      MV_GROW(x->a, pom->mgmt, pom->mgmt_count, pom->mgmt_cap, mv_dep);
-      pom->mgmt[pom->mgmt_count++] = *x->cur;
-    } else if (x->cur_where == 2 && x->cur_profile != NULL) {
-      mv_profile *prof = x->cur_profile;
-      MV_GROW(x->a, prof->deps, prof->deps_count, prof->deps_cap, mv_dep);
-      prof->deps[prof->deps_count++] = *x->cur;
-    } else if (x->cur_where == 3 && x->cur_profile != NULL) {
-      mv_profile *prof = x->cur_profile;
-      MV_GROW(x->a, prof->mgmt, prof->mgmt_count, prof->mgmt_cap, mv_dep);
-      prof->mgmt[prof->mgmt_count++] = *x->cur;
+    if (x->cur_where <= 1 || x->cur_profile != NULL) {
+      mv_dep_list t = mv_dep_target(x);
+      MV_GROW(x->a, *t.arr, *t.count, *t.cap, mv_dep);
+      (*t.arr)[(*t.count)++] = *x->cur;
     }
     x->cur = NULL;
     x->in_excl = 0;
@@ -685,13 +717,35 @@ static const char *mv_prop_get(mv_pom *pom, const char *key) {
   return NULL;
 }
 
-// Expand ${...} references: same-POM properties first, then
+// One ${...} name's value: same-POM properties first, then
 // project.groupId / project.artifactId / project.version (the
 // effective coordinates, so a child POM's ${project.version} tracks
 // its parent-inherited version), then environment variables as
-// ${env:VAR}. Unknown names fail (*bad = 1). Nested references
-// resolve over up to 8 passes; anything left after that is a cycle
-// and fails too.
+// ${env:VAR}. NULL when the name resolves to nothing.
+static const char *mv_subst_lookup(mv_pom *pom, const char *eff_group,
+    const char *eff_artifact, const char *eff_version, const char *name) {
+  const char *rep = mv_prop_get(pom, name);
+  if (rep != NULL) {
+    return rep;
+  }
+  if (strcmp(name, "project.groupId") == 0) {
+    return eff_group;
+  }
+  if (strcmp(name, "project.artifactId") == 0) {
+    return eff_artifact;
+  }
+  if (strcmp(name, "project.version") == 0) {
+    return eff_version;
+  }
+  if (memcmp(name, "env:", 4) == 0) {
+    return getenv(name + 4);
+  }
+  return NULL;
+}
+
+// Expand ${...} references (values from mv_subst_lookup).
+// Unknown names fail (*bad = 1). Nested references resolve over up
+// to 8 passes; anything left after that is a cycle and fails too.
 char *mv_subst(ccb_arena *a, mv_pom *pom, const char *eff_group,
     const char *eff_artifact, const char *eff_version, const char *value,
     int *bad) {
@@ -723,19 +777,8 @@ char *mv_subst(ccb_arena *a, mv_pom *pom, const char *eff_group,
       }
       size_t nlen = (size_t)(close - (d + 2));
       char *name = ccb_arena_strndup(a, d + 2, nlen);
-      const char *rep = mv_prop_get(pom, name);
-      if (rep == NULL && strcmp(name, "project.groupId") == 0) {
-        rep = eff_group;
-      }
-      if (rep == NULL && strcmp(name, "project.artifactId") == 0) {
-        rep = eff_artifact;
-      }
-      if (rep == NULL && strcmp(name, "project.version") == 0) {
-        rep = eff_version;
-      }
-      if (rep == NULL && memcmp(name, "env:", 4) == 0) {
-        rep = getenv(name + 4);
-      }
+      const char *rep = mv_subst_lookup(pom, eff_group, eff_artifact,
+        eff_version, name);
       if (rep == NULL) {
         ccb_str_free(&s);
         *bad = 1;

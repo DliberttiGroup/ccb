@@ -28,34 +28,26 @@ static mv_seen *mv_seen_find(mv_seen *seen, size_t count, const char *key) {
 // the status to propagate (always CCB_ERR_TOOLCHAIN).
 ccb_status mv_fetch_fail(ccb_diag_list *diags, int rc,
     const char *coord, const char *what) {
-  ccb_str m;
-  ccb_str_init(&m);
-  ccb_str_append(&m, what);
-  switch (rc) {
-    case 1:
-      ccb_str_append(&m, " not found in any configured repository");
-      mv_diag(diags, "CCB-E3019", coord, m.buf);
-      break;
-    case 2:
-      ccb_str_append(&m, " checksum mismatch");
-      mv_diag(diags, "CCB-E3020", coord, m.buf);
-      break;
-    case 3:
-      ccb_str_append(&m,
-        " cached file failed its recorded checksum; run `ccb setup` to refresh it");
-      mv_diag(diags, "CCB-E3020", coord, m.buf);
-      break;
-    case 4:
-      ccb_str_append(&m,
-        " is not in the local cache; run `ccb setup` to prefetch it");
-      mv_diag(diags, "CCB-E3021", coord, m.buf);
-      break;
-    default:
-      ccb_str_append(&m, " could not be stored in the local cache");
-      mv_diag(diags, "CCB-E3019", coord, m.buf);
-      break;
+  static const struct {
+    int rc;
+    const char *code;
+    const char *suffix;
+  } rows[] = {
+    { 1, "CCB-E3019", " not found in any configured repository" },
+    { 2, "CCB-E3020", " checksum mismatch" },
+    { 3, "CCB-E3020",
+      " cached file failed its recorded checksum; run `ccb setup` to refresh it" },
+    { 4, "CCB-E3021",
+      " is not in the local cache; run `ccb setup` to prefetch it" },
+  };
+  for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+    if (rows[i].rc == rc) {
+      mv_diagf(diags, rows[i].code, coord, "%s%s", what, rows[i].suffix);
+      return CCB_ERR_TOOLCHAIN;
+    }
   }
-  ccb_str_free(&m);
+  mv_diagf(diags, "CCB-E3019", coord, "%s could not be stored in the local cache",
+    what);
   return CCB_ERR_TOOLCHAIN;
 }
 
@@ -92,9 +84,7 @@ void ccb_maven_result_free(ccb_maven_result *r) {
 static void mv_push_result(char ***arr, size_t *count, size_t *cap,
     const char *path) {
   if (*count == *cap) {
-    size_t ncap = *cap == 0 ? 8 : *cap * 2;
-    *arr = ccb_xrealloc(*arr, ncap * sizeof(**arr));
-    *cap = ncap;
+    *arr = mv_grow_array(*arr, cap, sizeof(**arr));
   }
   (*arr)[(*count)++] = ccb_xstrdup(path);
 }
@@ -103,9 +93,7 @@ static void mv_push_entry(ccb_maven_result *out, size_t *cap,
     const char *group, const char *artifact, const char *version,
     const char *packaging, const char *sha256, const char *path) {
   if (out->entries_count == *cap) {
-    size_t ncap = *cap == 0 ? 8 : *cap * 2;
-    out->entries = ccb_xrealloc(out->entries, ncap * sizeof(*out->entries));
-    *cap = ncap;
+    out->entries = mv_grow_array(out->entries, cap, sizeof(*out->entries));
   }
   ccb_maven_entry *e = &out->entries[out->entries_count++];
   e->group = ccb_xstrdup(group);
@@ -197,11 +185,8 @@ static int mv_hex64_ok(const char *s) {
 
 // Push the "malformed line N in ccb.lock" diagnostic. Returns -1.
 static int mv_lock_bad(ccb_diag_list *diags, size_t line_no) {
-  ccb_str m;
-  ccb_str_init(&m);
-  ccb_str_appendf(&m, "malformed line %zu in ccb.lock", line_no);
-  mv_diag(diags, "CCB-E3023", "ccb.lock", m.buf);
-  ccb_str_free(&m);
+  mv_diagf(diags, "CCB-E3023", "ccb.lock", "malformed line %zu in ccb.lock",
+    line_no);
   return -1;
 }
 
@@ -306,27 +291,15 @@ int mv_lock_enforce(ccb_arena *a, const char *lock_path,
       return -1;
     }
     if (strcmp(l->version, e->version) != 0) {
-      ccb_str m;
-      ccb_str_init(&m);
-      ccb_str_append(&m, "is locked at ");
-      ccb_str_append(&m, l->version);
-      ccb_str_append(&m, " but resolved ");
-      ccb_str_append(&m, e->version);
-      ccb_str_append(&m, "; run `ccb setup` to update the lockfile");
-      mv_diag(diags, "CCB-E3023", coord, m.buf);
-      ccb_str_free(&m);
+      mv_diagf(diags, "CCB-E3023", coord,
+        "is locked at %s but resolved %s; run `ccb setup` to update the lockfile",
+        l->version, e->version);
       return -1;
     }
     if (strcmp(l->packaging, e->packaging) != 0) {
-      ccb_str m;
-      ccb_str_init(&m);
-      ccb_str_append(&m, "packaging changed from ");
-      ccb_str_append(&m, l->packaging);
-      ccb_str_append(&m, " to ");
-      ccb_str_append(&m, e->packaging);
-      ccb_str_append(&m, " since ccb.lock; run `ccb setup` to update it");
-      mv_diag(diags, "CCB-E3023", coord, m.buf);
-      ccb_str_free(&m);
+      mv_diagf(diags, "CCB-E3023", coord,
+        "packaging changed from %s to %s since ccb.lock; run `ccb setup` to update it",
+        l->packaging, e->packaging);
       return -1;
     }
     if (strcmp(l->sha256, e->sha256) != 0) {
@@ -384,17 +357,8 @@ int mv_lock_enforce(ccb_arena *a, const char *lock_path,
 // occurrence wins and precedence falls out of insertion order.
 static void mv_merge_parent_props(ccb_arena *a, mv_pom *pom, mv_pom *parent) {
   for (size_t i = 0; i < parent->props_count; i++) {
-    int seen = 0;
-    for (size_t j = 0; j < pom->props_count; j++) {
-      if (strcmp(pom->props[j].key, parent->props[i].key) == 0) {
-        seen = 1;
-        break;
-      }
-    }
-    if (!seen) {
-      MV_GROW(a, pom->props, pom->props_count, pom->props_cap, mv_prop);
-      pom->props[pom->props_count++] = parent->props[i];
-    }
+    mv_prop_put(a, &pom->props, &pom->props_count, &pom->props_cap,
+      parent->props[i].key, parent->props[i].val, 0);
   }
 }
 
@@ -404,23 +368,8 @@ static void mv_merge_parent_props(ccb_arena *a, mv_pom *pom, mv_pom *parent) {
 // precedence: the child's entries come first, then nearer ancestors.
 static void mv_merge_parent_mgmt(ccb_arena *a, mv_pom *pom, mv_pom *parent) {
   for (size_t i = 0; i < parent->mgmt_count; i++) {
-    mv_dep *mg = &parent->mgmt[i];
-    if (mg->group == NULL || mg->artifact == NULL) {
-      continue;
-    }
-    int seen = 0;
-    for (size_t j = 0; j < pom->mgmt_count; j++) {
-      if (pom->mgmt[j].group != NULL && pom->mgmt[j].artifact != NULL &&
-          strcmp(pom->mgmt[j].group, mg->group) == 0 &&
-          strcmp(pom->mgmt[j].artifact, mg->artifact) == 0) {
-        seen = 1;
-        break;
-      }
-    }
-    if (!seen) {
-      MV_GROW(a, pom->mgmt, pom->mgmt_count, pom->mgmt_cap, mv_dep);
-      pom->mgmt[pom->mgmt_count++] = *mg;
-    }
+    mv_dep_put_first_wins(a, &pom->mgmt, &pom->mgmt_count, &pom->mgmt_cap,
+      &parent->mgmt[i]);
   }
 }
 
@@ -431,23 +380,8 @@ static void mv_merge_parent_mgmt(ccb_arena *a, mv_pom *pom, mv_pom *parent) {
 // differ but resolve equal.
 static void mv_merge_parent_deps(ccb_arena *a, mv_pom *pom, mv_pom *parent) {
   for (size_t i = 0; i < parent->deps_count; i++) {
-    mv_dep *pd = &parent->deps[i];
-    if (pd->group == NULL || pd->artifact == NULL) {
-      continue;
-    }
-    int seen = 0;
-    for (size_t j = 0; j < pom->deps_count; j++) {
-      if (pom->deps[j].group != NULL && pom->deps[j].artifact != NULL &&
-          strcmp(pom->deps[j].group, pd->group) == 0 &&
-          strcmp(pom->deps[j].artifact, pd->artifact) == 0) {
-        seen = 1;
-        break;
-      }
-    }
-    if (!seen) {
-      MV_GROW(a, pom->deps, pom->deps_count, pom->deps_cap, mv_dep);
-      pom->deps[pom->deps_count++] = *pd;
-    }
+    mv_dep_put_first_wins(a, &pom->deps, &pom->deps_count, &pom->deps_cap,
+      &parent->deps[i]);
   }
 }
 
@@ -458,23 +392,8 @@ static void mv_merge_parent_deps(ccb_arena *a, mv_pom *pom, mv_pom *parent) {
 static void mv_merge_parent_profiles(ccb_arena *a, mv_pom *pom,
     mv_pom *parent) {
   for (size_t i = 0; i < parent->profiles_count; i++) {
-    mv_profile *pp = &parent->profiles[i];
-    if (pp->id == NULL) {
-      continue;
-    }
-    int seen = 0;
-    for (size_t j = 0; j < pom->profiles_count; j++) {
-      if (pom->profiles[j].id != NULL &&
-          strcmp(pom->profiles[j].id, pp->id) == 0) {
-        seen = 1;
-        break;
-      }
-    }
-    if (!seen) {
-      MV_GROW(a, pom->profiles, pom->profiles_count, pom->profiles_cap,
-        mv_profile);
-      pom->profiles[pom->profiles_count++] = *pp;
-    }
+    mv_profile_put_first_wins(a, &pom->profiles, &pom->profiles_count,
+      &pom->profiles_cap, &parent->profiles[i]);
   }
 }
 
@@ -522,13 +441,9 @@ static int mv_merge_parents(ccb_arena *a, const char *cache, mv_repo *repos,
       return -1;
     }
     if (depth >= MV_PARENT_MAX_DEPTH) {
-      ccb_str m;
-      ccb_str_init(&m);
-      ccb_str_appendf(&m, "parent POM chain exceeds %d ancestors: ",
-        MV_PARENT_MAX_DEPTH);
-      ccb_str_append(&m, mv_chain_str(a, chain, chain_count, NULL));
-      mv_diag(diags, "CCB-E3024", child_coord, m.buf);
-      ccb_str_free(&m);
+      mv_diagf(diags, "CCB-E3024", child_coord,
+        "parent POM chain exceeds %d ancestors: %s", MV_PARENT_MAX_DEPTH,
+        mv_chain_str(a, chain, chain_count, NULL));
       return -1;
     }
     // Substitute the parent coordinates against the POM that
@@ -575,12 +490,8 @@ static int mv_merge_parents(ccb_arena *a, const char *cache, mv_repo *repos,
     char *pcoord = mv_coord_str(a, pg, pa, pv);
     for (size_t i = 0; i < chain_count; i++) {
       if (strcmp(chain[i], pcoord) == 0) {
-        ccb_str m;
-        ccb_str_init(&m);
-        ccb_str_append(&m, "parent POM cycle: ");
-        ccb_str_append(&m, mv_chain_str(a, chain, chain_count, pcoord));
-        mv_diag(diags, "CCB-E3024", child_coord, m.buf);
-        ccb_str_free(&m);
+        mv_diagf(diags, "CCB-E3024", child_coord, "parent POM cycle: %s",
+          mv_chain_str(a, chain, chain_count, pcoord));
         return -1;
       }
     }
@@ -644,6 +555,29 @@ static void mv_note_inactive_profile(mv_resolve *r, const char *coord,
   }
 }
 
+// Substitute a dependency's raw groupId/artifactId against this
+// POM. Returns 1 with *group_out/*artifact_out set, 0 when either
+// fails to substitute or is NULL (the caller skips the entry).
+static int mv_subst_coord(ccb_arena *a, mv_pom *pom,
+    const char *eff_group, const char *eff_artifact, const char *eff_version,
+    const char *raw_group, const char *raw_artifact, char **group_out,
+    char **artifact_out) {
+  int bad = 0;
+  char *g = mv_subst(a, pom, eff_group, eff_artifact, eff_version,
+    raw_group, &bad);
+  if (bad || g == NULL) {
+    return 0;
+  }
+  char *art = mv_subst(a, pom, eff_group, eff_artifact, eff_version,
+    raw_artifact, &bad);
+  if (bad || art == NULL) {
+    return 0;
+  }
+  *group_out = g;
+  *artifact_out = art;
+  return 1;
+}
+
 // Find this POM's dependencyManagement entry for dg:da, comparing
 // substituted group/artifact. Returns the raw entry, or NULL. The
 // first matching entry wins, like the version lookup.
@@ -652,12 +586,10 @@ static mv_dep *mv_mgmt_find(ccb_arena *a, mv_pom *pom,
     const char *dg, const char *da) {
   for (size_t m = 0; m < pom->mgmt_count; m++) {
     mv_dep *mg = &pom->mgmt[m];
-    int mbad = 0;
-    char *mg_g = mv_subst(a, pom, eff_group, eff_artifact, eff_version,
-      mg->group, &mbad);
-    char *mg_a = mv_subst(a, pom, eff_group, eff_artifact, eff_version,
-      mg->artifact, &mbad);
-    if (mbad || mg_g == NULL || mg_a == NULL) {
+    char *mg_g = NULL;
+    char *mg_a = NULL;
+    if (!mv_subst_coord(a, pom, eff_group, eff_artifact, eff_version,
+        mg->group, mg->artifact, &mg_g, &mg_a)) {
       continue;
     }
     if (strcmp(mg_g, dg) == 0 && strcmp(mg_a, da) == 0) {
@@ -768,38 +700,12 @@ static void mv_apply_profiles(mv_resolve *r, mv_pom *pom,
       continue;
     }
     for (size_t j = 0; j < prof->props_count; j++) {
-      int seen = 0;
-      for (size_t k = 0; k < pom->props_count; k++) {
-        if (strcmp(pom->props[k].key, prof->props[j].key) == 0) {
-          pom->props[k].val = prof->props[j].val;
-          seen = 1;
-          break;
-        }
-      }
-      if (!seen) {
-        MV_GROW(a, pom->props, pom->props_count, pom->props_cap, mv_prop);
-        pom->props[pom->props_count++] = prof->props[j];
-      }
+      mv_prop_put(a, &pom->props, &pom->props_count, &pom->props_cap,
+        prof->props[j].key, prof->props[j].val, 1);
     }
     for (size_t j = 0; j < prof->mgmt_count; j++) {
-      mv_dep *mg = &prof->mgmt[j];
-      if (mg->group == NULL || mg->artifact == NULL) {
-        continue;
-      }
-      int seen = 0;
-      for (size_t k = 0; k < pom->mgmt_count; k++) {
-        if (pom->mgmt[k].group != NULL && pom->mgmt[k].artifact != NULL &&
-            strcmp(pom->mgmt[k].group, mg->group) == 0 &&
-            strcmp(pom->mgmt[k].artifact, mg->artifact) == 0) {
-          pom->mgmt[k] = *mg;
-          seen = 1;
-          break;
-        }
-      }
-      if (!seen) {
-        MV_GROW(a, pom->mgmt, pom->mgmt_count, pom->mgmt_cap, mv_dep);
-        pom->mgmt[pom->mgmt_count++] = *mg;
-      }
+      mv_dep_put_replace(a, &pom->mgmt, &pom->mgmt_count, &pom->mgmt_cap,
+        &prof->mgmt[j]);
     }
     for (size_t j = 0; j < prof->deps_count; j++) {
       MV_GROW(a, pom->deps, pom->deps_count, pom->deps_cap, mv_dep);
@@ -834,13 +740,7 @@ int mv_seed_queue(mv_resolve *r, const ccb_config *cfg) {
       free(v);
       return -1;
     }
-    ccb_str ks;
-    ccb_str_init(&ks);
-    ccb_str_append(&ks, g);
-    ccb_str_append_c(&ks, ':');
-    ccb_str_append(&ks, art);
-    char *key = ccb_arena_strdup(r->arena, ks.buf);
-    ccb_str_free(&ks);
+    char *key = mv_arena_printf(r->arena, "%s:%s", g, art);
     // Nearest-wins is decided on group:artifact alone, before the
     // version spec is resolved: a duplicate direct declaration must
     // not fail the build for metadata its version never needs.
@@ -900,12 +800,10 @@ static char *mv_resolve_version_from_mgmt(ccb_arena *a, mv_pom *pom,
   *dbad = 0;
   for (size_t m = 0; m < pom->mgmt_count; m++) {
     mv_dep *mg = &pom->mgmt[m];
-    int mbad = 0;
-    char *mg_g = mv_subst(a, pom, eff_group, eff_artifact, eff_version,
-      mg->group, &mbad);
-    char *mg_a = mv_subst(a, pom, eff_group, eff_artifact, eff_version,
-      mg->artifact, &mbad);
-    if (mbad || mg_g == NULL || mg_a == NULL) {
+    char *mg_g = NULL;
+    char *mg_a = NULL;
+    if (!mv_subst_coord(a, pom, eff_group, eff_artifact, eff_version,
+        mg->group, mg->artifact, &mg_g, &mg_a)) {
       continue;
     }
     if (strcmp(mg_g, dg) == 0 && strcmp(mg_a, da) == 0 &&
@@ -971,13 +869,8 @@ static int mv_packaging_ext(ccb_arena *a, mv_pom *pom, const char *eff_group,
   } else if (strcmp(packaging, "pom") == 0) {
     ext = NULL;
   } else {
-    ccb_str m;
-    ccb_str_init(&m);
-    ccb_str_append(&m, "unsupported packaging '");
-    ccb_str_append(&m, packaging);
-    ccb_str_append(&m, "'");
-    mv_diag(diags, "CCB-E3019", coord, m.buf);
-    ccb_str_free(&m);
+    mv_diagf(diags, "CCB-E3019", coord, "unsupported packaging '%s'",
+      packaging);
     return -1;
   }
   *ext_out = ext;
@@ -1031,15 +924,27 @@ static mv_excl *mv_child_excls(mv_resolve *r, mv_qitem *item,
 // metadata, a cache-only miss). A missing version still fails
 // before that check: a version-less dependency with no management
 // entry is a malformed POM, whatever the branch.
+// Substitute one dependency field: the dependency's own value when
+// present, else the managed entry's. NULL when neither declares it;
+// *bad is set when substitution fails.
+static char *mv_subst_dep_field(ccb_arena *a, mv_pom *pom,
+    const char *eff_group, const char *eff_artifact, const char *eff_version,
+    const char *own, const char *managed, int *bad) {
+  const char *src = own != NULL ? own : managed;
+  if (src == NULL) {
+    return NULL;
+  }
+  return mv_subst(a, pom, eff_group, eff_artifact, eff_version, src, bad);
+}
+
 static int mv_queue_dep(mv_resolve *r, mv_pom *pom, const char *eff_group,
     const char *eff_artifact, const char *eff_version, const char *coord,
     mv_dep *dep, mv_qitem *item) {
   int dbad = 0;
-  char *dg = mv_subst(r->arena, pom, eff_group, eff_artifact, eff_version,
-    dep->group, &dbad);
-  char *da = mv_subst(r->arena, pom, eff_group, eff_artifact, eff_version,
-    dep->artifact, &dbad);
-  if (dbad || dg == NULL || da == NULL ||
+  char *dg = NULL;
+  char *da = NULL;
+  if (!mv_subst_coord(r->arena, pom, eff_group, eff_artifact, eff_version,
+      dep->group, dep->artifact, &dg, &da) ||
       !mv_part_ok(dg, strlen(dg)) || !mv_part_ok(da, strlen(da))) {
     mv_diag(r->diags, "CCB-E3019", coord,
       "dependency coordinates cannot be resolved");
@@ -1049,17 +954,12 @@ static int mv_queue_dep(mv_resolve *r, mv_pom *pom, const char *eff_group,
     eff_version, dg, da);
   // Scope: the dependency's own, else the managed entry's, else
   // compile. Same fallback for <optional>.
-  char *scope = NULL;
-  const char *scope_src = dep->scope != NULL ? dep->scope :
-    (mg != NULL ? mg->scope : NULL);
-  if (scope_src != NULL) {
-    scope = mv_subst(r->arena, pom, eff_group, eff_artifact, eff_version,
-      scope_src, &dbad);
-    if (dbad || scope == NULL) {
-      mv_diag(r->diags, "CCB-E3019", coord,
-        "dependency scope cannot be resolved");
-      return -1;
-    }
+  char *scope = mv_subst_dep_field(r->arena, pom, eff_group, eff_artifact,
+    eff_version, dep->scope, mg != NULL ? mg->scope : NULL, &dbad);
+  if (dbad) {
+    mv_diag(r->diags, "CCB-E3019", coord,
+      "dependency scope cannot be resolved");
+    return -1;
   }
   if (scope == NULL) {
     scope = (char *)"compile";
@@ -1068,17 +968,12 @@ static int mv_queue_dep(mv_resolve *r, mv_pom *pom, const char *eff_group,
       strcmp(scope, "system") == 0 || strcmp(scope, "import") == 0) {
     return 0;
   }
-  char *optional = NULL;
-  const char *opt_src = dep->optional != NULL ? dep->optional :
-    (mg != NULL ? mg->optional : NULL);
-  if (opt_src != NULL) {
-    optional = mv_subst(r->arena, pom, eff_group, eff_artifact, eff_version,
-      opt_src, &dbad);
-    if (dbad) {
-      mv_diag(r->diags, "CCB-E3019", coord,
-        "dependency optional flag cannot be resolved");
-      return -1;
-    }
+  char *optional = mv_subst_dep_field(r->arena, pom, eff_group, eff_artifact,
+    eff_version, dep->optional, mg != NULL ? mg->optional : NULL, &dbad);
+  if (dbad) {
+    mv_diag(r->diags, "CCB-E3019", coord,
+      "dependency optional flag cannot be resolved");
+    return -1;
   }
   if (optional != NULL && strcmp(optional, "true") == 0) {
     return 0;
@@ -1102,20 +997,12 @@ static int mv_queue_dep(mv_resolve *r, mv_pom *pom, const char *eff_group,
       eff_version, dg, da, &dbad);
   }
   if (dv == NULL || dv[0] == '\0') {
-    ccb_str m;
-    ccb_str_init(&m);
-    ccb_str_append(&m, "dependency ");
-    ccb_str_append(&m, dg);
-    ccb_str_append_c(&m, ':');
-    ccb_str_append(&m, da);
-    ccb_str_append(&m,
-      " has no version and no dependencyManagement entry");
-    if (mv_pom_has_bom_import(pom)) {
-      ccb_str_append(&m,
-        " (this POM imports a BOM with <scope>import</scope>, which CCB does not support: give the dependency an explicit version or a dependencyManagement entry)");
-    }
-    mv_diag(r->diags, "CCB-E3019", coord, m.buf);
-    ccb_str_free(&m);
+    const char *bom_hint = mv_pom_has_bom_import(pom) ?
+      " (this POM imports a BOM with <scope>import</scope>, which CCB does not support: give the dependency an explicit version or a dependencyManagement entry)" :
+      "";
+    mv_diagf(r->diags, "CCB-E3019", coord,
+      "dependency %s:%s has no version and no dependencyManagement entry%s",
+      dg, da, bom_hint);
     return -1;
   }
   // Exclusions are checked before nearest-wins and before the
@@ -1134,13 +1021,7 @@ static int mv_queue_dep(mv_resolve *r, mv_pom *pom, const char *eff_group,
     }
     return 0;
   }
-  ccb_str ks;
-  ccb_str_init(&ks);
-  ccb_str_append(&ks, dg);
-  ccb_str_append_c(&ks, ':');
-  ccb_str_append(&ks, da);
-  char *key = ccb_arena_strdup(r->arena, ks.buf);
-  ccb_str_free(&ks);
+  char *key = mv_arena_printf(r->arena, "%s:%s", dg, da);
   mv_seen *prev = mv_seen_find(r->seen, r->seen_count, key);
   if (prev != NULL) {
     if (r->verbose) {

@@ -16,18 +16,7 @@
 
 static char *mv_cache_dir_for(ccb_arena *a, const char *cache, const char *group,
     const char *artifact, const char *version) {
-  ccb_str s;
-  ccb_str_init(&s);
-  ccb_str_append(&s, cache);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, mv_group_path(a, group));
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, artifact);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, version);
-  char *out = ccb_arena_strdup(a, s.buf);
-  ccb_str_free(&s);
-  return out;
+  return mv_repo_path(a, cache, group, artifact, version, NULL);
 }
 
 // Fetch one repository file into the cache.
@@ -50,13 +39,7 @@ int mv_fetch(ccb_arena *a, const char *cache, mv_repo *repos,
       return 3;
     }
     remove(final_path);
-    ccb_str s;
-    ccb_str_init(&s);
-    ccb_str_append(&s, final_path);
-    ccb_str_append(&s, ".ccb-sha256");
-    char *side = ccb_str_steal(&s);
-    remove(side);
-    free(side);
+    remove(mv_sibling(a, final_path, ".ccb-sha256"));
   } else if (!prefetch) {
     return 4;
   }
@@ -64,12 +47,7 @@ int mv_fetch(ccb_arena *a, const char *cache, mv_repo *repos,
   if (ccb_mkdir_p(dir) != CCB_OK) {
     return 5;
   }
-  ccb_str ts;
-  ccb_str_init(&ts);
-  ccb_str_append(&ts, final_path);
-  ccb_str_append(&ts, ".tmp");
-  char *tmp = ccb_arena_strdup(a, ts.buf);
-  ccb_str_free(&ts);
+  char *tmp = mv_sibling(a, final_path, ".tmp");
   for (size_t i = 0; i < repos_count; i++) {
     // The remote directory is the declared version: a snapshot's
     // timestamped files live under its -SNAPSHOT directory, while
@@ -112,84 +90,63 @@ int mv_fetch(ccb_arena *a, const char *cache, mv_repo *repos,
 // behaves exactly like an exact version from there on: cache layout,
 // checksums, and the lockfile all key on the concrete version.
 
+// Find one <tag>...</tag> at or after `from`: *content_start/end
+// bracket the inner text. Returns 0 when the tag is absent or
+// unterminated. The tag text is matched literally (metadata files
+// are machine-generated, never namespaced).
+static int mv_xml_find(const char *text, size_t len, const char *tag,
+    const char *from, const char **content_start,
+    const char **content_end) {
+  char open[64];
+  char close[64];
+  int on = snprintf(open, sizeof(open), "<%s>", tag);
+  int cn = snprintf(close, sizeof(close), "</%s>", tag);
+  if (on < 0 || cn < 0 || (size_t)on >= sizeof(open) ||
+      (size_t)cn >= sizeof(close)) {
+    return 0;
+  }
+  const char *end = text + len;
+  for (const char *p = from; p + (size_t)on <= end; p++) {
+    if (memcmp(p, open, (size_t)on) != 0) {
+      continue;
+    }
+    const char *start = p + on;
+    for (const char *q = start; q + (size_t)cn <= end; q++) {
+      if (memcmp(q, close, (size_t)cn) == 0) {
+        *content_start = start;
+        *content_end = q;
+        return 1;
+      }
+    }
+    return 0;
+  }
+  return 0;
+}
+
 // Text of the first <tag>...</tag> in an XML document, trimmed, as
 // an arena string; NULL when the tag is absent or empty.
 static char *mv_xml_tag(ccb_arena *a, const char *text, size_t len,
     const char *tag) {
-  ccb_str open;
-  ccb_str_init(&open);
-  ccb_str_append_c(&open, '<');
-  ccb_str_append(&open, tag);
-  ccb_str_append_c(&open, '>');
-  ccb_str close;
-  ccb_str_init(&close);
-  ccb_str_append(&close, "</");
-  ccb_str_append(&close, tag);
-  ccb_str_append_c(&close, '>');
   const char *start = NULL;
-  const char *end = text + len;
-  for (const char *p = text; p + open.len <= end; p++) {
-    if (memcmp(p, open.buf, open.len) == 0) {
-      start = p + open.len;
-      break;
-    }
+  const char *stop = NULL;
+  if (!mv_xml_find(text, len, tag, text, &start, &stop) || stop <= start) {
+    return NULL;
   }
-  char *out = NULL;
-  if (start != NULL) {
-    const char *stop = NULL;
-    for (const char *p = start; p + close.len <= end; p++) {
-      if (memcmp(p, close.buf, close.len) == 0) {
-        stop = p;
-        break;
-      }
-    }
-    if (stop != NULL && stop > start) {
-      char *raw = ccb_arena_strndup(a, start, (size_t)(stop - start));
-      char *trimmed = mv_trim(raw);
-      if (trimmed[0] != '\0') {
-        out = trimmed;
-      }
-    }
-  }
-  ccb_str_free(&open);
-  ccb_str_free(&close);
-  return out;
+  char *raw = ccb_arena_strndup(a, start, (size_t)(stop - start));
+  char *trimmed = mv_trim(raw);
+  return trimmed[0] != '\0' ? trimmed : NULL;
 }
 
 // Every <tag>...</tag> text in a document, in order (arena strings).
 static void mv_xml_tag_all(ccb_arena *a, const char *text, size_t len,
     const char *tag, char ***out, size_t *count) {
-  ccb_str open;
-  ccb_str_init(&open);
-  ccb_str_append_c(&open, '<');
-  ccb_str_append(&open, tag);
-  ccb_str_append_c(&open, '>');
-  ccb_str close;
-  ccb_str_init(&close);
-  ccb_str_append(&close, "</");
-  ccb_str_append(&close, tag);
-  ccb_str_append_c(&close, '>');
   char **vals = NULL;
   size_t n = 0;
   size_t cap = 0;
-  const char *end = text + len;
   const char *p = text;
-  while (p + open.len <= end) {
-    if (memcmp(p, open.buf, open.len) != 0) {
-      p++;
-      continue;
-    }
-    const char *start = p + open.len;
-    const char *stop = NULL;
-    for (const char *q = start; q + close.len <= end; q++) {
-      if (memcmp(q, close.buf, close.len) == 0) {
-        stop = q;
-        break;
-      }
-    }
-    if (stop == NULL) {
-      break;
-    }
+  const char *start = NULL;
+  const char *stop = NULL;
+  while (mv_xml_find(text, len, tag, p, &start, &stop)) {
     if (stop > start) {
       char *raw = ccb_arena_strndup(a, start, (size_t)(stop - start));
       char *trimmed = mv_trim(raw);
@@ -198,51 +155,22 @@ static void mv_xml_tag_all(ccb_arena *a, const char *text, size_t len,
         vals[n++] = trimmed;
       }
     }
-    p = stop + close.len;
+    p = stop + strlen(tag) + 3; // past "</tag>"
   }
-  ccb_str_free(&open);
-  ccb_str_free(&close);
   *out = vals;
   *count = n;
 }
 
 static char *mv_metadata_path(ccb_arena *a, const char *cache,
     const char *group, const char *artifact, const char *version) {
-  ccb_str s;
-  ccb_str_init(&s);
-  ccb_str_append(&s, cache);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, mv_group_path(a, group));
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, artifact);
-  ccb_str_append_c(&s, '/');
-  if (version != NULL) {
-    ccb_str_append(&s, version);
-    ccb_str_append_c(&s, '/');
-  }
-  ccb_str_append(&s, "maven-metadata.xml");
-  char *out = ccb_arena_strdup(a, s.buf);
-  ccb_str_free(&s);
-  return out;
+  return mv_repo_path(a, cache, group, artifact, version,
+    "maven-metadata.xml");
 }
 
 static char *mv_metadata_url(ccb_arena *a, const char *base,
     const char *group, const char *artifact, const char *version) {
-  ccb_str s;
-  ccb_str_init(&s);
-  ccb_str_append(&s, base);
-  ccb_str_append(&s, mv_group_path(a, group));
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, artifact);
-  ccb_str_append_c(&s, '/');
-  if (version != NULL) {
-    ccb_str_append(&s, version);
-    ccb_str_append_c(&s, '/');
-  }
-  ccb_str_append(&s, "maven-metadata.xml");
-  char *out = ccb_arena_strdup(a, s.buf);
-  ccb_str_free(&s);
-  return out;
+  return mv_repo_path(a, base, group, artifact, version,
+    "maven-metadata.xml");
 }
 
 // Fetch maven-metadata.xml for an artifact (version == NULL) or for
@@ -276,12 +204,7 @@ static int mv_fetch_metadata(ccb_arena *a, const char *cache,
     return 5;
   }
   free(dir);
-  ccb_str ts;
-  ccb_str_init(&ts);
-  ccb_str_append(&ts, final_path);
-  ccb_str_append(&ts, ".tmp");
-  char *tmp = ccb_arena_strdup(a, ts.buf);
-  ccb_str_free(&ts);
+  char *tmp = mv_sibling(a, final_path, ".tmp");
   for (size_t i = 0; i < repos_count; i++) {
     char *url = mv_metadata_url(a, repos[i].base, group, artifact,
       version);
@@ -435,69 +358,69 @@ static int mv_snapshot_part_ok(const char *s) {
   return 1;
 }
 
-// Resolve a version spec to a concrete version (arena string), or
-// NULL with a diagnostic. Exact versions pass through unchanged;
-// ranges, LATEST, and RELEASE read the artifact-level metadata;
-// -SNAPSHOT versions read the snapshot metadata and resolve to the
-// newest timestamped build.
-char *mv_resolve_version_ctx(ccb_arena *a, const char *cache,
+// Read a fetched metadata file. Returns 1 on success, 0 with a
+// diagnostic naming the metadata kind ("snapshot metadata" or
+// "maven metadata").
+static int mv_read_metadata(ccb_diag_list *diags, const char *coord,
+    const char *what, const char *meta_path, char **text, size_t *len) {
+  if (ccb_read_file(meta_path, text, len) == CCB_OK) {
+    return 1;
+  }
+  mv_diagf(diags, "CCB-E3019", coord, "cached %s cannot be read", what);
+  return 0;
+}
+
+// A -SNAPSHOT spec resolves through the snapshot metadata to the
+// newest timestamped build: "1.0-SNAPSHOT" + timestamp + buildNumber.
+static char *mv_resolve_snapshot(ccb_arena *a, const char *cache,
     mv_repo *repos, size_t repos_count, int prefetch, int readonly,
     ccb_diag_list *diags, const char *group, const char *artifact,
     const char *spec) {
-  if (!mv_is_range_spec(spec) && strcmp(spec, "LATEST") != 0 &&
-      strcmp(spec, "RELEASE") != 0 && !mv_is_snapshot_spec(spec)) {
-    return ccb_arena_strdup(a, spec);
+  char *coord = mv_coord_str(a, group, artifact, spec);
+  char *meta_path = NULL;
+  int rc = mv_fetch_metadata(a, cache, repos, repos_count, group,
+    artifact, spec, prefetch, readonly, &meta_path);
+  if (rc != 0) {
+    mv_fetch_fail(diags, rc, coord, "snapshot metadata");
+    return NULL;
   }
-  if (mv_is_snapshot_spec(spec)) {
-    char *meta_path = NULL;
-    int rc = mv_fetch_metadata(a, cache, repos, repos_count, group,
-      artifact, spec, prefetch, readonly, &meta_path);
-    if (rc != 0) {
-      char *coord = mv_coord_str(a, group, artifact, spec);
-      mv_fetch_fail(diags, rc, coord, "snapshot metadata");
-      return NULL;
-    }
-    char *text = NULL;
-    size_t len = 0;
-    char *coord = mv_coord_str(a, group, artifact, spec);
-    if (ccb_read_file(meta_path, &text, &len) != CCB_OK) {
-      mv_diag(diags, "CCB-E3019", coord,
-        "cached snapshot metadata cannot be read");
-      return NULL;
-    }
-    char *ts = mv_xml_tag(a, text, len, "timestamp");
-    char *bn = mv_xml_tag(a, text, len, "buildNumber");
-    free(text);
-    if (ts == NULL || bn == NULL || !mv_snapshot_part_ok(ts) ||
-        !mv_snapshot_part_ok(bn)) {
-      mv_diag(diags, "CCB-E3019", coord,
-        "snapshot metadata has no usable timestamp/buildNumber");
-      return NULL;
-    }
-    ccb_str s;
-    ccb_str_init(&s);
-    ccb_str_append_n(&s, spec, strlen(spec) - 9);
-    ccb_str_append_c(&s, '-');
-    ccb_str_append(&s, ts);
-    ccb_str_append_c(&s, '-');
-    ccb_str_append(&s, bn);
-    char *concrete = ccb_arena_strdup(a, s.buf);
-    ccb_str_free(&s);
-    return concrete;
+  char *text = NULL;
+  size_t len = 0;
+  if (!mv_read_metadata(diags, coord, "snapshot metadata", meta_path,
+      &text, &len)) {
+    return NULL;
   }
+  char *ts = mv_xml_tag(a, text, len, "timestamp");
+  char *bn = mv_xml_tag(a, text, len, "buildNumber");
+  free(text);
+  if (ts == NULL || bn == NULL || !mv_snapshot_part_ok(ts) ||
+      !mv_snapshot_part_ok(bn)) {
+    mv_diag(diags, "CCB-E3019", coord,
+      "snapshot metadata has no usable timestamp/buildNumber");
+    return NULL;
+  }
+  return mv_arena_printf(a, "%.*s-%s-%s", (int)(strlen(spec) - 9), spec,
+    ts, bn);
+}
+
+// LATEST and RELEASE read <latest>/<release> from the artifact
+// metadata; a range picks the highest published version inside it.
+static char *mv_resolve_from_metadata(ccb_arena *a, const char *cache,
+    mv_repo *repos, size_t repos_count, int prefetch, int readonly,
+    ccb_diag_list *diags, const char *group, const char *artifact,
+    const char *spec) {
+  char *coord = mv_coord_str(a, group, artifact, spec);
   char *meta_path = NULL;
   int rc = mv_fetch_metadata(a, cache, repos, repos_count, group,
     artifact, NULL, prefetch, readonly, &meta_path);
   if (rc != 0) {
-    char *coord = mv_coord_str(a, group, artifact, spec);
     mv_fetch_fail(diags, rc, coord, "maven metadata");
     return NULL;
   }
   char *text = NULL;
   size_t len = 0;
-  char *coord = mv_coord_str(a, group, artifact, spec);
-  if (ccb_read_file(meta_path, &text, &len) != CCB_OK) {
-    mv_diag(diags, "CCB-E3019", coord, "cached maven metadata cannot be read");
+  if (!mv_read_metadata(diags, coord, "maven metadata", meta_path,
+      &text, &len)) {
     return NULL;
   }
   if (strcmp(spec, "LATEST") == 0 || strcmp(spec, "RELEASE") == 0) {
@@ -505,13 +428,8 @@ char *mv_resolve_version_ctx(ccb_arena *a, const char *cache,
     char *v = mv_xml_tag(a, text, len, tag);
     free(text);
     if (v == NULL || !mv_part_ok(v, strlen(v))) {
-      ccb_str m;
-      ccb_str_init(&m);
-      ccb_str_append(&m, "maven metadata has no <");
-      ccb_str_append(&m, tag);
-      ccb_str_append(&m, "> version");
-      mv_diag(diags, "CCB-E3019", coord, m.buf);
-      ccb_str_free(&m);
+      mv_diagf(diags, "CCB-E3019", coord,
+        "maven metadata has no <%s> version", tag);
       return NULL;
     }
     return v;
@@ -539,17 +457,31 @@ char *mv_resolve_version_ctx(ccb_arena *a, const char *cache,
     }
   }
   if (best == NULL) {
-    ccb_str m;
-    ccb_str_init(&m);
-    ccb_str_append(&m, "no published version of ");
-    ccb_str_append(&m, group);
-    ccb_str_append_c(&m, ':');
-    ccb_str_append(&m, artifact);
-    ccb_str_append(&m, " matches range ");
-    ccb_str_append(&m, spec);
-    mv_diag(diags, "CCB-E3019", coord, m.buf);
-    ccb_str_free(&m);
+    mv_diagf(diags, "CCB-E3019", coord,
+      "no published version of %s:%s matches range %s", group, artifact,
+      spec);
     return NULL;
   }
   return best;
+}
+
+// Resolve a version spec to a concrete version (arena string), or
+// NULL with a diagnostic. Exact versions pass through unchanged;
+// ranges, LATEST, and RELEASE read the artifact-level metadata;
+// -SNAPSHOT versions read the snapshot metadata and resolve to the
+// newest timestamped build.
+char *mv_resolve_version_ctx(ccb_arena *a, const char *cache,
+    mv_repo *repos, size_t repos_count, int prefetch, int readonly,
+    ccb_diag_list *diags, const char *group, const char *artifact,
+    const char *spec) {
+  if (!mv_is_range_spec(spec) && strcmp(spec, "LATEST") != 0 &&
+      strcmp(spec, "RELEASE") != 0 && !mv_is_snapshot_spec(spec)) {
+    return ccb_arena_strdup(a, spec);
+  }
+  if (mv_is_snapshot_spec(spec)) {
+    return mv_resolve_snapshot(a, cache, repos, repos_count, prefetch,
+      readonly, diags, group, artifact, spec);
+  }
+  return mv_resolve_from_metadata(a, cache, repos, repos_count, prefetch,
+    readonly, diags, group, artifact, spec);
 }

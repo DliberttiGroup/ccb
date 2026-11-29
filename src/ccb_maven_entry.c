@@ -106,14 +106,13 @@ static void mv_note_unmatched_profiles(mv_resolve *r,
   }
 }
 
-ccb_status ccb_maven_resolve(const ccb_config *cfg, int prefetch, int verbose,
-    int readonly, ccb_maven_result *out, ccb_diag_list *diags) {
-  memset(out, 0, sizeof(*out));
-  if (cfg->maven_count == 0) {
-    return CCB_OK;
-  }
-  CCB_AUTO_ARENA ccb_arena *arena = ccb_arena_create();
-  CCB_AUTO_FREE char *cache = ccb_maven_cache_dir();
+// Shared prologue for both resolve entry points: the Maven cache
+// directory and the repository list. *cache_out is malloc'd (the
+// caller frees it); the repositories live in the arena.
+static ccb_status mv_open_repos(ccb_arena *arena, const ccb_config *cfg,
+    char **cache_out, mv_repo **repos_out, size_t *repos_count_out,
+    ccb_diag_list *diags) {
+  char *cache = ccb_maven_cache_dir();
   if (cache == NULL) {
     mv_diag(diags, "CCB-E3019", NULL,
       "no Maven cache directory available (set HOME or XDG_CACHE_HOME)");
@@ -122,6 +121,27 @@ ccb_status ccb_maven_resolve(const ccb_config *cfg, int prefetch, int verbose,
   size_t repos_count = 0;
   mv_repo *repos = mv_repos(arena, cfg, &repos_count, diags);
   if (repos == NULL) {
+    free(cache);
+    return CCB_ERR_TOOLCHAIN;
+  }
+  *cache_out = cache;
+  *repos_out = repos;
+  *repos_count_out = repos_count;
+  return CCB_OK;
+}
+
+ccb_status ccb_maven_resolve(const ccb_config *cfg, int prefetch, int verbose,
+    int readonly, ccb_maven_result *out, ccb_diag_list *diags) {
+  memset(out, 0, sizeof(*out));
+  if (cfg->maven_count == 0) {
+    return CCB_OK;
+  }
+  CCB_AUTO_ARENA ccb_arena *arena = ccb_arena_create();
+  CCB_AUTO_FREE char *cache = NULL;
+  mv_repo *repos = NULL;
+  size_t repos_count = 0;
+  if (mv_open_repos(arena, cfg, &cache, &repos, &repos_count, diags) !=
+      CCB_OK) {
     return CCB_ERR_TOOLCHAIN;
   }
   size_t excl_count = 0;
@@ -194,15 +214,11 @@ ccb_status ccb_maven_resolve_plugins(const ccb_config *cfg, int prefetch,
   }
   (void)verbose;
   CCB_AUTO_ARENA ccb_arena *arena = ccb_arena_create();
-  CCB_AUTO_FREE char *cache = ccb_maven_cache_dir();
-  if (cache == NULL) {
-    mv_diag(diags, "CCB-E3019", NULL,
-      "no Maven cache directory available (set HOME or XDG_CACHE_HOME)");
-    return CCB_ERR_TOOLCHAIN;
-  }
+  CCB_AUTO_FREE char *cache = NULL;
+  mv_repo *repos = NULL;
   size_t repos_count = 0;
-  mv_repo *repos = mv_repos(arena, cfg, &repos_count, diags);
-  if (repos == NULL) {
+  if (mv_open_repos(arena, cfg, &cache, &repos, &repos_count, diags) !=
+      CCB_OK) {
     return CCB_ERR_TOOLCHAIN;
   }
   mv_resolve r;
@@ -250,9 +266,7 @@ ccb_status ccb_maven_resolve_plugins(const ccb_config *cfg, int prefetch,
     free(art);
     free(v);
     if (njars == cap) {
-      size_t ncap = cap == 0 ? 4 : cap * 2;
-      jars = ccb_xrealloc(jars, ncap * sizeof(*jars));
-      cap = ncap;
+      jars = mv_grow_array(jars, &cap, sizeof(*jars));
     }
     jars[njars++] = ccb_xstrdup(jar);
   }

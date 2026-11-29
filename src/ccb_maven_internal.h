@@ -204,6 +204,43 @@ typedef struct {
 
 void mv_diag(ccb_diag_list *diags, const char *code, const char *coord,
     const char *msg);
+// Formatted diagnostic: the "maven <coord>: " prefix is built here,
+// so call sites pass only the message text.
+void mv_diagf(ccb_diag_list *diags, const char *code, const char *coord,
+    const char *fmt, ...);
+// ASCII whitespace, the one definition the trimmers and parsers share.
+int mv_is_space(char ch);
+// printf into arena memory: the single way to build short derived
+// strings (coordinates, leaves, messages) without a ccb_str dance.
+char *mv_arena_printf(ccb_arena *a, const char *fmt, ...);
+// Repository/cache path: base + group-path + artifact + [version] +
+// leaf, with either trailing part omitted when NULL. One builder
+// covers cache files, metadata paths, and remote URLs alike.
+char *mv_repo_path(ccb_arena *a, const char *base, const char *group,
+    const char *artifact, const char *version, const char *leaf);
+// Path with a suffix appended (".tmp", ".ccb-sha256", ".checksum").
+char *mv_sibling(ccb_arena *a, const char *path, const char *suffix);
+// Grow a malloc'd array: doubles the capacity, returns the new base.
+void *mv_grow_array(void *arr, size_t *cap, size_t elem_size);
+// Append a property, first occurrence wins; with replace != 0 an
+// existing key's value is overwritten in place instead.
+void mv_prop_put(ccb_arena *a, mv_prop **arr, size_t *count, size_t *cap,
+    const char *key, const char *val, int replace);
+// First entry whose raw group:artifact matches, or NULL. Entries
+// with a NULL group or artifact never match.
+mv_dep *mv_dep_find(mv_dep *arr, size_t count, const char *group,
+    const char *artifact);
+// Append a dependency unless its raw group:artifact is already
+// present (first occurrence wins).
+void mv_dep_put_first_wins(ccb_arena *a, mv_dep **arr, size_t *count,
+    size_t *cap, const mv_dep *dep);
+// Replace the entry with the same raw group:artifact in place, or
+// append when there is none.
+void mv_dep_put_replace(ccb_arena *a, mv_dep **arr, size_t *count,
+    size_t *cap, const mv_dep *dep);
+// Append a profile unless its id is already present.
+void mv_profile_put_first_wins(ccb_arena *a, mv_profile **arr,
+    size_t *count, size_t *cap, const mv_profile *prof);
 int mv_part_ok(const char *s, size_t n);
 int ccb_maven_parse_coord(const char *s, char **group, char **artifact, char **version);
 char *mv_group_path(ccb_arena *a, const char *group);

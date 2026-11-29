@@ -7,6 +7,7 @@
 #include "ccb_str.h"
 #include <ctype.h>
 #include "ccb_maven_internal.h"
+#include <stdarg.h>
 
 // ccb_maven: remote Maven dependency resolution (see ccb_maven.h).
 
@@ -28,6 +29,150 @@ void mv_diag(ccb_diag_list *diags, const char *code, const char *coord,
   ccb_diag d = ccb_diag_make(code, "maven", s.buf);
   ccb_diag_list_push(diags, &d);
   ccb_str_free(&s);
+}
+
+void mv_diagf(ccb_diag_list *diags, const char *code, const char *coord,
+    const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  va_list ap2;
+  va_copy(ap2, ap);
+  int n = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  char *msg = ccb_xmalloc((size_t)(n > 0 ? n : 0) + 1);
+  vsnprintf(msg, (size_t)(n > 0 ? n : 0) + 1, fmt, ap2);
+  va_end(ap2);
+  mv_diag(diags, code, coord, msg);
+  free(msg);
+}
+
+int mv_is_space(char ch) {
+  return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+}
+
+char *mv_arena_printf(ccb_arena *a, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  va_list ap2;
+  va_copy(ap2, ap);
+  int n = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  char *out = ccb_arena_alloc(a, (size_t)(n > 0 ? n : 0) + 1);
+  vsnprintf(out, (size_t)(n > 0 ? n : 0) + 1, fmt, ap2);
+  va_end(ap2);
+  return out;
+}
+
+char *mv_repo_path(ccb_arena *a, const char *base, const char *group,
+    const char *artifact, const char *version, const char *leaf) {
+  ccb_str s;
+  ccb_str_init(&s);
+  ccb_str_append(&s, base);
+  // Repository bases end with '/'; cache roots do not. One slash
+  // either way, never two, never none.
+  size_t n = strlen(base);
+  if (n > 0 && base[n - 1] != '/') {
+    ccb_str_append_c(&s, '/');
+  }
+  ccb_str_append(&s, mv_group_path(a, group));
+  ccb_str_append_c(&s, '/');
+  ccb_str_append(&s, artifact);
+  ccb_str_append_c(&s, '/');
+  if (version != NULL) {
+    ccb_str_append(&s, version);
+    ccb_str_append_c(&s, '/');
+  }
+  if (leaf != NULL) {
+    ccb_str_append(&s, leaf);
+  }
+  char *out = ccb_arena_strdup(a, s.buf);
+  ccb_str_free(&s);
+  return out;
+}
+
+char *mv_sibling(ccb_arena *a, const char *path, const char *suffix) {
+  return mv_arena_printf(a, "%s%s", path, suffix);
+}
+
+void *mv_grow_array(void *arr, size_t *cap, size_t elem_size) {
+  size_t ncap = *cap == 0 ? 8 : *cap * 2;
+  void *grown = ccb_xrealloc(arr, ncap * elem_size);
+  *cap = ncap;
+  return grown;
+}
+
+void mv_prop_put(ccb_arena *a, mv_prop **arr, size_t *count, size_t *cap,
+    const char *key, const char *val, int replace) {
+  for (size_t i = 0; i < *count; i++) {
+    if (strcmp((*arr)[i].key, key) == 0) {
+      if (replace) {
+        (*arr)[i].val = (char *)val;
+      }
+      return;
+    }
+  }
+  MV_GROW(a, *arr, *count, *cap, mv_prop);
+  (*arr)[*count].key = (char *)key;
+  (*arr)[*count].val = (char *)val;
+  (*count)++;
+}
+
+mv_dep *mv_dep_find(mv_dep *arr, size_t count, const char *group,
+    const char *artifact) {
+  if (group == NULL || artifact == NULL) {
+    return NULL;
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (arr[i].group != NULL && arr[i].artifact != NULL &&
+        strcmp(arr[i].group, group) == 0 &&
+        strcmp(arr[i].artifact, artifact) == 0) {
+      return &arr[i];
+    }
+  }
+  return NULL;
+}
+
+void mv_dep_put_first_wins(ccb_arena *a, mv_dep **arr, size_t *count,
+    size_t *cap, const mv_dep *dep) {
+  if (dep->group == NULL || dep->artifact == NULL) {
+    return;
+  }
+  if (mv_dep_find(*arr, *count, dep->group, dep->artifact) != NULL) {
+    return;
+  }
+  MV_GROW(a, *arr, *count, *cap, mv_dep);
+  (*arr)[*count] = *dep;
+  (*count)++;
+}
+
+void mv_dep_put_replace(ccb_arena *a, mv_dep **arr, size_t *count,
+    size_t *cap, const mv_dep *dep) {
+  if (dep->group == NULL || dep->artifact == NULL) {
+    return;
+  }
+  mv_dep *old = mv_dep_find(*arr, *count, dep->group, dep->artifact);
+  if (old != NULL) {
+    *old = *dep;
+    return;
+  }
+  MV_GROW(a, *arr, *count, *cap, mv_dep);
+  (*arr)[*count] = *dep;
+  (*count)++;
+}
+
+void mv_profile_put_first_wins(ccb_arena *a, mv_profile **arr,
+    size_t *count, size_t *cap, const mv_profile *prof) {
+  if (prof->id == NULL) {
+    return;
+  }
+  for (size_t i = 0; i < *count; i++) {
+    if ((*arr)[i].id != NULL && strcmp((*arr)[i].id, prof->id) == 0) {
+      return;
+    }
+  }
+  MV_GROW(a, *arr, *count, *cap, mv_profile);
+  (*arr)[*count] = *prof;
+  (*count)++;
 }
 
 // ---------- coordinates ----------
@@ -82,16 +227,7 @@ char *mv_group_path(ccb_arena *a, const char *group) {
 
 char *mv_coord_str(ccb_arena *a, const char *group, const char *artifact,
     const char *version) {
-  ccb_str s;
-  ccb_str_init(&s);
-  ccb_str_append(&s, group);
-  ccb_str_append_c(&s, ':');
-  ccb_str_append(&s, artifact);
-  ccb_str_append_c(&s, ':');
-  ccb_str_append(&s, version);
-  char *out = ccb_arena_strdup(a, s.buf);
-  ccb_str_free(&s);
-  return out;
+  return mv_arena_printf(a, "%s:%s:%s", group, artifact, version);
 }
 
 // ---------- repositories and cache ----------
@@ -103,27 +239,17 @@ char *mv_coord_str(ccb_arena *a, const char *group, const char *artifact,
 
 static char *mv_norm_base(ccb_arena *a, const char *base) {
   // Trim surrounding whitespace, then ensure exactly one trailing '/'.
-  while (*base == ' ' || *base == '\t' || *base == '\n' || *base == '\r') {
+  while (mv_is_space(*base)) {
     base++;
   }
   size_t n = strlen(base);
-  while (n > 0 && (base[n - 1] == ' ' || base[n - 1] == '\t' ||
-      base[n - 1] == '\n' || base[n - 1] == '\r')) {
+  while (n > 0 && mv_is_space(base[n - 1])) {
     n--;
   }
   while (n > 0 && base[n - 1] == '/') {
     n--;
   }
-  char *out = ccb_arena_strndup(a, base, n);
-  ccb_str s;
-  ccb_str_init(&s);
-  ccb_str_append(&s, out);
-  ccb_str_append_c(&s, '/');
-  // The joined string is short-lived arena memory; steal it back into
-  // the arena by duplicating, since ccb_str owns its buffer.
-  char *norm = ccb_arena_strdup(a, s.buf);
-  ccb_str_free(&s);
-  return norm;
+  return mv_arena_printf(a, "%.*s/", (int)n, base);
 }
 
 // Parse one [deps] maven_repos entry ("url" or
@@ -151,16 +277,9 @@ static int mv_parse_repo_entry(ccb_arena *a, const char *entry,
   if (memcmp(pw, "env:", 4) == 0) {
     const char *val = getenv(pw + 4);
     if (val == NULL) {
-      ccb_str m;
-      ccb_str_init(&m);
-      ccb_str_append(&m, "repository ");
-      ccb_str_append(&m, repo->base);
-      ccb_str_append(&m,
-        " needs credentials from environment variable ");
-      ccb_str_append(&m, pw + 4);
-      ccb_str_append(&m, ", which is not set");
-      mv_diag(diags, "CCB-E3019", NULL, m.buf);
-      ccb_str_free(&m);
+      mv_diagf(diags, "CCB-E3019", NULL,
+        "repository %s needs credentials from environment variable %s, which is not set",
+        repo->base, pw + 4);
       return -1;
     }
     repo->pass = ccb_arena_strdup(a, val);
@@ -188,7 +307,7 @@ mv_repo *mv_repos(ccb_arena *a, const ccb_config *cfg,
       size_t len = comma != NULL ? (size_t)(comma - p) : strlen(p);
       // Skip entries that are only whitespace.
       size_t t = 0;
-      while (t < len && (p[t] == ' ' || p[t] == '\t')) {
+      while (t < len && mv_is_space(p[t])) {
         t++;
       }
       if (t < len) {
@@ -252,51 +371,17 @@ char *ccb_maven_cache_dir(void) {
 // <cache>/<group-path>/<artifact>/<version>/<artifact>-<version>.<ext>
 char *mv_cache_file(ccb_arena *a, const char *cache, const char *group,
     const char *artifact, const char *version, const char *leaf) {
-  ccb_str s;
-  ccb_str_init(&s);
-  ccb_str_append(&s, cache);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, mv_group_path(a, group));
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, artifact);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, version);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, leaf);
-  char *out = ccb_arena_strdup(a, s.buf);
-  ccb_str_free(&s);
-  return out;
+  return mv_repo_path(a, cache, group, artifact, version, leaf);
 }
 
 char *mv_leaf(ccb_arena *a, const char *artifact, const char *version,
     const char *ext) {
-  ccb_str s;
-  ccb_str_init(&s);
-  ccb_str_append(&s, artifact);
-  ccb_str_append_c(&s, '-');
-  ccb_str_append(&s, version);
-  ccb_str_append_c(&s, '.');
-  ccb_str_append(&s, ext);
-  char *out = ccb_arena_strdup(a, s.buf);
-  ccb_str_free(&s);
-  return out;
+  return mv_arena_printf(a, "%s-%s.%s", artifact, version, ext);
 }
 
 char *mv_url(ccb_arena *a, const char *base, const char *group,
     const char *artifact, const char *version, const char *leaf) {
-  ccb_str s;
-  ccb_str_init(&s);
-  ccb_str_append(&s, base);
-  ccb_str_append(&s, mv_group_path(a, group));
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, artifact);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, version);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, leaf);
-  char *out = ccb_arena_strdup(a, s.buf);
-  ccb_str_free(&s);
-  return out;
+  return mv_repo_path(a, base, group, artifact, version, leaf);
 }
 
 // ---------- checksums ----------
@@ -311,13 +396,11 @@ static int mv_read_checksum(const char *path, char *out, size_t out_size) {
     return 0;
   }
   size_t i = 0;
-  while (i < len && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' ||
-      text[i] == '\r')) {
+  while (i < len && mv_is_space(text[i])) {
     i++;
   }
   size_t j = i;
-  while (j < len && text[j] != ' ' && text[j] != '\t' && text[j] != '\n' &&
-      text[j] != '\r') {
+  while (j < len && !mv_is_space(text[j])) {
     j++;
   }
   size_t n = j - i;
@@ -352,18 +435,8 @@ int mv_verify_downloaded(ccb_arena *a, const char *tmp_path,
   }
   static const char *suffixes[] = { ".sha256", ".sha1" };
   for (size_t s = 0; s < 2; s++) {
-    ccb_str us;
-    ccb_str_init(&us);
-    ccb_str_append(&us, url);
-    ccb_str_append(&us, suffixes[s]);
-    char *curl_url = ccb_arena_strdup(a, us.buf);
-    ccb_str_free(&us);
-    ccb_str ts;
-    ccb_str_init(&ts);
-    ccb_str_append(&ts, tmp_path);
-    ccb_str_append(&ts, ".checksum");
-    char *chk_path = ccb_arena_strdup(a, ts.buf);
-    ccb_str_free(&ts);
+    char *curl_url = mv_arena_printf(a, "%s%s", url, suffixes[s]);
+    char *chk_path = mv_sibling(a, tmp_path, ".checksum");
     int dl = ccb_net_download_auth(curl_url, chk_path, user, pass);
     if (dl != 0) {
       // No checksum file at this suffix: try the next one, or accept
