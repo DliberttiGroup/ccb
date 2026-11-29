@@ -58,25 +58,36 @@ static void ccb_vdiag(ccb_validator *v, const char *code, const char *msg) {
   ccb_diag_list_push(v->diags, &d);
 }
 
+// Formatted diagnostic: every validation message below fills at most
+// two %s holes, so one two-argument helper covers them all.
 static void ccb_vdiagf(ccb_validator *v, const char *code, const char *fmt, const char *a, const char *b) {
-  // Two-string formatting covers every validation message below.
   ccb_str s;
   ccb_str_init(&s);
-  const char *p = fmt;
-  int which = 0;
-  while (*p != '\0') {
-    if (p[0] == '%' && p[1] == 's') {
-      ccb_str_append(&s, which == 0 ? a : b);
-      which++;
-      p += 2;
-    } else {
-      ccb_str_append_c(&s, *p);
-      p++;
-    }
-  }
+  ccb_str_appendf(&s, fmt, a, b);
   ccb_diag d = ccb_diag_make(code, "config", s.buf);
   ccb_diag_list_push(v->diags, &d);
   ccb_str_free(&s);
+}
+
+// Grows an array by one element and returns the new, zeroed slot.
+static void *append_slot(void **array, size_t *count, size_t elem_size) {
+  void *grown = ccb_xrealloc(*array, (*count + 1) * elem_size);
+  *array = grown;
+  void *slot = (char *)grown + *count * elem_size;
+  memset(slot, 0, elem_size);
+  (*count)++;
+  return slot;
+}
+
+// One value lookup: NULL when the table or the key is absent.
+static const ccb_toml_value *lookup_value(ccb_validator *v, const char *table_name, const char *key) {
+  const ccb_toml_table *t = ccb_toml_find_table(v->doc, table_name);
+  return ccb_toml_find_value(t, key);
+}
+
+static int ccb_key_present(const ccb_toml_doc *doc, const char *table_name, const char *key) {
+  const ccb_toml_table *t = ccb_toml_find_table(doc, table_name);
+  return ccb_toml_find_value(t, key) != NULL;
 }
 
 // Check every key in a table against the allowed set. Unknown keys are
@@ -103,8 +114,7 @@ static void ccb_check_unknown_keys(ccb_validator *v, const char *table_name, con
 // Typed field readers. Each records a diagnostic on type mismatch and
 // returns 0; on success returns 1 and fills *out.
 static int ccb_get_str(ccb_validator *v, const char *table_name, const char *key, char **out) {
-  const ccb_toml_table *t = ccb_toml_find_table(v->doc, table_name);
-  const ccb_toml_value *val = ccb_toml_find_value(t, key);
+  const ccb_toml_value *val = lookup_value(v, table_name, key);
   if (val == NULL) {
     return 0;
   }
@@ -117,8 +127,7 @@ static int ccb_get_str(ccb_validator *v, const char *table_name, const char *key
 }
 
 static int ccb_get_int(ccb_validator *v, const char *table_name, const char *key, long *out) {
-  const ccb_toml_table *t = ccb_toml_find_table(v->doc, table_name);
-  const ccb_toml_value *val = ccb_toml_find_value(t, key);
+  const ccb_toml_value *val = lookup_value(v, table_name, key);
   if (val == NULL) {
     return 0;
   }
@@ -131,8 +140,7 @@ static int ccb_get_int(ccb_validator *v, const char *table_name, const char *key
 }
 
 static int ccb_get_bool(ccb_validator *v, const char *table_name, const char *key, int *out) {
-  const ccb_toml_table *t = ccb_toml_find_table(v->doc, table_name);
-  const ccb_toml_value *val = ccb_toml_find_value(t, key);
+  const ccb_toml_value *val = lookup_value(v, table_name, key);
   if (val == NULL) {
     return 0;
   }
@@ -145,8 +153,7 @@ static int ccb_get_bool(ccb_validator *v, const char *table_name, const char *ke
 }
 
 static int ccb_get_str_array(ccb_validator *v, const char *table_name, const char *key, char ***out, size_t *count) {
-  const ccb_toml_table *t = ccb_toml_find_table(v->doc, table_name);
-  const ccb_toml_value *val = ccb_toml_find_value(t, key);
+  const ccb_toml_value *val = lookup_value(v, table_name, key);
   if (val == NULL) {
     return 0;
   }
@@ -162,11 +169,123 @@ static int ccb_get_str_array(ccb_validator *v, const char *table_name, const cha
   return 1;
 }
 
+// Optional integer/boolean field: stored only when present and
+// correctly typed (a wrong type is already CCB-E1007).
+static void load_int_field(ccb_validator *v, const char *table, const char *key, long *field) {
+  long got = 0;
+  if (ccb_get_int(v, table, key, &got)) {
+    *field = got;
+  }
+}
+
+static void load_bool_field(ccb_validator *v, const char *table, const char *key, int *field) {
+  int got = 0;
+  if (ccb_get_bool(v, table, key, &got)) {
+    *field = got;
+  }
+}
+
 static char *ccb_resolve(const char *root, const char *value) {
   if (value[0] == '/') {
     return ccb_xstrdup(value);
   }
   return ccb_path_join(root, value);
+}
+
+// Re-resolves every entry of a string array against the project root.
+static void resolve_each(const char *root, char **arr, size_t count) {
+  for (size_t i = 0; i < count; i++) {
+    char *resolved = ccb_resolve(root, arr[i]);
+    free(arr[i]);
+    arr[i] = resolved;
+  }
+}
+
+// ---------- character classes ----------
+
+// A coordinate character: anything that cannot smuggle a path
+// separator, whitespace, or control character into a cache path.
+static int is_coord_char(char ch) {
+  return ch > ' ' && ch != '/' && ch != '\\' && ch != ':' && ch != 0x7f;
+}
+
+// A dotted-identifier character: plugin ids, option keys, env names.
+static int is_ident_char(char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+    (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_';
+}
+
+static int is_env_char(char ch, int first) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+    ch == '_' || (!first && ch >= '0' && ch <= '9');
+}
+
+static int all_ident(const char *s, const char *end) {
+  for (const char *p = s; p < end; p++) {
+    if (!is_ident_char(*p)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+// ---------- colon-separated coordinates ----------
+
+// Splits "a:b:c" into up to three parts. part[2] holds everything
+// after the second colon, so callers that need exactly three parts
+// also check it holds no ':'.
+typedef struct {
+  const char *part[3];
+  size_t len[3];
+  int count;
+} coord_parts;
+
+static void split_coord(const char *s, coord_parts *out) {
+  const char *c1 = strchr(s, ':');
+  if (c1 == NULL) {
+    out->count = 1;
+    out->part[0] = s;
+    out->len[0] = strlen(s);
+    return;
+  }
+  const char *c2 = strchr(c1 + 1, ':');
+  if (c2 == NULL) {
+    out->count = 2;
+    out->part[0] = s;
+    out->len[0] = (size_t)(c1 - s);
+    out->part[1] = c1 + 1;
+    out->len[1] = strlen(c1 + 1);
+    return;
+  }
+  out->count = 3;
+  out->part[0] = s;
+  out->len[0] = (size_t)(c1 - s);
+  out->part[1] = c1 + 1;
+  out->len[1] = (size_t)(c2 - (c1 + 1));
+  out->part[2] = c2 + 1;
+  out->len[2] = strlen(c2 + 1);
+}
+
+// One coordinate field: only coordinate characters, never empty.
+static int coord_chars_ok(const char *s, size_t n) {
+  for (size_t k = 0; k < n; k++) {
+    if (!is_coord_char(s[k])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+// One maven_exclude field: like a coordinate field, and never "."
+// or ".." (same rules as coordinate fields).
+static int coord_part_ok(const char *s, size_t n) {
+  if (n == 0 || !coord_chars_ok(s, n)) {
+    return 0;
+  }
+  if ((n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.')) {
+    return 0;
+  }
+  return 1;
 }
 
 // Version-spec check for [deps] maven entries (kept here rather
@@ -177,7 +296,7 @@ static char *ccb_resolve(const char *root, const char *value) {
 // ("[1.0,2.0)", "[1.0]", "[1.0,)", "(,2.0]"), LATEST, RELEASE, or a
 // -SNAPSHOT version. A range never becomes a path component: the
 // resolver turns it into a concrete version before any fetch.
-static int ccb_config_maven_version_spec_ok(const char *s, size_t n) {
+static int maven_version_spec_ok(const char *s, size_t n) {
   if (n == 0) {
     return 0;
   }
@@ -191,10 +310,8 @@ static int ccb_config_maven_version_spec_ok(const char *s, size_t n) {
     int digit = 0;
     for (size_t k = 0; k < n; k++) {
       char ch = s[k];
-      int ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') ||
-        (ch >= 'A' && ch <= 'Z') || ch == '.' || ch == '-' || ch == '_' ||
-        ch == '+' || ch == ',' || ch == ' ' || ch == '[' || ch == ']' ||
-        ch == '(' || ch == ')';
+      int ok = is_ident_char(ch) || ch == '+' || ch == ',' || ch == ' ' ||
+        ch == '[' || ch == ']' || ch == '(' || ch == ')';
       if (!ok) {
         return 0;
       }
@@ -230,37 +347,23 @@ static int ccb_config_maven_version_spec_ok(const char *s, size_t n) {
 }
 
 static int ccb_config_maven_coord_ok(const char *s) {
-  const char *c1 = strchr(s, ':');
-  const char *c2 = c1 != NULL ? strchr(c1 + 1, ':') : NULL;
-  if (c1 == NULL || c2 == NULL || strchr(c2 + 1, ':') != NULL) {
+  coord_parts p;
+  split_coord(s, &p);
+  if (p.count != 3 || strchr(p.part[2], ':') != NULL) {
     return 0;
   }
-  const char *parts[3];
-  size_t lens[3];
-  parts[0] = s;
-  lens[0] = (size_t)(c1 - s);
-  parts[1] = c1 + 1;
-  lens[1] = (size_t)(c2 - (c1 + 1));
-  parts[2] = c2 + 1;
-  lens[2] = strlen(c2 + 1);
   for (int i = 0; i < 3; i++) {
-    if (lens[i] == 0) {
+    if (p.len[i] == 0 || !coord_chars_ok(p.part[i], p.len[i])) {
       return 0;
     }
-    for (size_t k = 0; k < lens[i]; k++) {
-      char ch = parts[i][k];
-      if (ch <= ' ' || ch == '/' || ch == '\\' || ch == ':' || ch == 0x7f) {
-        return 0;
-      }
-    }
   }
-  if (lens[2] == 1 && parts[2][0] == '.') {
+  if (p.len[2] == 1 && p.part[2][0] == '.') {
     return 0;
   }
-  if (lens[2] == 2 && parts[2][0] == '.' && parts[2][1] == '.') {
+  if (p.len[2] == 2 && p.part[2][0] == '.' && p.part[2][1] == '.') {
     return 0;
   }
-  return ccb_config_maven_version_spec_ok(parts[2], lens[2]);
+  return maven_version_spec_ok(p.part[2], p.len[2]);
 }
 
 // Exact-version coordinate check for [build] kotlin_plugins: same
@@ -268,13 +371,13 @@ static int ccb_config_maven_coord_ok(const char *s) {
 // compiler plugin has to match the kotlinc version, so ranges,
 // LATEST, RELEASE, and -SNAPSHOT are rejected here.
 static int ccb_config_plugin_coord_ok(const char *s) {
-  const char *c1 = strchr(s, ':');
-  const char *c2 = c1 != NULL ? strchr(c1 + 1, ':') : NULL;
-  if (c1 == NULL || c2 == NULL || strchr(c2 + 1, ':') != NULL) {
+  coord_parts p;
+  split_coord(s, &p);
+  if (p.count != 3 || strchr(p.part[2], ':') != NULL) {
     return 0;
   }
-  const char *v = c2 + 1;
-  size_t n = strlen(v);
+  const char *v = p.part[2];
+  size_t n = p.len[2];
   if (n == 0) {
     return 0;
   }
@@ -341,10 +444,7 @@ static int ccb_config_maven_repo_ok(const char *s) {
       return 0;
     }
     for (size_t k = 0; name[k] != '\0'; k++) {
-      char ch = name[k];
-      int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-        ch == '_' || (k > 0 && ch >= '0' && ch <= '9');
-      if (!ok) {
+      if (!is_env_char(name[k], k == 0)) {
         return 0;
       }
     }
@@ -360,25 +460,15 @@ static int ccb_config_plugin_option_ok(const char *s) {
   if (colon == NULL || colon == s) {
     return 0;
   }
-  for (const char *p = s; p < colon; p++) {
-    char ch = *p;
-    int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-      (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_';
-    if (!ok) {
-      return 0;
-    }
+  if (!all_ident(s, colon)) {
+    return 0;
   }
   const char *eq = strchr(colon + 1, '=');
   if (eq == NULL || eq == colon + 1 || eq[1] == '\0') {
     return 0;
   }
-  for (const char *p = colon + 1; p < eq; p++) {
-    char ch = *p;
-    int ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-      (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '_';
-    if (!ok) {
-      return 0;
-    }
+  if (!all_ident(colon + 1, eq)) {
+    return 0;
   }
   for (const char *p = eq + 1; *p != '\0'; p++) {
     if (*p <= ' ') {
@@ -388,42 +478,21 @@ static int ccb_config_plugin_option_ok(const char *s) {
   return 1;
 }
 
-// One field of a maven_exclude entry: non-empty, no path-unsafe
-// characters, never "." or ".." (same rules as coordinate fields).
-static int ccb_config_maven_excl_part_ok(const char *s, size_t n) {
-  if (n == 0) {
-    return 0;
-  }
-  for (size_t k = 0; k < n; k++) {
-    char ch = s[k];
-    if (ch <= ' ' || ch == '/' || ch == '\\' || ch == ':' || ch == 0x7f) {
-      return 0;
-    }
-  }
-  if ((n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.')) {
-    return 0;
-  }
-  return 1;
-}
-
 // Validate a maven_exclude entry: "group:artifact" or
 // "group:artifact:version", every field passing the part rules.
 static int ccb_config_maven_exclude_ok(const char *s) {
-  const char *c1 = strchr(s, ':');
-  const char *c2 = c1 != NULL ? strchr(c1 + 1, ':') : NULL;
-  if (c1 == NULL) {
+  coord_parts p;
+  split_coord(s, &p);
+  if (p.count < 2 || p.count > 3) {
     return 0;
   }
-  if (c2 != NULL && strchr(c2 + 1, ':') != NULL) {
+  if (p.count == 3 && strchr(p.part[2], ':') != NULL) {
     return 0;
   }
-  if (!ccb_config_maven_excl_part_ok(s, (size_t)(c1 - s)) ||
-      !ccb_config_maven_excl_part_ok(c1 + 1, c2 != NULL ?
-        (size_t)(c2 - (c1 + 1)) : strlen(c1 + 1))) {
-    return 0;
-  }
-  if (c2 != NULL && !ccb_config_maven_excl_part_ok(c2 + 1, strlen(c2 + 1))) {
-    return 0;
+  for (int i = 0; i < p.count; i++) {
+    if (!coord_part_ok(p.part[i], p.len[i])) {
+      return 0;
+    }
   }
   return 1;
 }
@@ -433,39 +502,35 @@ static int ccb_config_maven_exclude_ok(const char *s) {
 // Returns 0 when there is no ':' or either field is empty.
 static int ccb_config_maven_ga(const char *s, const char **g, size_t *glen,
     const char **a, size_t *alen) {
-  const char *c1 = strchr(s, ':');
-  if (c1 == NULL) {
+  coord_parts p;
+  split_coord(s, &p);
+  if (p.count < 2) {
     return 0;
   }
-  const char *c2 = strchr(c1 + 1, ':');
-  *g = s;
-  *glen = (size_t)(c1 - s);
-  *a = c1 + 1;
-  *alen = c2 != NULL ? (size_t)(c2 - (c1 + 1)) : strlen(c1 + 1);
+  *g = p.part[0];
+  *glen = p.len[0];
+  *a = p.part[1];
+  *alen = p.len[1];
   return *glen > 0 && *alen > 0;
 }
 
-static int ccb_key_present(const ccb_toml_doc *doc, const char *table_name, const char *key) {
-  const ccb_toml_table *t = ccb_toml_find_table(doc, table_name);
-  return ccb_toml_find_value(t, key) != NULL;
-}
+// A declared path must exist: a file, a directory, or either one.
+typedef enum {
+  NEED_FILE,
+  NEED_DIR,
+  NEED_PATH
+} path_need;
 
-static void ccb_require_file(ccb_validator *v, const char *path, const char *what) {
-  if (!ccb_path_exists(path) || ccb_path_is_dir(path)) {
-    ccb_vdiagf(v, "CCB-E1006", "%s does not exist: %s", what, path);
+static void require_path(ccb_validator *v, const char *path, path_need need, const char *what) {
+  int ok = 0;
+  if (need == NEED_FILE) {
+    ok = ccb_path_exists(path) && !ccb_path_is_dir(path);
+  } else if (need == NEED_DIR) {
+    ok = ccb_path_is_dir(path);
+  } else {
+    ok = ccb_path_exists(path);
   }
-}
-
-static void ccb_require_dir(ccb_validator *v, const char *path, const char *what) {
-  if (!ccb_path_is_dir(path)) {
-    ccb_vdiagf(v, "CCB-E1006", "%s does not exist: %s", what, path);
-  }
-}
-
-// A [preview] layout / nav_graph value may be a file or a directory.
-static void ccb_require_path(ccb_validator *v, const char *path,
-    const char *what) {
-  if (!ccb_path_exists(path)) {
+  if (!ok) {
     ccb_vdiagf(v, "CCB-E1006", "%s does not exist: %s", what, path);
   }
 }
@@ -474,40 +539,22 @@ void ccb_config_free(ccb_config *c) {
   if (c == NULL) {
     return;
   }
-  free(c->config_path);
-  free(c->project_root);
-  free(c->name);
-  free(c->package);
-  free(c->version);
-  free(c->manifest);
-  free(c->res);
-  free(c->assets);
-  free(c->kotlin_dir);
-  free(c->java_dir);
+  char **strings[] = {
+    &c->config_path, &c->project_root, &c->name, &c->package, &c->version,
+    &c->manifest, &c->res, &c->assets, &c->kotlin_dir, &c->java_dir,
+    &c->sdk_home, &c->build_tools, &c->ndk_version, &c->kotlin_home,
+    &c->r8_jar, &c->aapt2_override, &c->zipalign_override, &c->adb_override,
+    &c->debug_store, &c->debug_alias,
+    &c->release_store, &c->release_alias, &c->release_store_pw_env,
+    &c->release_key_pw_env, &c->variant, &c->jvm_target, &c->proguard_rules,
+    &c->build_dir, &c->preview_styles, &c->preview_flow,
+    &c->preview_resources, &c->preview_layout, &c->preview_nav_graph,
+    &c->cmake_lists,
+  };
+  for (size_t i = 0; i < sizeof(strings) / sizeof(*strings); i++) {
+    free(*strings[i]);
+  }
   ccb_free_str_array(c->java_extra_dirs, c->java_extra_dirs_count);
-  free(c->sdk_home);
-  free(c->build_tools);
-  free(c->ndk_version);
-  free(c->kotlin_home);
-  free(c->r8_jar);
-  free(c->aapt2_override);
-  free(c->zipalign_override);
-  free(c->adb_override);
-  free(c->debug_store);
-  free(c->debug_alias);
-  free(c->release_store);
-  free(c->release_alias);
-  free(c->release_store_pw_env);
-  free(c->release_key_pw_env);
-  free(c->variant);
-  free(c->jvm_target);
-  free(c->proguard_rules);
-  free(c->build_dir);
-  free(c->preview_styles);
-  free(c->preview_flow);
-  free(c->preview_resources);
-  free(c->preview_layout);
-  free(c->preview_nav_graph);
   for (size_t i = 0; i < c->preview_binding_count; i++) {
     free(c->preview_binding_keys[i]);
     free(c->preview_binding_values[i]);
@@ -526,7 +573,6 @@ void ccb_config_free(ccb_config *c) {
   ccb_free_str_array(c->ndk_abis, c->ndk_abis_count);
   ccb_free_str_array(c->ndk_sources, c->ndk_sources_count);
   ccb_free_str_array(c->ndk_cflags, c->ndk_cflags_count);
-  free(c->cmake_lists);
   ccb_free_str_array(c->cmake_args, c->cmake_args_count);
   for (size_t i = 0; i < c->modules_count; i++) {
     ccb_module *m = &c->modules[i];
@@ -558,24 +604,23 @@ void ccb_config_free(ccb_config *c) {
   free(c->libraries);
   for (size_t i = 0; i < c->preview_scenario_count; i++) {
     ccb_scenario *sc = &c->preview_scenarios[i];
-    size_t j = 0;
     free(sc->name);
-    for (j = 0; j < sc->nbranches; j++) {
+    for (size_t j = 0; j < sc->nbranches; j++) {
       free(sc->branches[j].screen);
       free(sc->branches[j].entry);
     }
     free(sc->branches);
-    for (j = 0; j < sc->nlists; j++) {
+    for (size_t j = 0; j < sc->nlists; j++) {
       free(sc->lists[j].label);
       ccb_free_str_array(sc->lists[j].rows, sc->lists[j].nrows);
     }
     free(sc->lists);
-    for (j = 0; j < sc->nfields; j++) {
+    for (size_t j = 0; j < sc->nfields; j++) {
       free(sc->fields[j].label);
       free(sc->fields[j].text);
     }
     free(sc->fields);
-    for (j = 0; j < sc->nargs; j++) {
+    for (size_t j = 0; j < sc->nargs; j++) {
       free(sc->args[j].label);
       ccb_free_str_array(sc->args[j].values, sc->args[j].nvalues);
     }
@@ -587,11 +632,10 @@ void ccb_config_free(ccb_config *c) {
 
 const ccb_scenario *ccb_config_scenario(const ccb_config *c,
     const char *name) {
-  size_t i = 0;
   if (c == NULL || name == NULL) {
     return NULL;
   }
-  for (i = 0; i < c->preview_scenario_count; i++) {
+  for (size_t i = 0; i < c->preview_scenario_count; i++) {
     if (strcmp(c->preview_scenarios[i].name, name) == 0) {
       return &c->preview_scenarios[i];
     }
@@ -738,49 +782,36 @@ static int ccb_sort_modules(ccb_validator *v, ccb_config *c) {
 // code below is the old ccb_config_load body, moved verbatim into
 // one function per section.
 
-// Optional string field: when present, store it as written; a wrong
-// type is already CCB-E1007 from the getter.
-static void ccb_load_plain_str(ccb_validator *v,
-    const char *table, const char *key, char **field) {
-  char *p = NULL;
-  if (ccb_get_str(v, table, key, &p)) {
-    *field = p;
-  }
-}
+// How an optional string field is stored.
+typedef enum {
+  STR_PLAIN, // as written; replaces any default
+  STR_RESOLVED, // resolved against the project root
+  STR_HOME // with ~ expansion (keystore paths)
+} str_mode;
 
-// Optional string field, resolved against the project root.
-static void ccb_load_resolved_str(ccb_validator *v,
-    const char *root, const char *table, const char *key, char **field) {
+// Optional string field. A wrong type is already CCB-E1007 from the
+// getter; an absent key leaves the field (and its default) alone.
+static void load_str_field(ccb_validator *v, const char *root,
+    const char *table, const char *key, char **field, str_mode mode) {
   char *p = NULL;
-  if (ccb_get_str(v, table, key, &p)) {
+  if (!ccb_get_str(v, table, key, &p)) {
+    return;
+  }
+  free(*field);
+  if (mode == STR_RESOLVED) {
     *field = ccb_resolve(root, p);
     free(p);
-  }
-}
-
-// Optional string field replacing a default: the old value is freed.
-static void ccb_load_replace_str(ccb_validator *v,
-    const char *table, const char *key, char **field) {
-  char *p = NULL;
-  if (ccb_get_str(v, table, key, &p)) {
-    free(*field);
-    *field = p;
-  }
-}
-
-// Optional string field with ~ expansion (keystore paths).
-static void ccb_load_home_str(ccb_validator *v,
-    const char *table, const char *key, char **field) {
-  char *p = NULL;
-  if (ccb_get_str(v, table, key, &p)) {
+  } else if (mode == STR_HOME) {
     *field = ccb_expand_home(p);
     free(p);
+  } else {
+    *field = p;
   }
 }
 
 // Required string field: missing is CCB-E1004; when present it is
 // stored as written, or ~ expanded when expand_home is set.
-static void ccb_load_required_str(ccb_validator *v, const ccb_toml_doc *doc,
+static void load_required_str(ccb_validator *v, const ccb_toml_doc *doc,
     const char *table, const char *key, char **field, int expand_home) {
   char *p = NULL;
   if (!ccb_get_str(v, table, key, &p)) {
@@ -789,6 +820,7 @@ static void ccb_load_required_str(ccb_validator *v, const ccb_toml_doc *doc,
     }
     return;
   }
+  free(*field);
   if (expand_home) {
     *field = ccb_expand_home(p);
     free(p);
@@ -810,18 +842,27 @@ static void ccb_load_unknown_keys(ccb_validator *v) {
   static const char *ndk_keys[] = { "abis", "c_sources", "cflags" };
   static const char *cmake_keys[] = { "lists", "args" };
   static const char *preview_keys[] = { "styles", "flow", "phone_width", "phone_height", "strict", "gate", "resources", "layout", "nav_graph" };
-  ccb_check_unknown_keys(v, "", root_keys, 1);
-  ccb_check_unknown_keys(v, "project", project_keys, 7);
-  ccb_check_unknown_keys(v, "paths", paths_keys, 6);
-  ccb_check_unknown_keys(v, "sdk", sdk_keys, 7);
-  ccb_check_unknown_keys(v, "signing.debug", debug_keys, 2);
-  ccb_check_unknown_keys(v, "signing.release", release_keys, 4);
-  ccb_check_unknown_keys(v, "build", build_keys, 9);
-  ccb_check_unknown_keys(v, "deps", deps_keys, 7);
-  ccb_check_unknown_keys(v, "ndk", ndk_keys, 3);
-  ccb_check_unknown_keys(v, "cmake", cmake_keys, 2);
-  ccb_check_unknown_keys(v, "preview", preview_keys, 9);
-  ccb_check_unknown_keys(v, "library", NULL, 0);
+  static const struct {
+    const char *table;
+    const char *const *keys;
+    size_t count;
+  } tables[] = {
+    { "", root_keys, sizeof(root_keys) / sizeof(*root_keys) },
+    { "project", project_keys, sizeof(project_keys) / sizeof(*project_keys) },
+    { "paths", paths_keys, sizeof(paths_keys) / sizeof(*paths_keys) },
+    { "sdk", sdk_keys, sizeof(sdk_keys) / sizeof(*sdk_keys) },
+    { "signing.debug", debug_keys, sizeof(debug_keys) / sizeof(*debug_keys) },
+    { "signing.release", release_keys, sizeof(release_keys) / sizeof(*release_keys) },
+    { "build", build_keys, sizeof(build_keys) / sizeof(*build_keys) },
+    { "deps", deps_keys, sizeof(deps_keys) / sizeof(*deps_keys) },
+    { "ndk", ndk_keys, sizeof(ndk_keys) / sizeof(*ndk_keys) },
+    { "cmake", cmake_keys, sizeof(cmake_keys) / sizeof(*cmake_keys) },
+    { "preview", preview_keys, sizeof(preview_keys) / sizeof(*preview_keys) },
+    { "library", NULL, 0 },
+  };
+  for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); i++) {
+    ccb_check_unknown_keys(v, tables[i].table, tables[i].keys, tables[i].count);
+  }
 }
 
 // Root: ccb_version.
@@ -845,12 +886,14 @@ static void ccb_load_root(ccb_validator *v, const ccb_toml_doc *doc,
 // from the getter and needs no further diagnostic.
 static void ccb_load_project_str(ccb_validator *v, const ccb_toml_doc *doc,
     const char *key, char **field) {
-  if (!ccb_get_str(v, "project", key, field) || (*field)[0] == '\0') {
-    if (*field == NULL && !ccb_key_present(doc, "project", key)) {
-      ccb_vdiagf(v, "CCB-E1004", "missing required key 'project.%s'", key, "");
-    } else if (*field != NULL) {
+  if (ccb_get_str(v, "project", key, field)) {
+    if ((*field)[0] == '\0') {
       ccb_vdiagf(v, "CCB-E1005", "project.%s must not be empty", key, "");
     }
+    return;
+  }
+  if (*field == NULL && !ccb_key_present(doc, "project", key)) {
+    ccb_vdiagf(v, "CCB-E1004", "missing required key 'project.%s'", key, "");
   }
 }
 
@@ -906,60 +949,56 @@ static void ccb_load_paths(ccb_validator *v, const ccb_toml_doc *doc,
     c->manifest = ccb_resolve(c->project_root, m);
     free(m);
   }
-  ccb_load_resolved_str(v, c->project_root, "paths", "res", &c->res);
-  ccb_load_resolved_str(v, c->project_root, "paths", "assets", &c->assets);
-  ccb_load_resolved_str(v, c->project_root, "paths", "kotlin", &c->kotlin_dir);
-  ccb_load_resolved_str(v, c->project_root, "paths", "java", &c->java_dir);
+  load_str_field(v, c->project_root, "paths", "res", &c->res, STR_RESOLVED);
+  load_str_field(v, c->project_root, "paths", "assets", &c->assets, STR_RESOLVED);
+  load_str_field(v, c->project_root, "paths", "kotlin", &c->kotlin_dir, STR_RESOLVED);
+  load_str_field(v, c->project_root, "paths", "java", &c->java_dir, STR_RESOLVED);
   if (ccb_get_str_array(v, "paths", "java_extra", &c->java_extra_dirs,
       &c->java_extra_dirs_count)) {
-    for (size_t i = 0; i < c->java_extra_dirs_count; i++) {
-      char *resolved = ccb_resolve(c->project_root, c->java_extra_dirs[i]);
-      free(c->java_extra_dirs[i]);
-      c->java_extra_dirs[i] = resolved;
-    }
+    resolve_each(c->project_root, c->java_extra_dirs, c->java_extra_dirs_count);
   }
 }
 
 // [sdk]
 static void ccb_load_sdk(ccb_validator *v, ccb_config *c) {
-  ccb_load_resolved_str(v, c->project_root, "sdk", "home", &c->sdk_home);
-  ccb_load_replace_str(v, "sdk", "build_tools", &c->build_tools);
-  ccb_load_plain_str(v, "sdk", "ndk_version", &c->ndk_version);
-  ccb_load_resolved_str(v, c->project_root, "sdk", "kotlin_home", &c->kotlin_home);
-  ccb_load_resolved_str(v, c->project_root, "sdk", "r8_jar", &c->r8_jar);
+  load_str_field(v, c->project_root, "sdk", "home", &c->sdk_home, STR_RESOLVED);
+  load_str_field(v, c->project_root, "sdk", "build_tools", &c->build_tools, STR_PLAIN);
+  load_str_field(v, c->project_root, "sdk", "ndk_version", &c->ndk_version, STR_PLAIN);
+  load_str_field(v, c->project_root, "sdk", "kotlin_home", &c->kotlin_home, STR_RESOLVED);
+  load_str_field(v, c->project_root, "sdk", "r8_jar", &c->r8_jar, STR_RESOLVED);
   // Tool overrides are stored exactly as written: a relative value
   // stays relative and is interpreted against the caller's working
   // directory when the tool runs, not against the project root or
   // the SDK home. No existence check here: ccb_sdk_resolve validates
   // the effective path (config, env, or default) at Stage 0.
-  ccb_load_plain_str(v, "sdk", "aapt2", &c->aapt2_override);
-  ccb_load_plain_str(v, "sdk", "zipalign", &c->zipalign_override);
-  ccb_load_plain_str(v, "sdk", "adb", &c->adb_override);
+  load_str_field(v, c->project_root, "sdk", "aapt2", &c->aapt2_override, STR_PLAIN);
+  load_str_field(v, c->project_root, "sdk", "zipalign", &c->zipalign_override, STR_PLAIN);
+  load_str_field(v, c->project_root, "sdk", "adb", &c->adb_override, STR_PLAIN);
 }
 
 // [signing.debug] and [signing.release]
 static void ccb_load_signing(ccb_validator *v, const ccb_toml_doc *doc,
     ccb_config *c) {
-  ccb_load_home_str(v, "signing.debug", "store", &c->debug_store);
-  ccb_load_replace_str(v, "signing.debug", "alias", &c->debug_alias);
+  load_str_field(v, c->project_root, "signing.debug", "store", &c->debug_store, STR_HOME);
+  load_str_field(v, c->project_root, "signing.debug", "alias", &c->debug_alias, STR_PLAIN);
   if (ccb_toml_find_table(doc, "signing.release") == NULL) {
     return;
   }
   c->has_release_signing = 1;
-  ccb_load_required_str(v, doc, "signing.release", "store",
+  load_required_str(v, doc, "signing.release", "store",
     &c->release_store, 1);
-  ccb_load_required_str(v, doc, "signing.release", "alias",
+  load_required_str(v, doc, "signing.release", "alias",
     &c->release_alias, 0);
-  ccb_load_required_str(v, doc, "signing.release", "store_password_env",
+  load_required_str(v, doc, "signing.release", "store_password_env",
     &c->release_store_pw_env, 0);
-  ccb_load_required_str(v, doc, "signing.release", "key_password_env",
+  load_required_str(v, doc, "signing.release", "key_password_env",
     &c->release_key_pw_env, 0);
 }
 
 // [build]
 static void ccb_load_build(ccb_validator *v,
     ccb_config *c, const char *variant_override) {
-  ccb_load_replace_str(v, "build", "variant", &c->variant);
+  load_str_field(v, c->project_root, "build", "variant", &c->variant, STR_PLAIN);
   if (strcmp(c->variant, "debug") != 0 && strcmp(c->variant, "release") != 0) {
     ccb_vdiag(v, "CCB-E1005", "build.variant must be 'debug' or 'release'");
   }
@@ -976,26 +1015,15 @@ static void ccb_load_build(ccb_validator *v,
       c->variant = ccb_xstrdup(variant_override);
     }
   }
-  int b = 0;
-  if (ccb_get_bool(v, "build", "kotlinc_daemon", &b)) {
-    c->kotlinc_daemon = b;
-  }
-  long idle = 0;
-  if (ccb_get_int(v, "build", "kotlinc_daemon_idle_seconds", &idle)) {
-    c->kotlinc_daemon_idle_seconds = idle;
-  }
+  load_bool_field(v, "build", "kotlinc_daemon", &c->kotlinc_daemon);
+  load_int_field(v, "build", "kotlinc_daemon_idle_seconds", &c->kotlinc_daemon_idle_seconds);
   if (c->kotlinc_daemon_idle_seconds < CCB_DAEMON_IDLE_MIN_S ||
       c->kotlinc_daemon_idle_seconds > CCB_DAEMON_IDLE_MAX_S) {
     ccb_vdiag(v, "CCB-E1005",
       "build.kotlinc_daemon_idle_seconds must be between 60 and 3600");
   }
-  if (ccb_get_bool(v, "build", "minify", &b)) {
-    c->minify = b;
-  }
-  b = 0;
-  if (ccb_get_bool(v, "build", "shrink_resources", &b)) {
-    c->shrink_resources = b;
-  }
+  load_bool_field(v, "build", "minify", &c->minify);
+  load_bool_field(v, "build", "shrink_resources", &c->shrink_resources);
   // shrink_resources is parsed but no task reads it: accepting true
   // would silently promise shrinking that never happens (Step 7
   // verdict: diagnose, don't ignore). False stays accepted.
@@ -1006,12 +1034,12 @@ static void ccb_load_build(ccb_validator *v,
   if (c->minify && strcmp(c->variant, "debug") == 0) {
     ccb_vdiag(v, "CCB-E1005", "build.minify requires variant = 'release'");
   }
-  ccb_load_replace_str(v, "build", "jvm_target", &c->jvm_target);
+  load_str_field(v, c->project_root, "build", "jvm_target", &c->jvm_target, STR_PLAIN);
   if (strcmp(c->jvm_target, "11") != 0 && strcmp(c->jvm_target, "17") != 0) {
     ccb_vdiag(v, "CCB-E1005", "build.jvm_target must be '11' or '17'");
   }
-  ccb_load_resolved_str(v, c->project_root, "build", "proguard_rules",
-    &c->proguard_rules);
+  load_str_field(v, c->project_root, "build", "proguard_rules",
+    &c->proguard_rules, STR_RESOLVED);
   if (c->minify && c->proguard_rules == NULL) {
     ccb_vdiag(v, "CCB-E1004", "build.minify requires 'build.proguard_rules'");
   }
@@ -1040,12 +1068,12 @@ static void ccb_load_build(ccb_validator *v,
 // were already validated, so a missing second colon means no match.
 static int ccb_maven_version_matches(const char *coord, const char *ev,
     size_t evlen) {
-  const char *c2 = strchr(coord, ':');
-  const char *c3 = c2 != NULL ? strchr(c2 + 1, ':') : NULL;
-  if (c3 == NULL || strlen(c3 + 1) != evlen) {
+  coord_parts p;
+  split_coord(coord, &p);
+  if (p.count != 3 || p.len[2] != evlen) {
     return 0;
   }
-  return memcmp(c3 + 1, ev, evlen) == 0;
+  return memcmp(p.part[2], ev, evlen) == 0;
 }
 
 // Excluding a direct dependency is a config error: the exclusion
@@ -1062,9 +1090,10 @@ static void ccb_deps_check_exclude(ccb_validator *v, ccb_config *c,
   if (!ccb_config_maven_ga(ex, &eg, &eglen, &ea, &ealen)) {
     return;
   }
-  const char *ec2 = strchr(ea, ':');
-  const char *ev = ec2 != NULL ? ec2 + 1 : NULL;
-  size_t evlen = ec2 != NULL ? strlen(ec2 + 1) : 0;
+  coord_parts xp;
+  split_coord(ex, &xp);
+  const char *ev = xp.count == 3 ? xp.part[2] : NULL;
+  size_t evlen = xp.count == 3 ? xp.len[2] : 0;
   for (size_t j = 0; j < c->maven_count; j++) {
     const char *dg = NULL;
     const char *da = NULL;
@@ -1091,7 +1120,7 @@ static void ccb_load_deps(ccb_validator *v, ccb_config *c) {
   ccb_get_str_array(v, "deps", "jars", &c->jars, &c->jars_count);
   ccb_get_str_array(v, "deps", "aars", &c->aars, &c->aars_count);
   ccb_get_str_array(v, "deps", "maven", &c->maven, &c->maven_count);
-  ccb_get_bool(v, "deps", "maven_central", &c->maven_central);
+  load_bool_field(v, "deps", "maven_central", &c->maven_central);
   ccb_get_str_array(v, "deps", "maven_exclude", &c->maven_exclude,
     &c->maven_exclude_count);
   ccb_get_str_array(v, "deps", "maven_repos", &c->maven_repos,
@@ -1122,22 +1151,14 @@ static void ccb_load_deps(ccb_validator *v, ccb_config *c) {
     }
     ccb_deps_check_exclude(v, c, ex);
   }
-  for (size_t i = 0; i < c->jars_count; i++) {
-    char *resolved = ccb_resolve(c->project_root, c->jars[i]);
-    free(c->jars[i]);
-    c->jars[i] = resolved;
-  }
-  for (size_t i = 0; i < c->aars_count; i++) {
-    char *resolved = ccb_resolve(c->project_root, c->aars[i]);
-    free(c->aars[i]);
-    c->aars[i] = resolved;
-  }
+  resolve_each(c->project_root, c->jars, c->jars_count);
+  resolve_each(c->project_root, c->aars, c->aars_count);
 }
 
 // Is this one of the four ABIs CCB knows how to build for?
 static int ccb_ndk_abi_known(const char *abi) {
   static const char *known_abis[] = { "arm64-v8a", "armeabi-v7a", "x86_64", "x86" };
-  for (size_t j = 0; j < 4; j++) {
+  for (size_t j = 0; j < sizeof(known_abis) / sizeof(*known_abis); j++) {
     if (strcmp(abi, known_abis[j]) == 0) {
       return 1;
     }
@@ -1167,11 +1188,7 @@ static void ccb_load_ndk(ccb_validator *v, const ccb_toml_doc *doc,
       ccb_vdiagf(v, "CCB-E1005", "unknown ABI '%s' in ndk.abis", c->ndk_abis[i], "");
     }
   }
-  for (size_t i = 0; i < c->ndk_sources_count; i++) {
-    char *resolved = ccb_resolve(c->project_root, c->ndk_sources[i]);
-    free(c->ndk_sources[i]);
-    c->ndk_sources[i] = resolved;
-  }
+  resolve_each(c->project_root, c->ndk_sources, c->ndk_sources_count);
 }
 
 // [cmake]
@@ -1233,32 +1250,20 @@ static void ccb_load_preview(ccb_validator *v, const ccb_toml_doc *doc,
     return;
   }
   c->has_preview = 1;
-  ccb_load_resolved_str(v, c->project_root, "preview", "styles",
-    &c->preview_styles);
-  ccb_load_resolved_str(v, c->project_root, "preview", "flow",
-    &c->preview_flow);
-  ccb_load_resolved_str(v, c->project_root, "preview", "resources",
-    &c->preview_resources);
-  ccb_load_resolved_str(v, c->project_root, "preview", "layout",
-    &c->preview_layout);
-  ccb_load_resolved_str(v, c->project_root, "preview", "nav_graph",
-    &c->preview_nav_graph);
-  long w = 0;
-  if (ccb_get_int(v, "preview", "phone_width", &w)) {
-    c->preview_phone_width = w;
-  }
-  long h = 0;
-  if (ccb_get_int(v, "preview", "phone_height", &h)) {
-    c->preview_phone_height = h;
-  }
-  int strict = 0;
-  if (ccb_get_bool(v, "preview", "strict", &strict)) {
-    c->preview_strict = strict;
-  }
-  int gate = 0;
-  if (ccb_get_bool(v, "preview", "gate", &gate)) {
-    c->preview_gate = gate;
-  }
+  load_str_field(v, c->project_root, "preview", "styles",
+    &c->preview_styles, STR_RESOLVED);
+  load_str_field(v, c->project_root, "preview", "flow",
+    &c->preview_flow, STR_RESOLVED);
+  load_str_field(v, c->project_root, "preview", "resources",
+    &c->preview_resources, STR_RESOLVED);
+  load_str_field(v, c->project_root, "preview", "layout",
+    &c->preview_layout, STR_RESOLVED);
+  load_str_field(v, c->project_root, "preview", "nav_graph",
+    &c->preview_nav_graph, STR_RESOLVED);
+  load_int_field(v, "preview", "phone_width", &c->preview_phone_width);
+  load_int_field(v, "preview", "phone_height", &c->preview_phone_height);
+  load_bool_field(v, "preview", "strict", &c->preview_strict);
+  load_bool_field(v, "preview", "gate", &c->preview_gate);
   ccb_preview_bindings(v, doc, c);
 }
 
@@ -1301,13 +1306,9 @@ static int ccb_scenario_name_ok(const char *name) {
 // returned pointer is valid until the next scenario is created
 // (appending may move the array).
 static ccb_scenario *ccb_scenario_new(ccb_config *c, char *name) {
-  c->preview_scenarios = ccb_xrealloc(c->preview_scenarios,
-    (c->preview_scenario_count + 1) *
-    sizeof(*c->preview_scenarios));
-  ccb_scenario *sc = &c->preview_scenarios[c->preview_scenario_count];
-  memset(sc, 0, sizeof(*sc));
+  ccb_scenario *sc = append_slot((void **)&c->preview_scenarios,
+    &c->preview_scenario_count, sizeof(*sc));
   sc->name = name;
-  c->preview_scenario_count++;
   return sc;
 }
 
@@ -1340,30 +1341,26 @@ static void ccb_scenario_section(ccb_validator *v, const ccb_toml_doc *doc,
   if (strcmp(section, "branches") == 0) {
     for (size_t i = 0; i < t->count; i++) {
       char *entry = NULL;
-      const char *screen = t->kvs[i].key;
-      if (!ccb_get_str(v, tname, screen, &entry)) {
+      if (!ccb_get_str(v, tname, t->kvs[i].key, &entry)) {
         continue;
       }
-      sc->branches = ccb_xrealloc(sc->branches,
-        (sc->nbranches + 1) * sizeof(*sc->branches));
-      sc->branches[sc->nbranches].screen = ccb_xstrdup(screen);
-      sc->branches[sc->nbranches].entry = entry;
-      sc->nbranches++;
+      ccb_scenario_branch *b = append_slot((void **)&sc->branches,
+        &sc->nbranches, sizeof(*b));
+      b->screen = ccb_xstrdup(t->kvs[i].key);
+      b->entry = entry;
     }
     return;
   }
   if (strcmp(section, "fields") == 0) {
     for (size_t i = 0; i < t->count; i++) {
       char *text = NULL;
-      const char *label = t->kvs[i].key;
-      if (!ccb_get_str(v, tname, label, &text)) {
+      if (!ccb_get_str(v, tname, t->kvs[i].key, &text)) {
         continue;
       }
-      sc->fields = ccb_xrealloc(sc->fields,
-        (sc->nfields + 1) * sizeof(*sc->fields));
-      sc->fields[sc->nfields].label = ccb_xstrdup(label);
-      sc->fields[sc->nfields].text = text;
-      sc->nfields++;
+      ccb_scenario_field *f = append_slot((void **)&sc->fields,
+        &sc->nfields, sizeof(*f));
+      f->label = ccb_xstrdup(t->kvs[i].key);
+      f->text = text;
     }
     return;
   }
@@ -1371,16 +1368,14 @@ static void ccb_scenario_section(ccb_validator *v, const ccb_toml_doc *doc,
     for (size_t i = 0; i < t->count; i++) {
       char **rows = NULL;
       size_t nrows = 0;
-      const char *label = t->kvs[i].key;
-      if (!ccb_get_str_array(v, tname, label, &rows, &nrows)) {
+      if (!ccb_get_str_array(v, tname, t->kvs[i].key, &rows, &nrows)) {
         continue;
       }
-      sc->lists = ccb_xrealloc(sc->lists,
-        (sc->nlists + 1) * sizeof(*sc->lists));
-      sc->lists[sc->nlists].label = ccb_xstrdup(label);
-      sc->lists[sc->nlists].rows = rows;
-      sc->lists[sc->nlists].nrows = nrows;
-      sc->nlists++;
+      ccb_scenario_list *l = append_slot((void **)&sc->lists,
+        &sc->nlists, sizeof(*l));
+      l->label = ccb_xstrdup(t->kvs[i].key);
+      l->rows = rows;
+      l->nrows = nrows;
     }
     return;
   }
@@ -1388,16 +1383,14 @@ static void ccb_scenario_section(ccb_validator *v, const ccb_toml_doc *doc,
     for (size_t i = 0; i < t->count; i++) {
       char **values = NULL;
       size_t nvalues = 0;
-      const char *label = t->kvs[i].key;
-      if (!ccb_get_str_array(v, tname, label, &values, &nvalues)) {
+      if (!ccb_get_str_array(v, tname, t->kvs[i].key, &values, &nvalues)) {
         continue;
       }
-      sc->args = ccb_xrealloc(sc->args,
-        (sc->nargs + 1) * sizeof(*sc->args));
-      sc->args[sc->nargs].label = ccb_xstrdup(label);
-      sc->args[sc->nargs].values = values;
-      sc->args[sc->nargs].nvalues = nvalues;
-      sc->nargs++;
+      ccb_scenario_args *a = append_slot((void **)&sc->args,
+        &sc->nargs, sizeof(*a));
+      a->label = ccb_xstrdup(t->kvs[i].key);
+      a->values = values;
+      a->nvalues = nvalues;
     }
     return;
   }
@@ -1437,15 +1430,14 @@ static void ccb_scenario_table(ccb_validator *v, const ccb_toml_doc *doc,
 
 // [preview.scenario.<name>.<section>] tables, sub-table spelling:
 // branches maps screen -> entry label (strings), lists maps list
-// label -> rows (string arrays), fields maps textfield label ->
-// text (strings), args maps button label -> values (string
-// arrays). The TOML subset has no inline tables, so the plan's
-// `branches = {...}` example is written as a section table
-// instead; the data model is identical. A bare
-// [preview.scenario.<name>] table carries no data: keys under it
-// are CCB-E1001, like any unknown key. Wrong value types are
-// CCB-E1007 via the shared getters. Parsed regardless of whether
-// [preview] exists: the preview-applicability gate, not the
+// label -> row strings, fields maps textfield label -> text
+// (strings), args maps button label -> values (string arrays). The
+// TOML subset has no inline tables, so the plan's `branches = {...}`
+// example is written as a section table instead; the data model is
+// identical. A bare [preview.scenario.<name>] table carries no data:
+// keys under it are CCB-E1001, like any unknown key. Wrong value
+// types are CCB-E1007 via the shared getters. Parsed regardless of
+// whether [preview] exists: the preview-applicability gate, not the
 // config, decides whether scenarios ever run.
 static void ccb_load_scenarios(ccb_validator *v, const ccb_toml_doc *doc,
     ccb_config *c) {
@@ -1461,32 +1453,59 @@ static void ccb_load_scenarios(ccb_validator *v, const ccb_toml_doc *doc,
 
 // ---------- [modules.<name>] ----------
 
+// The <name> in a [prefix.<name>] table, or NULL when the table is
+// not a usable subtable. Dotted or empty names are unknown tables
+// (CCB-E1001); path-unsafe names are CCB-E1005. A table that is not
+// under the prefix at all returns NULL silently.
+static const char *subtable_name(ccb_validator *v, const char *tname,
+    const char *prefix, const char *kind) {
+  size_t plen = strlen(prefix);
+  if (strncmp(tname, prefix, plen) != 0) {
+    return NULL;
+  }
+  const char *name = tname + plen;
+  if (name[0] == '\0' || strchr(name, '.') != NULL) {
+    ccb_vdiagf(v, "CCB-E1001", "unknown table '[%s]'", tname, "");
+    return NULL;
+  }
+  if (strchr(name, '/') != NULL || strchr(name, '\\') != NULL ||
+      strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+    ccb_vdiagf(v, "CCB-E1005", "invalid %s name '%s'", kind, name);
+    return NULL;
+  }
+  return name;
+}
+
+// A module/library package must be declared and must differ from the
+// app package. Returns 1 when both hold; the caller then checks
+// uniqueness against its siblings.
+static int package_declared_and_distinct(ccb_validator *v, ccb_config *c,
+    const char *package, const char *kind, const char *name) {
+  if (package == NULL || package[0] == '\0') {
+    ccb_vdiagf(v, "CCB-E1005",
+      "%s '%s' manifest must declare a package attribute", kind, name);
+    return 0;
+  }
+  if (c->package != NULL && strcmp(package, c->package) == 0) {
+    ccb_vdiagf(v, "CCB-E1005",
+      "%s '%s' package must differ from the app package", kind, name);
+    return 0;
+  }
+  return 1;
+}
+
 // Optional standard-layout inputs: present only when the directory
 // exists on disk.
 static void ccb_module_layout_inputs(ccb_module *m) {
-  char *p = ccb_path_join3(m->dir, "src/main", "res");
-  if (ccb_path_is_dir(p)) {
-    m->res = p;
-  } else {
-    free(p);
-  }
-  p = ccb_path_join3(m->dir, "src/main", "assets");
-  if (ccb_path_is_dir(p)) {
-    m->assets = p;
-  } else {
-    free(p);
-  }
-  p = ccb_path_join3(m->dir, "src/main", "kotlin");
-  if (ccb_path_is_dir(p)) {
-    m->kotlin_dir = p;
-  } else {
-    free(p);
-  }
-  p = ccb_path_join3(m->dir, "src/main", "java");
-  if (ccb_path_is_dir(p)) {
-    m->java_dir = p;
-  } else {
-    free(p);
+  static const char *subs[] = { "res", "assets", "kotlin", "java" };
+  char **slots[] = { &m->res, &m->assets, &m->kotlin_dir, &m->java_dir };
+  for (size_t i = 0; i < sizeof(subs) / sizeof(*subs); i++) {
+    char *p = ccb_path_join3(m->dir, "src/main", subs[i]);
+    if (ccb_path_is_dir(p)) {
+      *slots[i] = p;
+    } else {
+      free(p);
+    }
   }
 }
 
@@ -1495,16 +1514,7 @@ static void ccb_module_layout_inputs(ccb_module *m) {
 // or empty when the manifest was unreadable or declares none.
 static void ccb_module_check_package(ccb_validator *v, ccb_config *c,
     ccb_module *m, const char *mod_name, size_t mi) {
-  if (m->package == NULL || m->package[0] == '\0') {
-    ccb_vdiagf(v, "CCB-E1005",
-      "module '%s' manifest must declare a package attribute",
-      mod_name, "");
-    return;
-  }
-  if (c->package != NULL && strcmp(m->package, c->package) == 0) {
-    ccb_vdiagf(v, "CCB-E1005",
-      "module '%s' package must differ from the app package",
-      mod_name, "");
+  if (!package_declared_and_distinct(v, c, m->package, "module", mod_name)) {
     return;
   }
   for (size_t k = 0; k < mi; k++) {
@@ -1526,11 +1536,9 @@ static void ccb_module_register(ccb_validator *v, const ccb_toml_doc *doc,
     ccb_config *c, const char *tname, const char *mod_name) {
   static const char *module_keys[] = { "dir", "depends" };
   ccb_check_unknown_keys(v, tname, module_keys, 2);
-  size_t mi = c->modules_count++;
-  c->modules = ccb_xrealloc(c->modules,
-    c->modules_count * sizeof(*c->modules));
-  ccb_module *m = &c->modules[mi];
-  memset(m, 0, sizeof(*m));
+  ccb_module *m = append_slot((void **)&c->modules,
+    &c->modules_count, sizeof(*m));
+  size_t mi = c->modules_count - 1;
   m->name = ccb_xstrdup(mod_name);
   char *dir = NULL;
   if (!ccb_get_str(v, tname, "dir", &dir)) {
@@ -1577,17 +1585,8 @@ static void ccb_load_modules(ccb_validator *v, const ccb_toml_doc *doc,
       ccb_vdiagf(v, "CCB-E1001", "unknown table '[%s]'", tname, "");
       continue;
     }
-    if (strncmp(tname, "modules.", 8) != 0) {
-      continue;
-    }
-    const char *mod_name = tname + 8;
-    if (mod_name[0] == '\0' || strchr(mod_name, '.') != NULL) {
-      ccb_vdiagf(v, "CCB-E1001", "unknown table '[%s]'", tname, "");
-      continue;
-    }
-    if (strchr(mod_name, '/') != NULL || strchr(mod_name, '\\') != NULL ||
-        strcmp(mod_name, ".") == 0 || strcmp(mod_name, "..") == 0) {
-      ccb_vdiagf(v, "CCB-E1005", "invalid module name '%s'", mod_name, "");
+    const char *mod_name = subtable_name(v, tname, "modules.", "module");
+    if (mod_name == NULL) {
       continue;
     }
     if (ccb_find_module(c, mod_name) != NULL) {
@@ -1647,16 +1646,7 @@ static char *ccb_aar_package(const char *aar_path) {
 // every module package, and every earlier library package.
 static void ccb_library_check_package(ccb_validator *v, ccb_config *c,
     ccb_module *m, const char *lib_name, size_t li) {
-  if (m->package == NULL || m->package[0] == '\0') {
-    ccb_vdiagf(v, "CCB-E1005",
-      "library '%s' manifest must declare a package attribute",
-      lib_name, "");
-    return;
-  }
-  if (c->package != NULL && strcmp(m->package, c->package) == 0) {
-    ccb_vdiagf(v, "CCB-E1005",
-      "library '%s' package must differ from the app package",
-      lib_name, "");
+  if (!package_declared_and_distinct(v, c, m->package, "library", lib_name)) {
     return;
   }
   for (size_t k = 0; k < c->modules_count; k++) {
@@ -1687,36 +1677,24 @@ static int ccb_lib_get_str(ccb_validator *v, const ccb_toml_doc *doc,
     char **out) {
   const ccb_toml_table *t = ccb_toml_find_table(doc, table);
   const ccb_toml_value *val = ccb_toml_find_value(t, key);
+  ccb_str keypath;
+  ccb_str_init(&keypath);
+  ccb_str_append(&keypath, table);
+  ccb_str_append_c(&keypath, '.');
+  ccb_str_append(&keypath, key);
   if (val == NULL) {
-    ccb_str msg;
-    ccb_str_init(&msg);
-    ccb_str_append(&msg, "library '");
-    ccb_str_append(&msg, lib_toml);
-    ccb_str_append(&msg, "' is missing required key '");
-    ccb_str_append(&msg, table);
-    ccb_str_append(&msg, ".");
-    ccb_str_append(&msg, key);
-    ccb_str_append(&msg, "'");
-    ccb_diag d = ccb_diag_make("CCB-E1004", "config", msg.buf);
-    ccb_str_free(&msg);
-    ccb_diag_list_push(v->diags, &d);
+    ccb_vdiagf(v, "CCB-E1004", "library '%s' is missing required key '%s'",
+      lib_toml, keypath.buf);
+    ccb_str_free(&keypath);
     return 0;
   }
   if (val->type != CCB_TOML_STRING) {
-    ccb_str msg;
-    ccb_str_init(&msg);
-    ccb_str_append(&msg, "library '");
-    ccb_str_append(&msg, lib_toml);
-    ccb_str_append(&msg, "' key '");
-    ccb_str_append(&msg, table);
-    ccb_str_append(&msg, ".");
-    ccb_str_append(&msg, key);
-    ccb_str_append(&msg, "' must be a string");
-    ccb_diag d = ccb_diag_make("CCB-E1007", "config", msg.buf);
-    ccb_str_free(&msg);
-    ccb_diag_list_push(v->diags, &d);
+    ccb_vdiagf(v, "CCB-E1007", "library '%s' key '%s' must be a string",
+      lib_toml, keypath.buf);
+    ccb_str_free(&keypath);
     return 0;
   }
+  ccb_str_free(&keypath);
   *out = ccb_xstrdup(val->str);
   return 1;
 }
@@ -1894,11 +1872,9 @@ static void ccb_library_register(ccb_validator *v, const ccb_toml_doc *doc,
     ccb_config *c, const char *tname, const char *lib_name) {
   static const char *library_keys[] = { "path" };
   ccb_check_unknown_keys(v, tname, library_keys, 1);
-  size_t li = c->libraries_count++;
-  c->libraries = ccb_xrealloc(c->libraries,
-    c->libraries_count * sizeof(*c->libraries));
-  ccb_module *m = &c->libraries[li];
-  memset(m, 0, sizeof(*m));
+  ccb_module *m = append_slot((void **)&c->libraries,
+    &c->libraries_count, sizeof(*m));
+  size_t li = c->libraries_count - 1;
   m->name = ccb_xstrdup(lib_name);
   char *path = NULL;
   if (!ccb_get_str(v, tname, "path", &path)) {
@@ -1942,17 +1918,8 @@ static void ccb_load_dep_libraries(ccb_validator *v,
       ccb_vdiagf(v, "CCB-E1001", "unknown table '[%s]'", tname, "");
       continue;
     }
-    if (strncmp(tname, "deps.library.", 13) != 0) {
-      continue;
-    }
-    const char *lib_name = tname + 13;
-    if (lib_name[0] == '\0' || strchr(lib_name, '.') != NULL) {
-      ccb_vdiagf(v, "CCB-E1001", "unknown table '[%s]'", tname, "");
-      continue;
-    }
-    if (strchr(lib_name, '/') != NULL || strchr(lib_name, '\\') != NULL ||
-        strcmp(lib_name, ".") == 0 || strcmp(lib_name, "..") == 0) {
-      ccb_vdiagf(v, "CCB-E1005", "invalid library name '%s'", lib_name, "");
+    const char *lib_name = subtable_name(v, tname, "deps.library.", "library");
+    if (lib_name == NULL) {
       continue;
     }
     int dup = 0;
@@ -2003,68 +1970,49 @@ static void ccb_check_library_rules(ccb_validator *v, ccb_config *c) {
 // Path existence checks (only when no earlier error already explains
 // the path, and only for declared paths).
 static void ccb_check_paths(ccb_validator *v, ccb_config *c) {
-  if (c->manifest != NULL) {
-    ccb_require_file(v, c->manifest, "manifest");
+  const struct {
+    char **slot;
+    path_need need;
+    const char *what;
+  } singles[] = {
+    { &c->manifest, NEED_FILE, "manifest" },
+    { &c->res, NEED_DIR, "res directory" },
+    { &c->assets, NEED_DIR, "assets directory" },
+    { &c->kotlin_dir, NEED_DIR, "kotlin directory" },
+    { &c->java_dir, NEED_DIR, "java directory" },
+    { &c->cmake_lists, NEED_FILE, "cmake lists file" },
+    { &c->sdk_home, NEED_DIR, "sdk home" },
+    { &c->kotlin_home, NEED_DIR, "kotlin home" },
+    { &c->r8_jar, NEED_FILE, "r8 jar" },
+    { &c->proguard_rules, NEED_FILE, "proguard rules" },
+    { &c->debug_store, NEED_FILE, "debug keystore" },
+    { &c->release_store, NEED_FILE, "release keystore" },
+    { &c->preview_styles, NEED_DIR, "preview styles directory" },
+    { &c->preview_flow, NEED_DIR, "preview flow directory" },
+    { &c->preview_resources, NEED_DIR, "preview resources directory" },
+    { &c->preview_layout, NEED_PATH, "preview layout path" },
+    { &c->preview_nav_graph, NEED_PATH, "preview nav_graph path" },
+  };
+  for (size_t i = 0; i < sizeof(singles) / sizeof(*singles); i++) {
+    if (*singles[i].slot != NULL) {
+      require_path(v, *singles[i].slot, singles[i].need, singles[i].what);
+    }
   }
-  if (c->res != NULL) {
-    ccb_require_dir(v, c->res, "res directory");
-  }
-  if (c->assets != NULL) {
-    ccb_require_dir(v, c->assets, "assets directory");
-  }
-  if (c->kotlin_dir != NULL) {
-    ccb_require_dir(v, c->kotlin_dir, "kotlin directory");
-  }
-  if (c->java_dir != NULL) {
-    ccb_require_dir(v, c->java_dir, "java directory");
-  }
-  for (size_t i = 0; i < c->java_extra_dirs_count; i++) {
-    ccb_require_dir(v, c->java_extra_dirs[i], "java_extra directory");
-  }
-  if (c->cmake_lists != NULL) {
-    ccb_require_file(v, c->cmake_lists, "cmake lists file");
-  }
-  if (c->sdk_home != NULL) {
-    ccb_require_dir(v, c->sdk_home, "sdk home");
-  }
-  if (c->kotlin_home != NULL) {
-    ccb_require_dir(v, c->kotlin_home, "kotlin home");
-  }
-  if (c->r8_jar != NULL) {
-    ccb_require_file(v, c->r8_jar, "r8 jar");
-  }
-  if (c->proguard_rules != NULL) {
-    ccb_require_file(v, c->proguard_rules, "proguard rules");
-  }
-  if (c->debug_store != NULL) {
-    ccb_require_file(v, c->debug_store, "debug keystore");
-  }
-  if (c->release_store != NULL) {
-    ccb_require_file(v, c->release_store, "release keystore");
-  }
-  for (size_t i = 0; i < c->jars_count; i++) {
-    ccb_require_file(v, c->jars[i], "jar dependency");
-  }
-  for (size_t i = 0; i < c->aars_count; i++) {
-    ccb_require_file(v, c->aars[i], "aar dependency");
-  }
-  for (size_t i = 0; i < c->ndk_sources_count; i++) {
-    ccb_require_file(v, c->ndk_sources[i], "ndk source");
-  }
-  if (c->preview_styles != NULL) {
-    ccb_require_dir(v, c->preview_styles, "preview styles directory");
-  }
-  if (c->preview_flow != NULL) {
-    ccb_require_dir(v, c->preview_flow, "preview flow directory");
-  }
-  if (c->preview_resources != NULL) {
-    ccb_require_dir(v, c->preview_resources, "preview resources directory");
-  }
-  if (c->preview_layout != NULL) {
-    ccb_require_path(v, c->preview_layout, "preview layout path");
-  }
-  if (c->preview_nav_graph != NULL) {
-    ccb_require_path(v, c->preview_nav_graph, "preview nav_graph path");
+  const struct {
+    char **arr;
+    size_t count;
+    path_need need;
+    const char *what;
+  } lists[] = {
+    { c->java_extra_dirs, c->java_extra_dirs_count, NEED_DIR, "java_extra directory" },
+    { c->jars, c->jars_count, NEED_FILE, "jar dependency" },
+    { c->aars, c->aars_count, NEED_FILE, "aar dependency" },
+    { c->ndk_sources, c->ndk_sources_count, NEED_FILE, "ndk source" },
+  };
+  for (size_t i = 0; i < sizeof(lists) / sizeof(*lists); i++) {
+    for (size_t j = 0; j < lists[i].count; j++) {
+      require_path(v, lists[i].arr[j], lists[i].need, lists[i].what);
+    }
   }
 }
 

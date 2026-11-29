@@ -72,13 +72,7 @@ static int ccb_termux_add_rendiix(const char *pkg) {
     return -1;
   }
   char *deps[] = { (char *)pkg, "install", "-y", "gnupg", "wget", NULL };
-  ccb_proc_result r;
-  int ok = ccb_proc_run(deps, NULL, NULL, &r) == CCB_OK && r.exit_code == 0;
-  if (!ok) {
-    fputs(r.err != NULL ? r.err : "", stderr);
-  }
-  ccb_proc_result_free(&r);
-  if (!ok) {
+  if (!ccb_run_quiet(deps)) {
     return -1;
   }
   char *list = ccb_path_join(prefix, CCB_RENDIIX_LIST);
@@ -108,11 +102,7 @@ static int ccb_termux_add_rendiix(const char *pkg) {
   }
   char *wget = ccb_sdk_find_on_path("wget");
   char *wargv[] = { wget == NULL ? "wget" : wget, "-qP", keydir, (char *)CCB_RENDIIX_KEY_URL, NULL };
-  ok = wget != NULL && ccb_proc_run(wargv, NULL, NULL, &r) == CCB_OK && r.exit_code == 0;
-  if (!ok) {
-    fputs(r.err != NULL ? r.err : "", stderr);
-  }
-  ccb_proc_result_free(&r);
+  int ok = wget != NULL && ccb_run_quiet(wargv);
   free(wget);
   free(keydir);
   if (!ok) {
@@ -122,11 +112,7 @@ static int ccb_termux_add_rendiix(const char *pkg) {
   }
   char *apt = ccb_sdk_find_on_path("apt");
   char *uargv[] = { apt == NULL ? "apt" : apt, "update", NULL };
-  ok = apt != NULL && ccb_proc_run(uargv, NULL, NULL, &r) == CCB_OK && r.exit_code == 0;
-  if (!ok) {
-    fputs(r.err != NULL ? r.err : "", stderr);
-  }
-  ccb_proc_result_free(&r);
+  ok = apt != NULL && ccb_run_quiet(uargv);
   free(apt);
   if (!ok) {
     remove(list);
@@ -205,9 +191,3 @@ int ccb_setup_install_system_tool(const ccb_jdkinst_info *inst, const char *pkg_
       return -1;
   }
 }
-
-// After every install step, resolve the toolchain and report what
-// still needs attention (e.g. an old kotlinc on PATH shadowing the
-// SDK-home install). Informational only: setup already did what it
-// can; the remaining items need user action. adb is outside the
-// toolchain resolve, so it is checked separately.

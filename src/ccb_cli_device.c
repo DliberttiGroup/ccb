@@ -24,6 +24,17 @@
 
 // ---------- install / run / logcat ----------
 
+// The path when it names a runnable adb, else NULL. Owned.
+static char *runnable_adb(const char *path) {
+  if (path == NULL) {
+    return NULL;
+  }
+  if (access(path, X_OK) == 0 && ccb_sdk_tool_runnable(path, "version")) {
+    return ccb_xstrdup(path);
+  }
+  return NULL;
+}
+
 // adb lives under the SDK's platform-tools; no full toolchain resolve is
 // needed just to find it (that would waste a kotlinc -version probe).
 // Precedence: [sdk] adb, then CCB_ADB, then the SDK's platform-tools
@@ -43,16 +54,16 @@ char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags) {
     }
   }
   if (ov != NULL) {
-    if (access(ov, X_OK) == 0 && ccb_sdk_tool_runnable(ov, "version")) {
-      return ccb_xstrdup(ov);
+    char *adb = runnable_adb(ov);
+    if (adb != NULL) {
+      return adb;
     }
     if (diags != NULL) {
       ccb_str m;
       ccb_str_init(&m);
-      ccb_str_append(&m, label);
-      ccb_str_append(&m, " points at ");
-      ccb_str_append(&m, ov);
-      ccb_str_append(&m, " but it is missing, not executable, or cannot run on this machine");
+      ccb_str_appendf(&m,
+        "%s points at %s but it is missing, not executable, or cannot run on this machine",
+        label, ov);
       ccb_diag d = ccb_diag_make("CCB-E2009", "device", m.buf);
       ccb_str_free(&m);
       ccb_diag_list_push(diags, &d);
@@ -70,18 +81,17 @@ char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags) {
     sdk_home = getenv("ANDROID_SDK_ROOT");
   }
   if (sdk_home != NULL) {
-    char *adb = ccb_path_join(sdk_home, "platform-tools/adb");
-    if (access(adb, X_OK) == 0 && ccb_sdk_tool_runnable(adb, "version")) {
+    char *cand = ccb_path_join(sdk_home, "platform-tools/adb");
+    char *adb = runnable_adb(cand);
+    free(cand);
+    if (adb != NULL) {
       return adb;
     }
-    free(adb);
   }
   char *on_path = ccb_sdk_find_on_path("adb");
-  if (on_path != NULL && ccb_sdk_tool_runnable(on_path, "version")) {
-    return on_path;
-  }
+  char *adb = runnable_adb(on_path);
   free(on_path);
-  return NULL;
+  return adb;
 }
 
 static void ccb_device_diag(ccb_diag_list *diags, const char *code, const char *msg) {
@@ -90,6 +100,60 @@ static void ccb_device_diag(ccb_diag_list *diags, const char *code, const char *
     "connect a device: run 'adb devices' to check. For this VM's phone, use wireless debugging "
     "over the private Tailscale network (see docs/device-setup.md); adb over the public internet is not used.");
   ccb_diag_list_push(diags, &d);
+}
+
+// The CLI --variant override replaces the config variant in place.
+static void apply_variant_override(ccb_args *a, ccb_config *cfg) {
+  if (a->variant != NULL) {
+    free(cfg->variant);
+    cfg->variant = ccb_xstrdup(a->variant);
+  }
+}
+
+// Output APK path for the current variant:
+// build/outputs/<variant>/app.apk. Owned.
+static char *variant_apk_path(ccb_config *cfg) {
+  char *out = ccb_path_join3(cfg->build_dir, "outputs", cfg->variant);
+  char *apk_path = ccb_path_join(out, "app.apk");
+  free(out);
+  return apk_path;
+}
+
+// Reports "adb not found" when adb resolution added no more specific
+// diagnostic of its own.
+static void adb_not_found_diag(ccb_diag_list *diags, size_t before) {
+  if (diags->count == before) {
+    ccb_diag d = ccb_diag_make("CCB-E2009", "install", "adb not found");
+    d.suggestion = ccb_xstrdup("run `ccb setup` to install platform-tools, or put adb on PATH");
+    ccb_diag_list_push(diags, &d);
+  }
+}
+
+// Runs `adb install -r <apk>`; prints its output when verbose or on
+// failure. Returns the exit code (-1 when adb could not spawn).
+static int adb_install(ccb_args *a, const char *adb, const char *apk_path) {
+  char *argv[] = { (char *)adb, "install", "-r", (char *)apk_path, NULL };
+  ccb_proc_result r;
+  ccb_status prc = ccb_proc_run(argv, NULL, NULL, &r);
+  int code = prc == CCB_OK ? r.exit_code : -1;
+  if (a->verbose || code != 0) {
+    fputs(r.out, stdout);
+    fputs(r.err, stderr);
+  }
+  ccb_proc_result_free(&r);
+  return code;
+}
+
+// Fully-qualified component name: package/activity, with a leading
+// '.' on the activity expanding against the package.
+static void component_name(ccb_str *out, const char *package,
+    const char *activity) {
+  ccb_str_append(out, package);
+  ccb_str_append_c(out, '/');
+  if (activity[0] == '.') {
+    ccb_str_append(out, package);
+  }
+  ccb_str_append(out, activity);
 }
 
 int ccb_cmd_install(ccb_args *a) {
@@ -101,13 +165,8 @@ int ccb_cmd_install(ccb_args *a) {
     ccb_diag_list_free(&diags);
     return 2;
   }
-  if (a->variant != NULL) {
-    free(cfg->variant);
-    cfg->variant = ccb_xstrdup(a->variant);
-  }
-  char *out = ccb_path_join3(cfg->build_dir, "outputs", cfg->variant);
-  char *apk_path = ccb_path_join(out, "app.apk");
-  free(out);
+  apply_variant_override(a, cfg);
+  char *apk_path = variant_apk_path(cfg);
   size_t ndiags_before = diags.count;
   char *adb = ccb_find_adb(cfg, &diags);
   if (a->dry_run) {
@@ -129,26 +188,14 @@ int ccb_cmd_install(ccb_args *a) {
     return 1;
   }
   if (adb == NULL) {
-    if (diags.count == ndiags_before) {
-      ccb_diag d = ccb_diag_make("CCB-E2009", "install", "adb not found");
-      d.suggestion = ccb_xstrdup("run `ccb setup` to install platform-tools, or put adb on PATH");
-      ccb_diag_list_push(&diags, &d);
-    }
+    adb_not_found_diag(&diags, ndiags_before);
     ccb_print_diags(a, &diags);
     free(apk_path);
     ccb_config_free(cfg);
     ccb_diag_list_free(&diags);
     return 3;
   }
-  char *argv[] = { adb, "install", "-r", apk_path, NULL };
-  ccb_proc_result r;
-  ccb_status prc = ccb_proc_run(argv, NULL, NULL, &r);
-  int code = prc == CCB_OK ? r.exit_code : -1;
-  if (a->verbose || code != 0) {
-    fputs(r.out, stdout);
-    fputs(r.err, stderr);
-  }
-  ccb_proc_result_free(&r);
+  int code = adb_install(a, adb, apk_path);
   free(adb);
   free(apk_path);
   ccb_config_free(cfg);
@@ -230,13 +277,8 @@ int ccb_cmd_run(ccb_args *a) {
     ccb_diag_list_free(&diags);
     return 2;
   }
-  if (a->variant != NULL) {
-    free(cfg->variant);
-    cfg->variant = ccb_xstrdup(a->variant);
-  }
-  char *out = ccb_path_join3(cfg->build_dir, "outputs", cfg->variant);
-  char *apk_path = ccb_path_join(out, "app.apk");
-  free(out);
+  apply_variant_override(a, cfg);
+  char *apk_path = variant_apk_path(cfg);
   size_t ndiags_before = diags.count;
   char *adb = ccb_find_adb(cfg, &diags);
   if (a->dry_run || a->explain) {
@@ -249,14 +291,7 @@ int ccb_cmd_run(ccb_args *a) {
       if (activity != NULL) {
         ccb_str component;
         ccb_str_init(&component);
-        ccb_str_append(&component, cfg->package);
-        ccb_str_append_c(&component, '/');
-        if (activity[0] == '.') {
-          ccb_str_append(&component, cfg->package);
-          ccb_str_append(&component, activity);
-        } else {
-          ccb_str_append(&component, activity);
-        }
+        component_name(&component, cfg->package, activity);
         free(activity);
         printf("%s shell am start -n %s\n", adb == NULL ? "adb" : adb, component.buf);
         ccb_str_free(&component);
@@ -271,26 +306,14 @@ int ccb_cmd_run(ccb_args *a) {
     return 0;
   }
   if (adb == NULL) {
-    if (diags.count == ndiags_before) {
-      ccb_diag d = ccb_diag_make("CCB-E2009", "install", "adb not found");
-      d.suggestion = ccb_xstrdup("run `ccb setup` to install platform-tools, or put adb on PATH");
-      ccb_diag_list_push(&diags, &d);
-    }
+    adb_not_found_diag(&diags, ndiags_before);
     ccb_print_diags(a, &diags);
     free(apk_path);
     ccb_config_free(cfg);
     ccb_diag_list_free(&diags);
     return 3;
   }
-  char *install_argv[] = { adb, "install", "-r", apk_path, NULL };
-  ccb_proc_result r;
-  ccb_status prc = ccb_proc_run(install_argv, NULL, NULL, &r);
-  int code = prc == CCB_OK ? r.exit_code : -1;
-  if (a->verbose || code != 0) {
-    fputs(r.out, stdout);
-    fputs(r.err, stderr);
-  }
-  ccb_proc_result_free(&r);
+  int code = adb_install(a, adb, apk_path);
   if (code != 0) {
     ccb_device_diag(&diags, "CCB-E5001", "adb install failed");
     ccb_print_diags(a, &diags);
@@ -322,17 +345,11 @@ int ccb_cmd_run(ccb_args *a) {
   }
   ccb_str component;
   ccb_str_init(&component);
-  ccb_str_append(&component, cfg->package);
-  ccb_str_append_c(&component, '/');
-  if (activity[0] == '.') {
-    ccb_str_append(&component, cfg->package);
-    ccb_str_append(&component, activity);
-  } else {
-    ccb_str_append(&component, activity);
-  }
+  component_name(&component, cfg->package, activity);
   free(activity);
   char *launch_argv[] = { adb, "shell", "am", "start", "-n", component.buf, NULL };
-  prc = ccb_proc_run(launch_argv, NULL, NULL, &r);
+  ccb_proc_result r;
+  ccb_status prc = ccb_proc_run(launch_argv, NULL, NULL, &r);
   code = prc == CCB_OK ? r.exit_code : -1;
   if (a->verbose || code != 0) {
     fputs(r.out, stdout);

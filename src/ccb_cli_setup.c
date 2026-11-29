@@ -44,44 +44,44 @@ char *ccb_find_sdkmanager(const char *sdk_home) {
 // Shared by the pre-install skip and the post-install verification.
 int ccb_setup_missing_components(const char *sdk_home, long compile_sdk,
     const char *build_tools, const char **names) {
-  int n = 0;
   char *pt = ccb_path_join(sdk_home, "platform-tools");
-  if (!ccb_path_exists(pt)) {
-    if (names != NULL) {
-      names[n] = "platform-tools";
-    }
-    n++;
-  }
-  free(pt);
   ccb_str ps;
   ccb_str_init(&ps);
   ccb_str_append(&ps, "platforms/android-");
   ccb_str_appendf(&ps, "%ld", compile_sdk);
   char *plat = ccb_path_join(sdk_home, ps.buf);
   ccb_str_free(&ps);
-  if (!ccb_path_exists(plat)) {
-    if (names != NULL) {
-      names[n] = "platform";
-    }
-    n++;
-  }
-  free(plat);
   char *btd = ccb_path_join3(sdk_home, "build-tools", build_tools);
-  if (!ccb_path_exists(btd)) {
-    if (names != NULL) {
-      names[n] = "build-tools";
+  const struct {
+    char *path;
+    const char *name;
+  } cands[] = {
+    { pt, "platform-tools" },
+    { plat, "platform" },
+    { btd, "build-tools" },
+  };
+  int n = 0;
+  for (size_t i = 0; i < sizeof(cands) / sizeof(*cands); i++) {
+    if (!ccb_path_exists(cands[i].path)) {
+      if (names != NULL) {
+        names[n] = cands[i].name;
+      }
+      n++;
     }
-    n++;
+    free(cands[i].path);
   }
-  free(btd);
   return n;
 }
 
-// Download a file with curl (follows redirects) to a temp path.
-// Shared implementation lives in ccb_net; this wrapper keeps the
-// existing setup call sites unchanged.
-static int ccb_download(const char *url, const char *dest) {
-  return ccb_net_download(url, dest);
+// Runs argv, printing its stderr on failure. Returns 1 on success.
+int ccb_run_quiet(char *const argv[]) {
+  ccb_proc_result r;
+  int ok = ccb_proc_run(argv, NULL, NULL, &r) == CCB_OK && r.exit_code == 0;
+  if (!ok) {
+    fputs(r.err != NULL ? r.err : "", stderr);
+  }
+  ccb_proc_result_free(&r);
+  return ok;
 }
 
 // Like ccb_download, but resumes a partial file when the server
@@ -144,6 +144,22 @@ static char *ccb_cache_dir(void) {
   return dir;
 }
 
+// Downloads straight to dest (no cache) and verifies the checksum.
+// Returns 0 on success, -1 on download failure, -2 on checksum
+// failure. The failed download is removed.
+static int download_verified(const char *url, const char *dest,
+    const char *expected_sha) {
+  if (ccb_net_download(url, dest) != 0) {
+    return -1;
+  }
+  char hex[65];
+  if (ccb_sha256_file(dest, hex) != CCB_OK || strcmp(hex, expected_sha) != 0) {
+    remove(dest);
+    return -2;
+  }
+  return 0;
+}
+
 // Download with a shared cache. Pinned downloads (expected_sha
 // given) are cached by URL basename and reused when the cached
 // copy's hash matches, so the ~250MB of setup downloads is fetched
@@ -155,35 +171,19 @@ static char *ccb_cache_dir(void) {
 // told apart from a different file with the same basename).
 int ccb_download_cached(const char *url, const char *dest, const char *expected_sha) {
   if (expected_sha == NULL || strncmp(url, "file://", 7) == 0) {
-    return ccb_download(url, dest);
+    return ccb_net_download(url, dest);
   }
   char *dir = ccb_cache_dir();
   if (dir == NULL || ccb_mkdir_p(dir) != CCB_OK) {
     // No cache available: download directly, but still verify.
     free(dir);
-    if (ccb_download(url, dest) != 0) {
-      return -1;
-    }
-    char hex0[65];
-    if (ccb_sha256_file(dest, hex0) != CCB_OK || strcmp(hex0, expected_sha) != 0) {
-      remove(dest);
-      return -2;
-    }
-    return 0;
+    return download_verified(url, dest, expected_sha);
   }
   const char *base = strrchr(url, '/');
   base = base != NULL ? base + 1 : url;
   if (base[0] == '\0') {
     free(dir);
-    if (ccb_download(url, dest) != 0) {
-      return -1;
-    }
-    char hex0[65];
-    if (ccb_sha256_file(dest, hex0) != CCB_OK || strcmp(hex0, expected_sha) != 0) {
-      remove(dest);
-      return -2;
-    }
-    return 0;
+    return download_verified(url, dest, expected_sha);
   }
   char *cached = ccb_path_join(dir, base);
   free(dir);
@@ -201,7 +201,7 @@ int ccb_download_cached(const char *url, const char *dest, const char *expected_
   char *tmp = ccb_str_steal(&t);
   if (ccb_download_resume(url, tmp) != 0) {
     remove(tmp);
-    if (ccb_download(url, tmp) != 0) {
+    if (ccb_net_download(url, tmp) != 0) {
       remove(tmp);
       free(tmp);
       free(cached);
@@ -299,51 +299,40 @@ int ccb_run_jdkinst_cmd(const ccb_jdkinst_info *inst, char *const cmd[]) {
     argv[k++] = cmd[i];
   }
   argv[k] = NULL;
-  ccb_proc_result r;
-  ccb_status rc = ccb_proc_run(argv, NULL, NULL, &r);
-  int ok = rc == CCB_OK && r.exit_code == 0;
-  if (!ok) {
-    fputs(r.err != NULL ? r.err : "", stderr);
-  }
-  ccb_proc_result_free(&r);
+  int ok = ccb_run_quiet(argv);
   free(argv);
   return ok ? 0 : -1;
 }
 
+// Frees the owned paths of a detected installer.
+void ccb_jdkinst_free(ccb_jdkinst_info *inst) {
+  free(inst->path);
+  free(inst->sudo_path);
+  inst->path = NULL;
+  inst->sudo_path = NULL;
+}
+
 int ccb_install_jdk(const ccb_jdkinst_info *inst) {
-  switch (inst->kind) {
-    case CCB_JDKINST_TERMUX: {
-      char *cmd[] = { "install", "-y", "openjdk-17", NULL };
-      return ccb_run_jdkinst_cmd(inst, cmd);
+  // Installing a JDK is installing one system package: the only
+  // per-installer difference is the package name.
+  static const struct {
+    ccb_jdkinst kind;
+    const char *pkg;
+  } pkgs[] = {
+    { CCB_JDKINST_TERMUX, "openjdk-17" },
+    { CCB_JDKINST_APT, "openjdk-17-jdk" },
+    { CCB_JDKINST_DNF, "java-17-openjdk-devel" },
+    { CCB_JDKINST_YUM, "java-17-openjdk-devel" },
+    { CCB_JDKINST_PACMAN, "jdk17-openjdk" },
+    { CCB_JDKINST_ZYPPER, "java-17-openjdk-devel" },
+    { CCB_JDKINST_APK, "openjdk17" },
+  };
+  for (size_t i = 0; i < sizeof(pkgs) / sizeof(*pkgs); i++) {
+    if (pkgs[i].kind == inst->kind) {
+      return ccb_setup_install_system_tool(inst, pkgs[i].pkg, 0);
     }
-    case CCB_JDKINST_APT: {
-      char *upd[] = { "update", NULL };
-      if (ccb_run_jdkinst_cmd(inst, upd) != 0) {
-        return -1;
-      }
-      char *cmd[] = { "install", "-y", "openjdk-17-jdk", NULL };
-      return ccb_run_jdkinst_cmd(inst, cmd);
-    }
-    case CCB_JDKINST_DNF:
-    case CCB_JDKINST_YUM: {
-      char *cmd[] = { "install", "-y", "java-17-openjdk-devel", NULL };
-      return ccb_run_jdkinst_cmd(inst, cmd);
-    }
-    case CCB_JDKINST_PACMAN: {
-      char *cmd[] = { "-Sy", "--noconfirm", "jdk17-openjdk", NULL };
-      return ccb_run_jdkinst_cmd(inst, cmd);
-    }
-    case CCB_JDKINST_ZYPPER: {
-      char *cmd[] = { "install", "-y", "java-17-openjdk-devel", NULL };
-      return ccb_run_jdkinst_cmd(inst, cmd);
-    }
-    case CCB_JDKINST_APK: {
-      char *cmd[] = { "add", "openjdk17", NULL };
-      return ccb_run_jdkinst_cmd(inst, cmd);
-    }
-    default:
-      return -1;
   }
+  return -1;
 }
 
 // Returns 1 when the user answered yes, 0 otherwise (no, EOF, no TTY).

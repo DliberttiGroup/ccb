@@ -22,6 +22,16 @@
 #include <sys/stat.h>
 #include "ccb_cli_internal.h"
 
+static void print_diag_warnings(ccb_diag_list *diags, int with_suggestions) {
+  for (size_t i = 0; i < diags->count; i++) {
+    ccb_diag *d = &diags->items[i];
+    fprintf(stderr, "warning: %s: %s\n", d->code, d->message);
+    if (with_suggestions && d->suggestion != NULL) {
+      fprintf(stderr, "  suggestion: %s\n", d->suggestion);
+    }
+  }
+}
+
 static void ccb_setup_final_pass(ccb_config *cfg, long compile_sdk, const char *build_tools) {
   ccb_config *pass_cfg = cfg;
   ccb_config defcfg;
@@ -38,13 +48,7 @@ static void ccb_setup_final_pass(ccb_config *cfg, long compile_sdk, const char *
     fprintf(stderr, "toolchain check: ok\n");
     ccb_sdk_free(sdk);
   } else {
-    for (size_t i = 0; i < diags.count; i++) {
-      ccb_diag *d = &diags.items[i];
-      fprintf(stderr, "warning: %s: %s\n", d->code, d->message);
-      if (d->suggestion != NULL) {
-        fprintf(stderr, "  suggestion: %s\n", d->suggestion);
-      }
-    }
+    print_diag_warnings(&diags, 1);
     fprintf(stderr, "warning: setup finished with the above gaps; fix them, then rerun `ccb setup` or `ccb check`.\n");
   }
   ccb_diag_list_free(&diags);
@@ -53,9 +57,7 @@ static void ccb_setup_final_pass(ccb_config *cfg, long compile_sdk, const char *
   char *adb = ccb_find_adb(pass_cfg, &adiags);
   if (adb == NULL) {
     if (adiags.count > 0) {
-      for (size_t i = 0; i < adiags.count; i++) {
-        fprintf(stderr, "warning: %s: %s\n", adiags.items[i].code, adiags.items[i].message);
-      }
+      print_diag_warnings(&adiags, 0);
     } else {
       fprintf(stderr, "warning: adb not found: install platform-tools or put adb on PATH to use `ccb install` / `ccb run`.\n");
     }
@@ -125,14 +127,12 @@ static int ccb_setup_ensure_java(ccb_args *a) {
     ccb_jdkinst_info inst;
     ccb_detect_jdkinst(&inst);
     if (!ccb_setup_java_decide(a, &inst)) {
-      free(inst.path);
-      free(inst.sudo_path);
+      ccb_jdkinst_free(&inst);
       return 3;
     }
     fprintf(stderr, "Installing OpenJDK 17 via %s...\n", inst.display);
     int irc = ccb_install_jdk(&inst);
-    free(inst.path);
-    free(inst.sudo_path);
+    ccb_jdkinst_free(&inst);
     if (irc != 0) {
       fprintf(stderr, "error: failed to install OpenJDK 17 via %s.\n", inst.display);
       return 3;
@@ -220,7 +220,6 @@ static int ccb_setup_bootstrap_sdkmanager(ccb_setup_ctx *ctx) {
   const char *sdk_home = ctx->sdk_home;
   char *tmp = NULL;
   char *unzip_dir = NULL;
-  char *unzip = NULL;
   // Bootstrap: download the official cmdline-tools archive.
   fprintf(stderr, "cmdline-tools not found, downloading the official archive...\n");
   if (ccb_mkdir_p(sdk_home) != CCB_OK) {
@@ -230,11 +229,8 @@ static int ccb_setup_bootstrap_sdkmanager(ccb_setup_ctx *ctx) {
   tmp = ccb_path_join(sdk_home, "cmdline-tools.zip");
   {
     const char *url = "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip";
-    int drc = ccb_download_cached(url, tmp, CCB_CMDLINE_SHA256);
-    if (drc != 0) {
-      fprintf(stderr, "error: %s: %s\n",
-        drc == -2 ? "downloaded cmdline-tools archive failed checksum verification" : "download failed",
-        url);
+    if (ccb_download_checked(url, tmp, CCB_CMDLINE_SHA256,
+        "cmdline-tools archive") != 0) {
       remove(tmp);
       free(tmp);
       return 3;
@@ -247,13 +243,8 @@ static int ccb_setup_bootstrap_sdkmanager(ccb_setup_ctx *ctx) {
     free(tmp);
     return 3;
   }
-  unzip = ccb_sdk_find_on_path("unzip");
   {
-    char *unzip_argv[] = { unzip == NULL ? "unzip" : unzip, "-q", tmp, "-d", unzip_dir, NULL };
-    ccb_proc_result r;
-    int unzip_ok = unzip != NULL && ccb_proc_run(unzip_argv, NULL, NULL, &r) == CCB_OK && r.exit_code == 0;
-    ccb_proc_result_free(&r);
-    free(unzip);
+    int unzip_ok = ccb_unzip_to(tmp, unzip_dir);
     remove(tmp);
     free(tmp);
     if (!unzip_ok) {
@@ -383,14 +374,7 @@ static int ccb_setup_maybe_upgrade_kotlinc(ccb_setup_ctx *ctx, int *upgraded) {
     free(home_bin);
     return 0;
   }
-  {
-    char *argv[] = { home_bin, "-version", NULL };
-    ccb_proc_result vr;
-    if (ccb_proc_run(argv, NULL, NULL, &vr) == CCB_OK) {
-      ver = ccb_sdk_parse_kotlin_version(vr.err);
-    }
-    ccb_proc_result_free(&vr);
-  }
+  ver = ccb_kotlinc_version_of(home_bin);
   if (ver != NULL && strcmp(ver, CCB_KOTLIN_VERSION) == 0) {
     free(ver);
     free(home_bin);
@@ -499,6 +483,14 @@ static int ccb_setup_ensure_r8(ccb_setup_ctx *ctx) {
 // One host tool that may need installing from the platform package
 // manager (aapt2, zipalign, or adb).
 
+// 1 when a host tool still needs installing: no override pins the
+// choice and no runnable copy resolves from the SDK or PATH.
+static int tool_needed(int overridden, const char *sdk_path,
+    const char *arg, const char *name) {
+  return !overridden && !ccb_tool_runs(sdk_path, arg) &&
+    !ccb_path_tool_runs(name, arg);
+}
+
 // Works out which host tools still need installing, honouring
 // overrides (config or CCB_* env) and the runnable checks.
 static void ccb_setup_host_tools_needed(ccb_setup_ctx *ctx, ccb_host_tool tools[3]) {
@@ -509,19 +501,16 @@ static void ccb_setup_host_tools_needed(ccb_setup_ctx *ctx, ccb_host_tool tools[
   char *sdk_aapt2 = ccb_path_join(bt_dir, "aapt2");
   char *sdk_zipalign = ccb_path_join(bt_dir, "zipalign");
   char *sdk_adb = ccb_path_join(ctx->sdk_home, "platform-tools/adb");
-  int need_aapt2 = 0;
-  int need_zipalign = 0;
-  int need_adb = 0;
   free(bt_dir);
-  need_aapt2 = !ov_aapt2 && !ccb_tool_runs(sdk_aapt2, "version") && !ccb_path_tool_runs("aapt2", "version");
-  need_zipalign = !ov_zipalign && !ccb_tool_runs(sdk_zipalign, NULL) && !ccb_path_tool_runs("zipalign", NULL);
-  need_adb = !ov_adb && !ccb_tool_runs(sdk_adb, "version") && !ccb_path_tool_runs("adb", "version");
+  tools[0] = (ccb_host_tool){ "aapt2", "aapt2", "version", 0,
+    tool_needed(ov_aapt2, sdk_aapt2, "version", "aapt2") };
+  tools[1] = (ccb_host_tool){ "zipalign", "zipalign", NULL, 1,
+    tool_needed(ov_zipalign, sdk_zipalign, NULL, "zipalign") };
+  tools[2] = (ccb_host_tool){ "adb", "android-tools", "version", 0,
+    tool_needed(ov_adb, sdk_adb, "version", "adb") };
   free(sdk_aapt2);
   free(sdk_zipalign);
   free(sdk_adb);
-  tools[0] = (ccb_host_tool){ "aapt2", "aapt2", "version", 0, need_aapt2 };
-  tools[1] = (ccb_host_tool){ "zipalign", "zipalign", NULL, 1, need_zipalign };
-  tools[2] = (ccb_host_tool){ "adb", "android-tools", "version", 0, need_adb };
 }
 
 // Asks whether to install the missing host tools: 1 installs, 0
@@ -609,8 +598,7 @@ static int ccb_setup_install_host_tools(ccb_setup_ctx *ctx) {
   }
   any = tools[0].needed || tools[1].needed || tools[2].needed;
   if (!any || inst.kind == CCB_JDKINST_NONE) {
-    free(inst.path);
-    free(inst.sudo_path);
+    ccb_jdkinst_free(&inst);
     return 0;
   }
   go = ccb_setup_host_tools_decide(ctx->a, &inst, tools);
@@ -620,14 +608,12 @@ static int ccb_setup_install_host_tools(ccb_setup_ctx *ctx) {
         continue;
       }
       if (ccb_setup_install_host_tool(&inst, &tools[i]) != 0) {
-        free(inst.path);
-        free(inst.sudo_path);
+        ccb_jdkinst_free(&inst);
         return 3;
       }
     }
   }
-  free(inst.path);
-  free(inst.sudo_path);
+  ccb_jdkinst_free(&inst);
   return 0;
 }
 

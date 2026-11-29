@@ -24,6 +24,12 @@
 
 // ---------- daemon ----------
 
+// 1 when either captured stream of a finished process mentions text.
+static int proc_mentions(ccb_proc_result *r, const char *text) {
+  return (r->out != NULL && strstr(r->out, text) != NULL) ||
+    (r->err != NULL && strstr(r->err, text) != NULL);
+}
+
 // Stop the project's kotlinc daemon. Returns 1 when a daemon was
 // stopped, 0 when none was running, -1 when the stop could not even
 // run (missing jars, spawn failure, daemon unreachable). The stop
@@ -41,10 +47,8 @@ static int ccb_daemon_stop(const ccb_config *cfg, const ccb_sdk *sdk) {
   if (ccb_proc_run(argv, NULL, NULL, &r) != CCB_OK) {
     return -1;
   }
-  int stopped = strstr(r.out, "Daemon shut down successfully") != NULL ||
-    strstr(r.err, "Daemon shut down successfully") != NULL;
-  int none = strstr(r.out, "No daemon found to shut down") != NULL ||
-    strstr(r.err, "No daemon found to shut down") != NULL;
+  int stopped = proc_mentions(&r, "Daemon shut down successfully");
+  int none = proc_mentions(&r, "No daemon found to shut down");
   ccb_proc_result_free(&r);
   if (stopped) {
     return 1;
@@ -159,6 +163,20 @@ int ccb_cmd_clean(ccb_args *a) {
   return 0;
 }
 
+// The executable at <home>/<rel>, or NULL when the home is unset or
+// holds no executable there. Owned.
+static char *executable_under(const char *home, const char *rel) {
+  if (home == NULL) {
+    return NULL;
+  }
+  char *p = ccb_path_join(home, rel);
+  if (access(p, X_OK) == 0) {
+    return p;
+  }
+  free(p);
+  return NULL;
+}
+
 int ccb_cmd_doctor(ccb_args *a) {
   ccb_diag_list diags;
   ccb_diag_list_init(&diags);
@@ -196,35 +214,24 @@ int ccb_cmd_doctor(ccb_args *a) {
     } else if (a->json) {
       ccb_str s;
       ccb_str_init(&s);
-      ccb_str_append(&s, "{\"event\":\"doctor\",\"project\":");
-      ccb_json_escape(&s, cfg->name);
-      ccb_str_append(&s, ",\"package\":");
-      ccb_json_escape(&s, cfg->package);
-      ccb_str_append(&s, ",\"sdk\":");
-      ccb_json_escape(&s, sdk->sdk_home);
-      ccb_str_append(&s, ",\"build_tools\":");
-      ccb_json_escape(&s, sdk->build_tools_version);
-      ccb_str_append(&s, ",\"aapt2\":");
-      ccb_json_escape(&s, sdk->aapt2);
-      ccb_str_append(&s, ",\"aapt2_source\":");
-      ccb_json_escape(&s, sdk->aapt2_source == NULL ? "default" : sdk->aapt2_source);
-      ccb_str_append(&s, ",\"zipalign\":");
-      ccb_json_escape(&s, sdk->zipalign);
-      ccb_str_append(&s, ",\"zipalign_source\":");
-      ccb_json_escape(&s, sdk->zipalign_source == NULL ? "default" : sdk->zipalign_source);
-      if (sdk->kotlin_version[0] == '\0') {
-        ccb_str_append(&s, ",\"kotlin\":null");
-      } else {
-        ccb_str_append(&s, ",\"kotlin\":");
-        ccb_json_escape(&s, sdk->kotlin_version);
-      }
-      ccb_str_appendf(&s, ",\"java\":%d", sdk->java_major);
-      if (cfg->has_ndk) {
-        ccb_str_append(&s, ",\"ndk\":");
-        ccb_json_escape(&s, sdk->ndk_home);
-      } else {
-        ccb_str_append(&s, ",\"ndk\":null");
-      }
+      ccb_str_append_c(&s, '{');
+      int first = 1;
+      ccb_json_field_str(&s, &first, "event", "doctor");
+      ccb_json_field_str(&s, &first, "project", cfg->name);
+      ccb_json_field_str(&s, &first, "package", cfg->package);
+      ccb_json_field_str(&s, &first, "sdk", sdk->sdk_home);
+      ccb_json_field_str(&s, &first, "build_tools", sdk->build_tools_version);
+      ccb_json_field_str(&s, &first, "aapt2", sdk->aapt2);
+      ccb_json_field_str(&s, &first, "aapt2_source",
+        sdk->aapt2_source == NULL ? "default" : sdk->aapt2_source);
+      ccb_json_field_str(&s, &first, "zipalign", sdk->zipalign);
+      ccb_json_field_str(&s, &first, "zipalign_source",
+        sdk->zipalign_source == NULL ? "default" : sdk->zipalign_source);
+      ccb_json_field_str(&s, &first, "kotlin",
+        sdk->kotlin_version[0] == '\0' ? NULL : sdk->kotlin_version);
+      ccb_json_field_int(&s, &first, "java", sdk->java_major);
+      ccb_json_field_str(&s, &first, "ndk",
+        cfg->has_ndk ? sdk->ndk_home : NULL);
       ccb_str_append(&s, "}\n");
       fputs(s.buf, stdout);
       ccb_str_free(&s);
@@ -248,36 +255,16 @@ int ccb_cmd_doctor(ccb_args *a) {
     ccb_config_free(cfg);
   } else {
     // Environment-only probes.
-    char *java = NULL;
-    const char *jh = getenv("JAVA_HOME");
-    if (jh != NULL) {
-      char *p = ccb_path_join(jh, "bin/java");
-      if (access(p, X_OK) == 0) {
-        java = p;
-      } else {
-        free(p);
-      }
-    }
+    char *java = executable_under(getenv("JAVA_HOME"), "bin/java");
     if (java == NULL) {
       java = ccb_sdk_find_on_path("java");
     }
-    char *kotlinc = NULL;
-    const char *kh = getenv("KOTLIN_HOME");
-    if (kh != NULL) {
+    char *kotlinc = executable_under(getenv("KOTLIN_HOME"), "bin/kotlinc");
+    if (kotlinc == NULL) {
       // Same tolerance as toolchain resolution: accept the nested
       // distribution layout (KOTLIN_HOME/kotlinc/bin/kotlinc).
-      char *p = ccb_path_join3(kh, "bin", "kotlinc");
-      if (access(p, X_OK) == 0) {
-        kotlinc = p;
-      } else {
-        free(p);
-        p = ccb_path_join3(kh, "kotlinc/bin", "kotlinc");
-        if (access(p, X_OK) == 0) {
-          kotlinc = p;
-        } else {
-          free(p);
-        }
-      }
+      kotlinc = executable_under(getenv("KOTLIN_HOME"),
+        "kotlinc/bin/kotlinc");
     }
     if (kotlinc == NULL) {
       kotlinc = ccb_sdk_find_on_path("kotlinc");
@@ -289,26 +276,14 @@ int ccb_cmd_doctor(ccb_args *a) {
     if (a->json) {
       ccb_str s;
       ccb_str_init(&s);
-      ccb_str_append(&s, "{\"event\":\"doctor\",\"config\":");
-      ccb_str_append(&s, cfg_state == 1 ? "null" : "\"invalid\"");
-      ccb_str_append(&s, ",\"java\":");
-      if (java != NULL) {
-        ccb_json_escape(&s, java);
-      } else {
-        ccb_str_append(&s, "null");
-      }
-      ccb_str_append(&s, ",\"kotlinc\":");
-      if (kotlinc != NULL) {
-        ccb_json_escape(&s, kotlinc);
-      } else {
-        ccb_str_append(&s, "null");
-      }
-      ccb_str_append(&s, ",\"sdk\":");
-      if (sdk_home != NULL) {
-        ccb_json_escape(&s, sdk_home);
-      } else {
-        ccb_str_append(&s, "null");
-      }
+      ccb_str_append_c(&s, '{');
+      int first = 1;
+      ccb_json_field_str(&s, &first, "event", "doctor");
+      ccb_json_field_str(&s, &first, "config",
+        cfg_state == 1 ? NULL : "invalid");
+      ccb_json_field_str(&s, &first, "java", java);
+      ccb_json_field_str(&s, &first, "kotlinc", kotlinc);
+      ccb_json_field_str(&s, &first, "sdk", sdk_home);
       ccb_str_append(&s, "}\n");
       fputs(s.buf, stdout);
       ccb_str_free(&s);

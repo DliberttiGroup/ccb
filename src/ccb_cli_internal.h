@@ -158,4 +158,62 @@ int ccb_cmd_install(ccb_args *a);
 int ccb_cmd_run(ccb_args *a);
 int ccb_cmd_logcat(ccb_args *a);
 
+// Runs argv, printing its stderr on failure. Returns 1 on success.
+int ccb_run_quiet(char *const argv[]);
+// Runs <path> -version and parses the kotlinc version from stderr.
+// Returns the version (owned) or NULL when it cannot be determined.
+char *ccb_kotlinc_version_of(const char *path);
+// Runs `unzip -q zip -d dir`. Returns 1 on success.
+int ccb_unzip_to(const char *zip, const char *dir);
+// Frees the owned paths of a detected installer.
+void ccb_jdkinst_free(ccb_jdkinst_info *inst);
+// Downloads url to dest (cached + checksum-verified); on failure
+// prints the error and returns the ccb_download_cached code
+// (0, -1 download failure, -2 checksum failure). what names the
+// download in the checksum message ("kotlinc archive", "r8 jar").
+int ccb_download_checked(const char *url, const char *dest,
+  const char *sha, const char *what);
+
+// JSON object-field builders. Each appends ,"key":value to an object
+// under construction, tracking whether a comma is needed in *first
+// (start it at 1 after writing '{'). String values are escaped; a
+// NULL string renders as null. _raw takes pre-built JSON.
+static inline void ccb_json_comma(ccb_str *s, int *first) {
+  if (!*first) {
+    ccb_str_append_c(s, ',');
+  }
+  *first = 0;
+}
+
+static inline void ccb_json_field_str(ccb_str *s, int *first,
+    const char *key, const char *value) {
+  ccb_json_comma(s, first);
+  ccb_str_append_c(s, '"');
+  ccb_str_append(s, key);
+  ccb_str_append(s, "\":");
+  if (value != NULL) {
+    ccb_json_escape(s, value);
+  } else {
+    ccb_str_append(s, "null");
+  }
+}
+
+static inline void ccb_json_field_int(ccb_str *s, int *first,
+    const char *key, long value) {
+  ccb_json_comma(s, first);
+  ccb_str_appendf(s, "\"%s\":%ld", key, value);
+}
+
+static inline void ccb_json_field_bool(ccb_str *s, int *first,
+    const char *key, int value) {
+  ccb_json_comma(s, first);
+  ccb_str_appendf(s, "\"%s\":%s", key, value ? "true" : "false");
+}
+
+static inline void ccb_json_field_raw(ccb_str *s, int *first,
+    const char *key, const char *value) {
+  ccb_json_comma(s, first);
+  ccb_str_appendf(s, "\"%s\":%s", key, value);
+}
+
 #endif // CCB_CLI_INTERNAL_H

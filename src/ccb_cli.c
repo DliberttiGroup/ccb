@@ -14,7 +14,6 @@
 #include "ccb_sdk.h"
 #include "ccb_pipeline.h"
 #include "ccb_zip.h"
-#include "ccb_lsp.h"
 #include "ccb_cli.h"
 #include <unistd.h>
 #include <sys/stat.h>
@@ -81,28 +80,24 @@ static void ccb_print_diags_json(ccb_diag_list *diags) {
     ccb_diag *d = &diags->items[i];
     ccb_str s;
     ccb_str_init(&s);
-    ccb_str_append(&s, "{\"event\":\"diagnostic\",\"code\":");
-    ccb_json_escape(&s, d->code);
-    ccb_str_append(&s, ",\"phase\":");
-    ccb_json_escape(&s, d->phase);
-    ccb_str_append(&s, ",\"message\":");
-    ccb_json_escape(&s, d->message);
+    ccb_str_append_c(&s, '{');
+    int first = 1;
+    ccb_json_field_str(&s, &first, "event", "diagnostic");
+    ccb_json_field_str(&s, &first, "code", d->code);
+    ccb_json_field_str(&s, &first, "phase", d->phase);
+    ccb_json_field_str(&s, &first, "message", d->message);
     if (d->file != NULL) {
-      ccb_str_append(&s, ",\"file\":");
-      ccb_json_escape(&s, d->file);
-      ccb_str_appendf(&s, ",\"line\":%ld", d->line);
+      ccb_json_field_str(&s, &first, "file", d->file);
+      ccb_json_field_int(&s, &first, "line", d->line);
     }
     if (d->command != NULL) {
-      ccb_str_append(&s, ",\"command\":");
-      ccb_json_escape(&s, d->command);
+      ccb_json_field_str(&s, &first, "command", d->command);
     }
     if (d->suggestion != NULL) {
-      ccb_str_append(&s, ",\"suggestion\":");
-      ccb_json_escape(&s, d->suggestion);
+      ccb_json_field_str(&s, &first, "suggestion", d->suggestion);
     }
     if (d->task_id != NULL) {
-      ccb_str_append(&s, ",\"task\":");
-      ccb_json_escape(&s, d->task_id);
+      ccb_json_field_str(&s, &first, "task", d->task_id);
     }
     ccb_str_append(&s, "}\n");
     fputs(s.buf, stdout);
@@ -167,6 +162,82 @@ static int ccb_write_scaffold_file(const char *dir, const char *rel, const char 
   return 0;
 }
 
+// Scaffold file contents that interpolate the package or name.
+typedef struct {
+  ccb_str pkg_path;
+  ccb_str toml;
+  ccb_str manifest;
+  ccb_str activity;
+  ccb_str kt_path;
+  ccb_str strings;
+  ccb_str readme;
+} scaffold_texts;
+
+static void free_scaffold_texts(scaffold_texts *t) {
+  ccb_str_free(&t->pkg_path);
+  ccb_str_free(&t->toml);
+  ccb_str_free(&t->manifest);
+  ccb_str_free(&t->activity);
+  ccb_str_free(&t->kt_path);
+  ccb_str_free(&t->strings);
+  ccb_str_free(&t->readme);
+}
+
+static void build_scaffold_texts(scaffold_texts *t, const char *package, const char *name) {
+  memset(t, 0, sizeof(*t));
+  ccb_str_init(&t->pkg_path);
+  for (const char *c = package; *c != '\0'; c++) {
+    ccb_str_append_c(&t->pkg_path, *c == '.' ? '/' : *c);
+  }
+  ccb_str_init(&t->toml);
+  ccb_str_append(&t->toml, "ccb_version = 1\n\n[project]\nname = \"");
+  ccb_str_append(&t->toml, name);
+  ccb_str_append(&t->toml, "\"\npackage = \"");
+  ccb_str_append(&t->toml, package);
+  ccb_str_append(&t->toml, "\"\nversion = \"1.0\"\nversion_code = 1\nmin_sdk = 26\n"
+    "target_sdk = 35\ncompile_sdk = 35\n\n[paths]\nmanifest = \"src/main/AndroidManifest.xml\"\n"
+    "res = \"src/main/res\"\nkotlin = \"src/main/kotlin\"\n");
+  ccb_str_init(&t->manifest);
+  ccb_str_append(&t->manifest, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
+    "  package=\"");
+  ccb_str_append(&t->manifest, package);
+  ccb_str_append(&t->manifest, "\">\n"
+    "  <application android:label=\"@string/app_name\" android:theme=\"@style/AppTheme\">\n"
+    "    <activity android:name=\".MainActivity\" android:exported=\"true\">\n"
+    "      <intent-filter>\n"
+    "        <action android:name=\"android.intent.action.MAIN\" />\n"
+    "        <category android:name=\"android.intent.category.LAUNCHER\" />\n"
+    "      </intent-filter>\n"
+    "    </activity>\n"
+    "  </application>\n"
+    "</manifest>\n");
+  ccb_str_init(&t->activity);
+  ccb_str_append(&t->activity, "package ");
+  ccb_str_append(&t->activity, package);
+  ccb_str_append(&t->activity, "\n\nimport android.app.Activity\nimport android.os.Bundle\n\n"
+    "class MainActivity : Activity() {\n"
+    "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+    "    super.onCreate(savedInstanceState)\n"
+    "    setContentView(R.layout.activity_main)\n"
+    "  }\n"
+    "}\n");
+  ccb_str_init(&t->kt_path);
+  ccb_str_append(&t->kt_path, "src/main/kotlin/");
+  ccb_str_append(&t->kt_path, t->pkg_path.buf);
+  ccb_str_append(&t->kt_path, "/MainActivity.kt");
+  ccb_str_init(&t->strings);
+  ccb_str_append(&t->strings, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n"
+    "  <string name=\"app_name\">");
+  ccb_str_append(&t->strings, name);
+  ccb_str_append(&t->strings, "</string>\n"
+    "  <string name=\"hello\">Hello from CCB!</string>\n</resources>\n");
+  ccb_str_init(&t->readme);
+  ccb_str_append(&t->readme, "# ");
+  ccb_str_append(&t->readme, name);
+  ccb_str_append(&t->readme, "\n\nBuilt with CCB. Build the debug APK with:\n\n```\nccb build\n```\n");
+}
+
 static int ccb_cmd_init(ccb_args *a) {
   const char *dir = a->positional == NULL ? "." : a->positional;
   const char *package = a->init_package == NULL ? "com.example.hello" : a->init_package;
@@ -182,53 +253,8 @@ static int ccb_cmd_init(ccb_args *a) {
     return 2;
   }
   free(toml_path);
-  // Package path for the Kotlin source tree.
-  ccb_str pkg_path;
-  ccb_str_init(&pkg_path);
-  for (const char *c = package; *c != '\0'; c++) {
-    ccb_str_append_c(&pkg_path, *c == '.' ? '/' : *c);
-  }
-  ccb_str toml;
-  ccb_str_init(&toml);
-  ccb_str_append(&toml, "ccb_version = 1\n\n[project]\nname = \"");
-  ccb_str_append(&toml, name);
-  ccb_str_append(&toml, "\"\npackage = \"");
-  ccb_str_append(&toml, package);
-  ccb_str_append(&toml, "\"\nversion = \"1.0\"\nversion_code = 1\nmin_sdk = 26\n"
-    "target_sdk = 35\ncompile_sdk = 35\n\n[paths]\nmanifest = \"src/main/AndroidManifest.xml\"\n"
-    "res = \"src/main/res\"\nkotlin = \"src/main/kotlin\"\n");
-  ccb_str manifest;
-  ccb_str_init(&manifest);
-  ccb_str_append(&manifest, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-    "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
-    "  package=\"");
-  ccb_str_append(&manifest, package);
-  ccb_str_append(&manifest, "\">\n"
-    "  <application android:label=\"@string/app_name\" android:theme=\"@style/AppTheme\">\n"
-    "    <activity android:name=\".MainActivity\" android:exported=\"true\">\n"
-    "      <intent-filter>\n"
-    "        <action android:name=\"android.intent.action.MAIN\" />\n"
-    "        <category android:name=\"android.intent.category.LAUNCHER\" />\n"
-    "      </intent-filter>\n"
-    "    </activity>\n"
-    "  </application>\n"
-    "</manifest>\n");
-  ccb_str activity;
-  ccb_str_init(&activity);
-  ccb_str_append(&activity, "package ");
-  ccb_str_append(&activity, package);
-  ccb_str_append(&activity, "\n\nimport android.app.Activity\nimport android.os.Bundle\n\n"
-    "class MainActivity : Activity() {\n"
-    "  override fun onCreate(savedInstanceState: Bundle?) {\n"
-    "    super.onCreate(savedInstanceState)\n"
-    "    setContentView(R.layout.activity_main)\n"
-    "  }\n"
-    "}\n");
-  ccb_str kt_path;
-  ccb_str_init(&kt_path);
-  ccb_str_append(&kt_path, "src/main/kotlin/");
-  ccb_str_append(&kt_path, pkg_path.buf);
-  ccb_str_append(&kt_path, "/MainActivity.kt");
+  scaffold_texts t;
+  build_scaffold_texts(&t, package, name);
   static const char *layout =
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
     "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
@@ -240,51 +266,36 @@ static int ccb_cmd_init(ccb_args *a) {
     "    android:layout_height=\"wrap_content\"\n"
     "    android:text=\"@string/hello\" />\n"
     "</LinearLayout>\n";
-  ccb_str strings;
-  ccb_str_init(&strings);
-  ccb_str_append(&strings, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n"
-    "  <string name=\"app_name\">");
-  ccb_str_append(&strings, name);
-  ccb_str_append(&strings, "</string>\n"
-    "  <string name=\"hello\">Hello from CCB!</string>\n</resources>\n");
   static const char *themes =
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n"
     "  <style name=\"AppTheme\" parent=\"@android:style/Theme.Material.Light.NoActionBar\" />\n"
     "</resources>\n";
   static const char *gitignore = "/build/\n";
-  ccb_str readme;
-  ccb_str_init(&readme);
-  ccb_str_append(&readme, "# ");
-  ccb_str_append(&readme, name);
-  ccb_str_append(&readme, "\n\nBuilt with CCB. Build the debug APK with:\n\n```\nccb build\n```\n");
-  const char *rels[] = {
-    "ccb.toml",
-    "src/main/AndroidManifest.xml",
-    NULL, // MainActivity.kt path (dynamic)
-    "src/main/res/layout/activity_main.xml",
-    "src/main/res/values/strings.xml",
-    "src/main/res/values/themes.xml",
-    ".gitignore",
-    "README.md"
-  };
-  const char *contents[] = {
-    toml.buf, manifest.buf, activity.buf, layout, strings.buf, themes, gitignore, readme.buf
+  // One entry per scaffold file; a NULL rel means the MainActivity
+  // path, which depends on the package.
+  const struct {
+    const char *rel;
+    const char *content;
+  } files[] = {
+    { "ccb.toml", t.toml.buf },
+    { "src/main/AndroidManifest.xml", t.manifest.buf },
+    { NULL, t.activity.buf },
+    { "src/main/res/layout/activity_main.xml", layout },
+    { "src/main/res/values/strings.xml", t.strings.buf },
+    { "src/main/res/values/themes.xml", themes },
+    { ".gitignore", gitignore },
+    { "README.md", t.readme.buf },
   };
   int created_count = 0;
   int skipped_count = 0;
-  for (int i = 0; i < 8; i++) {
-    const char *rel = rels[i] == NULL ? kt_path.buf : rels[i];
+  int rc = 0;
+  for (size_t i = 0; i < sizeof(files) / sizeof(*files); i++) {
+    const char *rel = files[i].rel == NULL ? t.kt_path.buf : files[i].rel;
     int created = 0;
-    if (ccb_write_scaffold_file(dir, rel, contents[i], &created) != 0) {
+    if (ccb_write_scaffold_file(dir, rel, files[i].content, &created) != 0) {
       fprintf(stderr, "error: cannot write %s/%s\n", dir, rel);
-      ccb_str_free(&pkg_path);
-      ccb_str_free(&toml);
-      ccb_str_free(&manifest);
-      ccb_str_free(&activity);
-      ccb_str_free(&kt_path);
-      ccb_str_free(&strings);
-      ccb_str_free(&readme);
-      return 2;
+      rc = 2;
+      break;
     }
     if (created) {
       created_count++;
@@ -295,115 +306,96 @@ static int ccb_cmd_init(ccb_args *a) {
       skipped_count++;
     }
   }
-  if (a->json) {
-    printf("{\"event\":\"init\",\"dir\":");
-    ccb_str s;
-    ccb_str_init(&s);
-    ccb_json_escape(&s, dir);
-    printf("%s,\"created\":%d,\"skipped\":%d}\n", s.buf, created_count, skipped_count);
-    ccb_str_free(&s);
-  } else if (skipped_count > 0) {
-    printf("%d files already existed and were left untouched\n", skipped_count);
+  if (rc == 0) {
+    if (a->json) {
+      ccb_str s;
+      ccb_str_init(&s);
+      ccb_str_append_c(&s, '{');
+      int first = 1;
+      ccb_json_field_str(&s, &first, "event", "init");
+      ccb_json_field_str(&s, &first, "dir", dir);
+      ccb_json_field_int(&s, &first, "created", created_count);
+      ccb_json_field_int(&s, &first, "skipped", skipped_count);
+      ccb_str_append(&s, "}\n");
+      fputs(s.buf, stdout);
+      ccb_str_free(&s);
+    } else if (skipped_count > 0) {
+      printf("%d files already existed and were left untouched\n", skipped_count);
+    }
+    if (!a->json) {
+      printf("run `ccb build` in %s to build the app\n", dir);
+    }
   }
-  if (!a->json) {
-    printf("run `ccb build` in %s to build the app\n", dir);
-  }
-  ccb_str_free(&pkg_path);
-  ccb_str_free(&toml);
-  ccb_str_free(&manifest);
-  ccb_str_free(&activity);
-  ccb_str_free(&kt_path);
-  ccb_str_free(&strings);
-  ccb_str_free(&readme);
-  return 0;
+  free_scaffold_texts(&t);
+  return rc;
 }
 
 // ---------- dispatch ----------
 
 static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
   memset(a, 0, sizeof(*a));
+  const struct {
+    const char *flag;
+    int *slot;
+  } bools[] = {
+    { "--json", &a->json },
+    { "--verbose", &a->verbose },
+    { "--dry-run", &a->dry_run },
+    { "--explain", &a->explain },
+    { "--yes", &a->yes },
+    { "--upgrade", &a->upgrade },
+    { "--print-env", &a->print_env },
+    { "--aab", &a->aab },
+    { "--kotlinc-daemon", &a->kotlinc_daemon_on },
+    { "--no-kotlinc-daemon", &a->kotlinc_daemon_off },
+  };
+  const struct {
+    const char *flag;
+    const char **slot;
+  } values[] = {
+    { "--affected", &a->graph_affected },
+    { "--config", &a->config_path },
+    { "--variant", &a->variant },
+    { "--package", &a->init_package },
+    { "--name", &a->init_name },
+    { "--trace", &a->trace },
+  };
   for (int i = 1; i < argc; i++) {
     const char *arg = argv[i];
-    const char *value = NULL;
-    char flag[64];
     if (strncmp(arg, "--", 2) == 0) {
       const char *eq = strchr(arg, '=');
       size_t flen = eq == NULL ? strlen(arg) : (size_t)(eq - arg);
-      if (flen >= sizeof(flag)) {
+      if (flen >= 64) {
         return -1;
       }
+      char flag[64];
       memcpy(flag, arg, flen);
       flag[flen] = '\0';
-      value = eq == NULL ? NULL : eq + 1;
-      if (strcmp(flag, "--json") == 0) {
-        a->json = 1;
-      } else if (strcmp(flag, "--verbose") == 0) {
-        a->verbose = 1;
-      } else if (strcmp(flag, "--dry-run") == 0) {
-        a->dry_run = 1;
-      } else if (strcmp(flag, "--explain") == 0) {
-        a->explain = 1;
-      } else if (strcmp(flag, "--yes") == 0) {
-        a->yes = 1;
-      } else if (strcmp(flag, "--upgrade") == 0) {
-        a->upgrade = 1;
-      } else if (strcmp(flag, "--print-env") == 0) {
-        a->print_env = 1;
-      } else if (strcmp(flag, "--aab") == 0) {
-        a->aab = 1;
-      } else if (strcmp(flag, "--affected") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
+      const char *value = eq == NULL ? NULL : eq + 1;
+      int matched = 0;
+      for (size_t j = 0; j < sizeof(bools) / sizeof(*bools); j++) {
+        if (strcmp(flag, bools[j].flag) == 0) {
+          *bools[j].slot = 1;
+          matched = 1;
+          break;
         }
-        a->graph_affected = value;
-      } else if (strcmp(flag, "--config") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
+      }
+      if (!matched) {
+        for (size_t j = 0; j < sizeof(values) / sizeof(*values); j++) {
+          if (strcmp(flag, values[j].flag) == 0) {
+            if (value == NULL) {
+              if (i + 1 >= argc) {
+                return -1;
+              }
+              value = argv[++i];
+            }
+            *values[j].slot = value;
+            matched = 1;
+            break;
           }
-          value = argv[++i];
         }
-        a->config_path = value;
-      } else if (strcmp(flag, "--variant") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->variant = value;
-      } else if (strcmp(flag, "--package") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->init_package = value;
-      } else if (strcmp(flag, "--name") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->init_name = value;
-      } else if (strcmp(flag, "--trace") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->trace = value;
-      } else if (strcmp(flag, "--kotlinc-daemon") == 0) {
-        a->kotlinc_daemon_on = 1;
-      } else if (strcmp(flag, "--no-kotlinc-daemon") == 0) {
-        a->kotlinc_daemon_off = 1;
-      } else {
+      }
+      if (!matched) {
         return -1;
       }
     } else if (a->command == NULL) {
@@ -455,6 +447,21 @@ static int ccb_cmd_lsp(ccb_args *a) {
   return rc;
 }
 
+static int ccb_cmd_version(ccb_args *a) {
+  if (a->json) {
+    printf("{\"event\":\"version\",\"version\":\"%s\"}\n", CCB_VERSION);
+  } else {
+    printf("ccb %s\n", CCB_VERSION);
+  }
+  return 0;
+}
+
+static int ccb_cmd_help(ccb_args *a) {
+  (void)a;
+  fputs(CCB_USAGE, stdout);
+  return 0;
+}
+
 int ccb_cli_main(int argc, char **argv) {
   ccb_args a;
   if (ccb_parse_args(argc, argv, &a) != 0) {
@@ -465,53 +472,29 @@ int ccb_cli_main(int argc, char **argv) {
     fputs(CCB_USAGE, stderr);
     return 2;
   }
-  if (strcmp(a.command, "init") == 0) {
-    return ccb_cmd_init(&a);
-  }
-  if (strcmp(a.command, "setup") == 0) {
-    return ccb_cmd_setup(&a);
-  }
-  if (strcmp(a.command, "check") == 0) {
-    return ccb_cmd_check(&a);
-  }
-  if (strcmp(a.command, "build") == 0) {
-    return ccb_cmd_build(&a);
-  }
-  if (strcmp(a.command, "graph") == 0) {
-    return ccb_cmd_graph(&a);
-  }
-  if (strcmp(a.command, "clean") == 0) {
-    return ccb_cmd_clean(&a);
-  }
-  if (strcmp(a.command, "daemon") == 0) {
-    return ccb_cmd_daemon(&a);
-  }
-  if (strcmp(a.command, "doctor") == 0) {
-    return ccb_cmd_doctor(&a);
-  }
-  if (strcmp(a.command, "install") == 0) {
-    return ccb_cmd_install(&a);
-  }
-  if (strcmp(a.command, "run") == 0) {
-    return ccb_cmd_run(&a);
-  }
-  if (strcmp(a.command, "logcat") == 0) {
-    return ccb_cmd_logcat(&a);
-  }
-  if (strcmp(a.command, "lsp") == 0) {
-    return ccb_cmd_lsp(&a);
-  }
-  if (strcmp(a.command, "version") == 0) {
-    if (a.json) {
-      printf("{\"event\":\"version\",\"version\":\"%s\"}\n", CCB_VERSION);
-    } else {
-      printf("ccb %s\n", CCB_VERSION);
+  static const struct {
+    const char *name;
+    int (*fn)(ccb_args *a);
+  } commands[] = {
+    { "init", ccb_cmd_init },
+    { "setup", ccb_cmd_setup },
+    { "check", ccb_cmd_check },
+    { "build", ccb_cmd_build },
+    { "graph", ccb_cmd_graph },
+    { "clean", ccb_cmd_clean },
+    { "daemon", ccb_cmd_daemon },
+    { "doctor", ccb_cmd_doctor },
+    { "install", ccb_cmd_install },
+    { "run", ccb_cmd_run },
+    { "logcat", ccb_cmd_logcat },
+    { "lsp", ccb_cmd_lsp },
+    { "version", ccb_cmd_version },
+    { "help", ccb_cmd_help },
+  };
+  for (size_t i = 0; i < sizeof(commands) / sizeof(*commands); i++) {
+    if (strcmp(a.command, commands[i].name) == 0) {
+      return commands[i].fn(&a);
     }
-    return 0;
-  }
-  if (strcmp(a.command, "help") == 0) {
-    fputs(CCB_USAGE, stdout);
-    return 0;
   }
   fprintf(stderr, "error: unknown command '%s'\n", a.command);
   fputs(CCB_USAGE, stderr);

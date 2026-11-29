@@ -22,10 +22,6 @@
 #include <sys/stat.h>
 #include "ccb_cli_internal.h"
 
-// ---------- check / build / clean / doctor ----------
-
-// Preview build gate, shared by `check` and `build`. Runs only when
-
 // ---------- `ccb check` library report ----------
 
 // AAR contents summary for `ccb check` library lines.
@@ -121,42 +117,42 @@ static void ccb_check_json_library(ccb_str *s, const char *name,
     const char *ref, const char *aar_path) {
   ccb_aar_summary sum;
   ccb_aar_summarize(aar_path, &sum);
-  ccb_str_append(s, "{\"name\":");
-  ccb_json_escape(s, name);
-  ccb_str_append(s, ",\"version\":");
+  ccb_str_append_c(s, '{');
+  int first = 1;
+  ccb_json_field_str(s, &first, "name", name);
+  ccb_json_field_str(s, &first, "version", version);
+  ccb_json_field_str(s, &first, "package", package);
+  ccb_json_field_str(s, &first, "source", source);
+  ccb_json_field_str(s, &first, "ref", ref);
+  ccb_json_field_str(s, &first, "aar", aar_path);
+  ccb_json_field_bool(s, &first, "built", sum.exists);
+  ccb_json_field_bool(s, &first, "classes", sum.has_classes);
+  ccb_json_field_int(s, &first, "res_files", (long)sum.res_files);
+  ccb_json_field_int(s, &first, "r_symbols", (long)sum.r_symbols);
+  ccb_str_append_c(s, '}');
+}
+
+// "name [version] [(package)]" header for one library line.
+static void library_header(ccb_str *h, const char *name,
+    const char *version, const char *package) {
+  ccb_str_append(h, name);
   if (version != NULL) {
-    ccb_json_escape(s, version);
-  } else {
-    ccb_str_append(s, "null");
+    ccb_str_append_c(h, ' ');
+    ccb_str_append(h, version);
   }
-  ccb_str_append(s, ",\"package\":");
   if (package != NULL) {
-    ccb_json_escape(s, package);
-  } else {
-    ccb_str_append(s, "null");
+    ccb_str_append(h, " (");
+    ccb_str_append(h, package);
+    ccb_str_append_c(h, ')');
   }
-  ccb_str_append(s, ",\"source\":");
-  ccb_json_escape(s, source);
-  ccb_str_append(s, ",\"ref\":");
-  ccb_json_escape(s, ref);
-  ccb_str_append(s, ",\"aar\":");
-  ccb_json_escape(s, aar_path);
-  ccb_str_appendf(s, ",\"built\":%s,\"classes\":%s,\"res_files\":%zu,"
-    "\"r_symbols\":%zu}",
-    sum.exists ? "true" : "false",
-    sum.has_classes ? "true" : "false", sum.res_files, sum.r_symbols);
 }
 
 // Output AAR of a library project: build/<name>-<version>.aar.
 static char *ccb_check_library_aar_path(const ccb_config *cfg) {
   ccb_str s;
   ccb_str_init(&s);
-  ccb_str_append(&s, cfg->build_dir);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, cfg->name);
-  ccb_str_append_c(&s, '-');
-  ccb_str_append(&s, cfg->version);
-  ccb_str_append(&s, ".aar");
+  ccb_str_appendf(&s, "%s/%s-%s.aar", cfg->build_dir, cfg->name,
+    cfg->version);
   return ccb_str_steal(&s);
 }
 
@@ -166,12 +162,8 @@ static char *ccb_check_pathlib_aar_path(const ccb_config *cfg,
     const char *name) {
   ccb_str s;
   ccb_str_init(&s);
-  ccb_str_append(&s, cfg->build_dir);
-  ccb_str_append(&s, "/intermediates/libraries/");
-  ccb_str_append(&s, name);
-  ccb_str_append_c(&s, '/');
-  ccb_str_append(&s, name);
-  ccb_str_append(&s, ".aar");
+  ccb_str_appendf(&s, "%s/intermediates/libraries/%s/%s.aar",
+    cfg->build_dir, name, name);
   return ccb_str_steal(&s);
 }
 
@@ -234,49 +226,41 @@ int ccb_cmd_check(ccb_args *a) {
   if (a->json) {
     ccb_str s;
     ccb_str_init(&s);
-    ccb_str_append(&s, "{\"event\":\"check\",\"ok\":true,\"project\":");
-    ccb_json_escape(&s, cfg->name);
-    ccb_str_append(&s, ",\"package\":");
-    ccb_json_escape(&s, cfg->package);
-    ccb_str_append(&s, ",\"variant\":");
-    ccb_json_escape(&s, cfg->variant);
-    ccb_str_append(&s, ",\"sdk\":");
-    ccb_json_escape(&s, sdk->sdk_home);
-    ccb_str_append(&s, ",\"build_tools\":");
-    ccb_json_escape(&s, sdk->build_tools_version);
-    ccb_str_append(&s, ",\"aapt2\":");
-    ccb_json_escape(&s, sdk->aapt2);
-    ccb_str_append(&s, ",\"aapt2_source\":");
-    ccb_json_escape(&s, sdk->aapt2_source == NULL ? "default" : sdk->aapt2_source);
-    ccb_str_append(&s, ",\"zipalign\":");
-    ccb_json_escape(&s, sdk->zipalign);
-    ccb_str_append(&s, ",\"zipalign_source\":");
-    ccb_json_escape(&s, sdk->zipalign_source == NULL ? "default" : sdk->zipalign_source);
-    if (sdk->kotlin_version[0] == '\0') {
-      ccb_str_append(&s, ",\"kotlin\":null");
-    } else {
-      ccb_str_append(&s, ",\"kotlin\":");
-      ccb_json_escape(&s, sdk->kotlin_version);
-    }
-    ccb_str_appendf(&s, ",\"java\":%d", sdk->java_major);
+    ccb_str_append_c(&s, '{');
+    int first = 1;
+    ccb_json_field_str(&s, &first, "event", "check");
+    ccb_json_field_bool(&s, &first, "ok", 1);
+    ccb_json_field_str(&s, &first, "project", cfg->name);
+    ccb_json_field_str(&s, &first, "package", cfg->package);
+    ccb_json_field_str(&s, &first, "variant", cfg->variant);
+    ccb_json_field_str(&s, &first, "sdk", sdk->sdk_home);
+    ccb_json_field_str(&s, &first, "build_tools", sdk->build_tools_version);
+    ccb_json_field_str(&s, &first, "aapt2", sdk->aapt2);
+    ccb_json_field_str(&s, &first, "aapt2_source",
+      sdk->aapt2_source == NULL ? "default" : sdk->aapt2_source);
+    ccb_json_field_str(&s, &first, "zipalign", sdk->zipalign);
+    ccb_json_field_str(&s, &first, "zipalign_source",
+      sdk->zipalign_source == NULL ? "default" : sdk->zipalign_source);
+    ccb_json_field_str(&s, &first, "kotlin",
+      sdk->kotlin_version[0] == '\0' ? NULL : sdk->kotlin_version);
+    ccb_json_field_int(&s, &first, "java", sdk->java_major);
     if (cfg->is_library) {
       char *aar_path = ccb_check_library_aar_path(cfg);
-      ccb_str_append(&s, ",\"library\":");
+      ccb_json_comma(&s, &first);
+      ccb_str_append(&s, "\"library\":");
       ccb_check_json_library(&s, cfg->name, cfg->version, cfg->package,
         "self", cfg->project_root, aar_path);
       free(aar_path);
     }
     {
       int lib_first = 1;
-      ccb_str_append(&s, ",\"libraries\":[");
+      ccb_json_comma(&s, &first);
+      ccb_str_append(&s, "\"libraries\":[");
       for (size_t i = 0; i < cfg->libraries_count; i++) {
         ccb_module *m = &cfg->libraries[i];
         char *aar_path = m->is_file ? ccb_xstrdup(m->dir)
           : ccb_check_pathlib_aar_path(cfg, m->name);
-        if (!lib_first) {
-          ccb_str_append_c(&s, ',');
-        }
-        lib_first = 0;
+        ccb_json_comma(&s, &lib_first);
         ccb_check_json_library(&s, m->name, m->version, m->package,
           m->is_file ? "file" : "path", m->dir, aar_path);
         free(aar_path);
@@ -289,15 +273,9 @@ int ccb_cmd_check(ccb_args *a) {
           }
           ccb_str coord;
           ccb_str_init(&coord);
-          ccb_str_append(&coord, e->group);
-          ccb_str_append_c(&coord, ':');
-          ccb_str_append(&coord, e->artifact);
-          ccb_str_append_c(&coord, ':');
-          ccb_str_append(&coord, e->version);
-          if (!lib_first) {
-            ccb_str_append_c(&s, ',');
-          }
-          lib_first = 0;
+          ccb_str_appendf(&coord, "%s:%s:%s", e->group, e->artifact,
+            e->version);
+          ccb_json_comma(&s, &lib_first);
           ccb_check_json_library(&s, e->artifact, e->version, NULL,
             "maven", coord.buf, e->path);
           ccb_str_free(&coord);
@@ -309,10 +287,7 @@ int ccb_cmd_check(ccb_args *a) {
         if (dot != NULL) {
           *dot = '\0';
         }
-        if (!lib_first) {
-          ccb_str_append_c(&s, ',');
-        }
-        lib_first = 0;
+        ccb_json_comma(&s, &lib_first);
         ccb_check_json_library(&s, base, NULL, NULL, "file",
           cfg->aars[i], cfg->aars[i]);
         free(base);
@@ -320,11 +295,11 @@ int ccb_cmd_check(ccb_args *a) {
       ccb_str_append_c(&s, ']');
     }
     if (have_maven && cfg->maven_exclude_count > 0) {
-      ccb_str_append(&s, ",\"maven_excluded\":[");
+      int ex_first = 1;
+      ccb_json_comma(&s, &first);
+      ccb_str_append(&s, "\"maven_excluded\":[");
       for (size_t i = 0; i < cfg->maven_exclude_count; i++) {
-        if (i > 0) {
-          ccb_str_append_c(&s, ',');
-        }
+        ccb_json_comma(&s, &ex_first);
         ccb_json_escape(&s, cfg->maven_exclude[i]);
       }
       ccb_str_append_c(&s, ']');
@@ -364,12 +339,7 @@ int ccb_cmd_check(ccb_args *a) {
       char *aar_path = ccb_check_library_aar_path(cfg);
       ccb_str h;
       ccb_str_init(&h);
-      ccb_str_append(&h, cfg->name);
-      ccb_str_append_c(&h, ' ');
-      ccb_str_append(&h, cfg->version);
-      ccb_str_append(&h, " (");
-      ccb_str_append(&h, cfg->package);
-      ccb_str_append_c(&h, ')');
+      library_header(&h, cfg->name, cfg->version, cfg->package);
       ccb_check_print_library(h.buf, aar_path);
       ccb_str_free(&h);
       free(aar_path);
@@ -378,16 +348,7 @@ int ccb_cmd_check(ccb_args *a) {
       ccb_module *m = &cfg->libraries[i];
       ccb_str h;
       ccb_str_init(&h);
-      ccb_str_append(&h, m->name);
-      if (m->version != NULL) {
-        ccb_str_append_c(&h, ' ');
-        ccb_str_append(&h, m->version);
-      }
-      if (m->package != NULL) {
-        ccb_str_append(&h, " (");
-        ccb_str_append(&h, m->package);
-        ccb_str_append_c(&h, ')');
-      }
+      library_header(&h, m->name, m->version, m->package);
       if (m->is_file) {
         ccb_str_append(&h, " file ");
         ccb_str_append(&h, m->dir);
@@ -409,12 +370,8 @@ int ccb_cmd_check(ccb_args *a) {
         }
         ccb_str h;
         ccb_str_init(&h);
-        ccb_str_append(&h, e->group);
-        ccb_str_append_c(&h, ':');
-        ccb_str_append(&h, e->artifact);
-        ccb_str_append_c(&h, ':');
-        ccb_str_append(&h, e->version);
-        ccb_str_append(&h, " maven");
+        ccb_str_appendf(&h, "%s:%s:%s maven", e->group, e->artifact,
+          e->version);
         ccb_check_print_library(h.buf, e->path);
         ccb_str_free(&h);
       }
@@ -427,9 +384,7 @@ int ccb_cmd_check(ccb_args *a) {
       }
       ccb_str h;
       ccb_str_init(&h);
-      ccb_str_append(&h, base);
-      ccb_str_append(&h, " file ");
-      ccb_str_append(&h, cfg->aars[i]);
+      ccb_str_appendf(&h, "%s file %s", base, cfg->aars[i]);
       ccb_check_print_library(h.buf, cfg->aars[i]);
       ccb_str_free(&h);
       free(base);
@@ -479,17 +434,19 @@ int ccb_cmd_build(ccb_args *a) {
     if (a->json) {
       ccb_str s;
       ccb_str_init(&s);
-      ccb_str_append(&s, "{\"event\":\"build_done\",\"");
-      ccb_str_append(&s, result.is_library ? "aar" : result.aab ? "aab" : "apk");
-      ccb_str_append(&s, "\":");
-      ccb_json_escape(&s, result.apk_path);
-      ccb_str_appendf(&s, ",\"steps_run\":%d,\"steps_skipped\":%d,\"up_to_date\":%s",
-        result.steps_run, result.steps_skipped, result.up_to_date ? "true" : "false");
+      ccb_str_append_c(&s, '{');
+      int first = 1;
+      ccb_json_field_str(&s, &first, "event", "build_done");
+      ccb_json_field_str(&s, &first,
+        result.is_library ? "aar" : result.aab ? "aab" : "apk",
+        result.apk_path);
+      ccb_json_field_int(&s, &first, "steps_run", result.steps_run);
+      ccb_json_field_int(&s, &first, "steps_skipped", result.steps_skipped);
+      ccb_json_field_bool(&s, &first, "up_to_date", result.up_to_date);
       // Machine-readable build summary (Phase 1): per-task state,
       // duration, and skip flag, in plan order.
       if (result.task_summary != NULL) {
-        ccb_str_append(&s, ",\"tasks\":");
-        ccb_str_append(&s, result.task_summary);
+        ccb_json_field_raw(&s, &first, "tasks", result.task_summary);
       }
       ccb_str_append(&s, "}");
       printf("%s\n", s.buf);

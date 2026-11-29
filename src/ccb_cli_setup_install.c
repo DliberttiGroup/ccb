@@ -24,6 +24,71 @@
 
 // ---------- setup: kotlinc install ----------
 
+// Runs <path> -version and parses the kotlinc version from stderr.
+// Returns the version (owned) or NULL when it cannot be determined.
+char *ccb_kotlinc_version_of(const char *path) {
+  char *argv[] = { (char *)path, "-version", NULL };
+  ccb_proc_result r;
+  char *ver = NULL;
+  if (ccb_proc_run(argv, NULL, NULL, &r) == CCB_OK) {
+    ver = ccb_sdk_parse_kotlin_version(r.err);
+  }
+  ccb_proc_result_free(&r);
+  return ver;
+}
+
+// Runs `unzip -q zip -d dir`. Returns 1 on success. Silent on
+// failure: both callers print their own error.
+int ccb_unzip_to(const char *zip, const char *dir) {
+  char *unzip = ccb_sdk_find_on_path("unzip");
+  char *argv[] = { unzip == NULL ? "unzip" : unzip, "-q", (char *)zip,
+    "-d", (char *)dir, NULL };
+  ccb_proc_result r;
+  int ok = unzip != NULL && ccb_proc_run(argv, NULL, NULL, &r) == CCB_OK &&
+    r.exit_code == 0;
+  ccb_proc_result_free(&r);
+  free(unzip);
+  return ok;
+}
+
+// Downloads url to dest (cached + checksum-verified); on failure
+// prints the error and returns the ccb_download_cached code
+// (0, -1 download failure, -2 checksum failure). what names the
+// download in the checksum message ("kotlinc archive", "r8 jar").
+int ccb_download_checked(const char *url, const char *dest,
+    const char *sha, const char *what) {
+  int drc = ccb_download_cached(url, dest, sha);
+  if (drc == 0) {
+    return 0;
+  }
+  if (drc == -2) {
+    fprintf(stderr, "error: downloaded %s failed checksum verification: %s\n",
+      what, url);
+  } else {
+    fprintf(stderr, "error: download failed: %s\n", url);
+  }
+  return drc;
+}
+
+// Resolves a download source: a CCB_* env URL overrides the
+// default, and the pinned checksum applies only to the default URL
+// (a custom URL skips it unless its own CCB_*_SHA256 is also set).
+static void download_source(const char *env_url, const char *env_sha,
+    const char *def_url, const char *def_sha, const char **url_out,
+    const char **sha_out) {
+  const char *url = getenv(env_url);
+  int custom = url != NULL;
+  if (url == NULL) {
+    url = def_url;
+  }
+  const char *sha = getenv(env_sha);
+  if (sha == NULL && !custom) {
+    sha = def_sha;
+  }
+  *url_out = url;
+  *sha_out = sha;
+}
+
 // First executable kotlinc candidate for a home dir, mirroring the
 // resolver: bin/kotlinc, then <home>/kotlinc/bin/kotlinc. NULL when
 // the home is unset, not a dir, or holds no executable kotlinc.
@@ -75,13 +140,7 @@ int ccb_setup_probe_kotlinc(const ccb_config *cfg, const char *sdk_home,
   if (cand == NULL) {
     return 0;
   }
-  char *argv[] = { cand, "-version", NULL };
-  ccb_proc_result r;
-  char *ver = NULL;
-  if (ccb_proc_run(argv, NULL, NULL, &r) == CCB_OK) {
-    ver = ccb_sdk_parse_kotlin_version(r.err);
-  }
-  ccb_proc_result_free(&r);
+  char *ver = ccb_kotlinc_version_of(cand);
   *path_out = cand;
   *version_out = ver;
   return ver != NULL && ver[0] == '2' ? 1 : -1;
@@ -93,22 +152,14 @@ int ccb_setup_probe_kotlinc(const ccb_config *cfg, const char *sdk_home,
 // CCB_KOTLIN_SHA256 is also set); CCB_KOTLIN_SHA256 overrides the
 // expected hash. Returns 0 on success, -1 on failure (error printed).
 int ccb_setup_install_kotlinc(const char *sdk_home) {
-  const char *url = getenv("CCB_KOTLIN_URL");
-  int url_custom = url != NULL;
-  if (url == NULL) {
-    url = CCB_KOTLIN_URL;
-  }
-  const char *sha = getenv("CCB_KOTLIN_SHA256");
-  if (sha == NULL && !url_custom) {
-    sha = CCB_KOTLIN_SHA256;
-  }
+  const char *url = NULL;
+  const char *sha = NULL;
+  download_source("CCB_KOTLIN_URL", "CCB_KOTLIN_SHA256", CCB_KOTLIN_URL,
+    CCB_KOTLIN_SHA256, &url, &sha);
   fprintf(stderr, "downloading the official kotlinc compiler (%s)...\n",
     CCB_KOTLIN_VERSION);
   char *tmp = ccb_path_join(sdk_home, "kotlin.zip");
-  int drc = ccb_download_cached(url, tmp, sha);
-  if (drc != 0) {
-    fprintf(stderr, "error: %s: %s\n",
-      drc == -2 ? "downloaded kotlinc archive failed checksum verification" : "download failed", url);
+  if (ccb_download_checked(url, tmp, sha, "kotlinc archive") != 0) {
     remove(tmp);
     free(tmp);
     return -1;
@@ -124,20 +175,16 @@ int ccb_setup_install_kotlinc(const char *sdk_home) {
     free(tmp);
     return -1;
   }
-  char *unzip = ccb_sdk_find_on_path("unzip");
-  char *unzip_argv[] = { unzip == NULL ? "unzip" : unzip, "-q", tmp, "-d", unzip_dir, NULL };
-  ccb_proc_result r;
-  int unzip_ok = unzip != NULL && ccb_proc_run(unzip_argv, NULL, NULL, &r) == CCB_OK && r.exit_code == 0;
-  ccb_proc_result_free(&r);
-  free(unzip);
-  remove(tmp);
-  free(tmp);
-  if (!unzip_ok) {
+  if (!ccb_unzip_to(tmp, unzip_dir)) {
     fprintf(stderr, "error: cannot unzip kotlinc archive (is `unzip` on PATH?)\n");
     ccb_remove_recursive(unzip_dir);
     free(unzip_dir);
+    remove(tmp);
+    free(tmp);
     return -1;
   }
+  remove(tmp);
+  free(tmp);
   char *src = ccb_path_join(unzip_dir, "kotlinc");
   char *dst = ccb_path_join(sdk_home, "kotlinc");
   if (!ccb_path_is_dir(src)) {
@@ -164,15 +211,8 @@ int ccb_setup_install_kotlinc(const char *sdk_home) {
   // executable regardless so a mode-stripping unzip cannot break it.
   char *bin = ccb_path_join(dst, "bin/kotlinc");
   chmod(bin, 0755);
-  char *argv[] = { bin, "-version", NULL };
-  ccb_proc_result vr;
-  char *ver = NULL;
-  int ok = 0;
-  if (ccb_proc_run(argv, NULL, NULL, &vr) == CCB_OK) {
-    ver = ccb_sdk_parse_kotlin_version(vr.err);
-    ok = ver != NULL && ver[0] == '2';
-  }
-  ccb_proc_result_free(&vr);
+  char *ver = ccb_kotlinc_version_of(bin);
+  int ok = ver != NULL && ver[0] == '2';
   if (!ok) {
     fprintf(stderr, "error: installed kotlinc at %s failed verification\n", dst);
     free(bin);
@@ -193,15 +233,10 @@ int ccb_setup_install_kotlinc(const char *sdk_home) {
 // setup-managed location the build picks up when [sdk] r8_jar is
 // unset. Returns 0 on success, -1 otherwise.
 int ccb_setup_install_r8(const char *sdk_home) {
-  const char *url = getenv("CCB_R8_URL");
-  int url_custom = url != NULL;
-  if (url == NULL) {
-    url = CCB_R8_URL;
-  }
-  const char *sha = getenv("CCB_R8_SHA256");
-  if (sha == NULL && !url_custom) {
-    sha = CCB_R8_SHA256;
-  }
+  const char *url = NULL;
+  const char *sha = NULL;
+  download_source("CCB_R8_URL", "CCB_R8_SHA256", CCB_R8_URL,
+    CCB_R8_SHA256, &url, &sha);
   fprintf(stderr, "downloading the official r8 jar (%s)...\n", CCB_R8_VERSION);
   char *dir = ccb_path_join(sdk_home, "r8");
   if (ccb_mkdir_p(dir) != CCB_OK) {
@@ -210,10 +245,7 @@ int ccb_setup_install_r8(const char *sdk_home) {
   }
   char *dst = ccb_path_join(dir, "r8.jar");
   free(dir);
-  int drc = ccb_download_cached(url, dst, sha);
-  if (drc != 0) {
-    fprintf(stderr, "error: %s: %s\n",
-      drc == -2 ? "downloaded r8 jar failed checksum verification" : "download failed", url);
+  if (ccb_download_checked(url, dst, sha, "r8 jar") != 0) {
     remove(dst);
     free(dst);
     return -1;
