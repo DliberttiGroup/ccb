@@ -292,8 +292,7 @@ file: module assets
 file: module Kotlin sources (.kt)
 file: module Java sources (.java)
 file: [deps] jars
-file: scoped classes jars — declared AAR jars, path-library jars,
-  transitive upstream modules' jars (when present)
+file: scoped classes jars (declared AAR, path-library, upstream)
 file: Kotlin plugin jars (when present)
 file: transitive upstream module AARs + their generated R.java
 ```
