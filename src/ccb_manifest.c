@@ -11,9 +11,9 @@ typedef struct {
   size_t len;
   size_t pos;
   char *err; // owned; set on first failure
-} cur;
+} cursor;
 
-static int cur_fail(cur *c, const char *msg) {
+static int cursor_fail(cursor *c, const char *msg) {
   if (c->err == NULL) {
     c->err = ccb_xstrdup(msg);
   }
@@ -32,42 +32,53 @@ static int is_name_char(char ch) {
   return is_name_start(ch) || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.';
 }
 
-static void skip_ws(cur *c) {
+static void skip_ws(cursor *c) {
   while (c->pos < c->len && is_ws(c->s[c->pos])) {
     c->pos++;
   }
 }
 
-static int starts_with(cur *c, const char *word) {
+static int starts_with(cursor *c, const char *word) {
   size_t n = strlen(word);
   return c->pos + n <= c->len && memcmp(c->s + c->pos, word, n) == 0;
+}
+
+// Advance past the literal bytes up to and including end. Returns 0
+// or -1 when the terminator never appears.
+static int skip_to(cursor *c, const char *end) {
+  size_t n = strlen(end);
+  while (c->pos + n <= c->len && !starts_with(c, end)) {
+    c->pos++;
+  }
+  if (c->pos + n > c->len) {
+    return -1;
+  }
+  c->pos += n;
+  return 0;
 }
 
 // Skip a comment, processing instruction, or <!...> declaration starting
 // at the cursor (which must be at '<'). A DOCTYPE with an internal
 // subset is skipped through "]>".
-static int skip_markup(cur *c) {
-  if (starts_with(c, "<!--")) {
-    c->pos += 4;
-    while (c->pos + 2 < c->len && !starts_with(c, "-->")) {
-      c->pos++;
+static int skip_markup(cursor *c) {
+  // Comments and processing instructions are the same shape — an
+  // opener, literal bytes, a terminator — so they share one scan.
+  static const struct {
+    const char *open;
+    const char *close;
+    const char *err;
+  } runs[] = {
+    { "<!--", "-->", "unterminated comment" },
+    { "<?", "?>", "unterminated processing instruction" },
+  };
+  for (size_t i = 0; i < CCB_ARRAY_LEN(runs); i++) {
+    if (starts_with(c, runs[i].open)) {
+      c->pos += strlen(runs[i].open);
+      if (skip_to(c, runs[i].close) != 0) {
+        return cursor_fail(c, runs[i].err);
+      }
+      return 0;
     }
-    if (c->pos + 2 >= c->len) {
-      return cur_fail(c, "unterminated comment");
-    }
-    c->pos += 3;
-    return 0;
-  }
-  if (starts_with(c, "<?")) {
-    c->pos += 2;
-    while (c->pos + 1 < c->len && !starts_with(c, "?>")) {
-      c->pos++;
-    }
-    if (c->pos + 1 >= c->len) {
-      return cur_fail(c, "unterminated processing instruction");
-    }
-    c->pos += 2;
-    return 0;
   }
   if (starts_with(c, "<!")) {
     c->pos += 2;
@@ -84,13 +95,23 @@ static int skip_markup(cur *c) {
       }
       c->pos++;
     }
-    return cur_fail(c, "unterminated declaration");
+    return cursor_fail(c, "unterminated declaration");
   }
-  return cur_fail(c, "expected markup");
+  return cursor_fail(c, "expected markup");
+}
+
+// Skip a CDATA section starting at the cursor (which must be at
+// "<![CDATA[").
+static int skip_cdata(cursor *c) {
+  c->pos += 9;
+  if (skip_to(c, "]]>") != 0) {
+    return cursor_fail(c, "unterminated CDATA section");
+  }
+  return 0;
 }
 
 // Skip whitespace and inter-element markup (comments, PIs, declarations).
-static int skip_misc(cur *c) {
+static int skip_misc(cursor *c) {
   for (;;) {
     skip_ws(c);
     if (c->pos < c->len && c->s[c->pos] == '<' && c->pos + 1 < c->len &&
@@ -158,10 +179,47 @@ static const attr *elem_attr(const elem *e, const char *name) {
   return NULL;
 }
 
+// Free a half-parsed element and fail the cursor: the one failure
+// path for every malformed-element error in parse_element.
+static int fail_elem(elem *e, cursor *c, const char *msg) {
+  elem_free(e);
+  return cursor_fail(c, msg);
+}
+
+// Parse a close tag at the cursor ("</name>") and check it matches e.
+// On a match the cursor sits just past '>' and the element's spans
+// are filled in. Returns 0 or -1.
+static int parse_close_tag(cursor *c, elem *e) {
+  size_t cs = c->pos;
+  c->pos += 2;
+  size_t cstart = c->pos;
+  while (c->pos < c->len && is_name_char(c->s[c->pos])) {
+    c->pos++;
+  }
+  if (c->pos == cstart) {
+    return cursor_fail(c, "expected close tag name");
+  }
+  char *cname = ccb_xstrndup(c->s + cstart, c->pos - cstart);
+  int match = strcmp(local_name(cname), e->name) == 0;
+  free(cname);
+  if (!match) {
+    return cursor_fail(c, "mismatched close tag");
+  }
+  skip_ws(c);
+  if (c->pos >= c->len || c->s[c->pos] != '>') {
+    return cursor_fail(c, "expected '>' after close tag");
+  }
+  c->pos++;
+  e->close_start = cs;
+  e->inner_end = cs;
+  e->end = c->pos;
+  return 0;
+}
+
 // Parse one element starting at '<'. Children are parsed recursively so
 // the result is a small tree for exactly the levels the merger inspects;
 // deeper content is validated but otherwise untouched.
-static int parse_element(cur *c, elem **out) {
+static int parse_element(cursor *c, elem **out) {
   elem *e = ccb_xcalloc(1, sizeof(*e));
   e->close_start = SIZE_MAX;
   e->start = c->pos;
@@ -171,8 +229,7 @@ static int parse_element(cur *c, elem **out) {
     c->pos++;
   }
   if (c->pos == nstart) {
-    elem_free(e);
-    return cur_fail(c, "expected element name");
+    return fail_elem(e, c, "expected element name");
   }
   char *raw_name = ccb_xstrndup(c->s + nstart, c->pos - nstart);
   e->name = ccb_xstrdup(local_name(raw_name));
@@ -181,8 +238,7 @@ static int parse_element(cur *c, elem **out) {
   for (;;) {
     skip_ws(c);
     if (c->pos >= c->len) {
-      elem_free(e);
-      return cur_fail(c, "unexpected end of input inside element");
+      return fail_elem(e, c, "unexpected end of input inside element");
     }
     if (starts_with(c, "/>")) {
       c->pos += 2;
@@ -201,27 +257,23 @@ static int parse_element(cur *c, elem **out) {
       c->pos++;
     }
     if (c->pos == astart) {
-      elem_free(e);
-      return cur_fail(c, "expected attribute name");
+      return fail_elem(e, c, "expected attribute name");
     }
     char *aname = ccb_xstrndup(c->s + astart, c->pos - astart);
     if (elem_attr(e, aname) != NULL) {
       free(aname);
-      elem_free(e);
-      return cur_fail(c, "duplicate attribute");
+      return fail_elem(e, c, "duplicate attribute");
     }
     skip_ws(c);
     if (c->pos >= c->len || c->s[c->pos] != '=') {
       free(aname);
-      elem_free(e);
-      return cur_fail(c, "expected '=' after attribute name");
+      return fail_elem(e, c, "expected '=' after attribute name");
     }
     c->pos++;
     skip_ws(c);
     if (c->pos >= c->len || (c->s[c->pos] != '"' && c->s[c->pos] != '\'')) {
       free(aname);
-      elem_free(e);
-      return cur_fail(c, "expected quoted attribute value");
+      return fail_elem(e, c, "expected quoted attribute value");
     }
     char quote = c->s[c->pos];
     c->pos++;
@@ -231,8 +283,7 @@ static int parse_element(cur *c, elem **out) {
     }
     if (c->pos >= c->len) {
       free(aname);
-      elem_free(e);
-      return cur_fail(c, "unterminated attribute value");
+      return fail_elem(e, c, "unterminated attribute value");
     }
     size_t vend = c->pos;
     c->pos++; // closing quote
@@ -251,51 +302,23 @@ static int parse_element(cur *c, elem **out) {
   // Children and text until the matching close tag.
   for (;;) {
     if (c->pos >= c->len) {
-      elem_free(e);
-      return cur_fail(c, "unclosed element");
+      return fail_elem(e, c, "unclosed element");
     }
     if (starts_with(c, "</")) {
-      size_t cs = c->pos;
-      c->pos += 2;
-      size_t cstart = c->pos;
-      while (c->pos < c->len && is_name_char(c->s[c->pos])) {
-        c->pos++;
-      }
-      if (c->pos == cstart) {
+      if (parse_close_tag(c, e) != 0) {
         elem_free(e);
-        return cur_fail(c, "expected close tag name");
+        return -1;
       }
-      char *cname = ccb_xstrndup(c->s + cstart, c->pos - cstart);
-      int match = strcmp(local_name(cname), e->name) == 0;
-      free(cname);
-      if (!match) {
-        elem_free(e);
-        return cur_fail(c, "mismatched close tag");
-      }
-      skip_ws(c);
-      if (c->pos >= c->len || c->s[c->pos] != '>') {
-        elem_free(e);
-        return cur_fail(c, "expected '>' after close tag");
-      }
-      c->pos++;
-      e->close_start = cs;
-      e->inner_end = cs;
-      e->end = c->pos;
       *out = e;
       return 0;
     }
     if (c->s[c->pos] == '<') {
       if (c->pos + 1 < c->len && (c->s[c->pos + 1] == '!' || c->s[c->pos + 1] == '?')) {
         if (starts_with(c, "<![CDATA[")) {
-          c->pos += 9;
-          while (c->pos + 2 < c->len && !starts_with(c, "]]>")) {
-            c->pos++;
-          }
-          if (c->pos + 2 >= c->len) {
+          if (skip_cdata(c) != 0) {
             elem_free(e);
-            return cur_fail(c, "unterminated CDATA section");
+            return -1;
           }
-          c->pos += 3;
           continue;
         }
         if (skip_markup(c) != 0) {
@@ -334,6 +357,13 @@ typedef struct {
   size_t vend;
 } entry;
 
+// An accepted AAR entry plus the AAR it came from: first-wins
+// tracking for AAR-vs-AAR conflicts.
+typedef struct {
+  const entry *e;
+  const char *aar;
+} seen_entry;
+
 typedef struct {
   char *package; // owned or NULL
   char *app_class; // resolved <application android:name>, or NULL
@@ -366,10 +396,18 @@ static void manifest_free(manifest *m) {
   free(m);
 }
 
+// <application> children that merge from a library manifest.
+static const char *component_kinds[] = {
+  "activity", "service", "receiver", "provider", "activity-alias",
+};
+
 static int is_component_kind(const char *name) {
-  return strcmp(name, "activity") == 0 || strcmp(name, "service") == 0 ||
-      strcmp(name, "receiver") == 0 || strcmp(name, "provider") == 0 ||
-      strcmp(name, "activity-alias") == 0;
+  for (size_t i = 0; i < CCB_ARRAY_LEN(component_kinds); i++) {
+    if (strcmp(name, component_kinds[i]) == 0) {
+      return 1;
+    }
+  }
+  return 0;
 }
 
 // Resolve a component name against a package: ".Foo" -> pkg + ".Foo",
@@ -462,8 +500,28 @@ static char *norm_key(const char *kind, const char *resolved, const elem *e,
   return ccb_str_steal(&s);
 }
 
-static int manifest_push_entry(manifest *m, const elem *e, const char *src,
-    const char *pkg, const char *kind, const char *raw, const char *target, cur *c) {
+// Append an owned string to a growing string list.
+static void strs_push(char ***arr, size_t *n, size_t *cap, char *s) {
+  if (*n == *cap) {
+    size_t ncap = *cap == 0 ? 8 : *cap * 2;
+    *arr = ccb_xrealloc(*arr, ncap * sizeof(**arr));
+    *cap = ncap;
+  }
+  (*arr)[(*n)++] = s;
+}
+
+// Append an owned entry to a growing entry list.
+static void entries_push(entry ***list, size_t *n, size_t *cap, entry *e) {
+  if (*n == *cap) {
+    size_t ncap = *cap == 0 ? 8 : *cap * 2;
+    *list = ccb_xrealloc(*list, ncap * sizeof(**list));
+    *cap = ncap;
+  }
+  (*list)[(*n)++] = e;
+}
+
+static void manifest_push_entry(manifest *m, const elem *e, const char *src,
+    const char *pkg, const char *kind, const char *raw, const char *target) {
   if (m->nentries == m->capentries) {
     size_t ncap = m->capentries == 0 ? 8 : m->capentries * 2;
     m->entries = ccb_xrealloc(m->entries, ncap * sizeof(*m->entries));
@@ -486,8 +544,6 @@ static int manifest_push_entry(manifest *m, const elem *e, const char *src,
     en->vend = SIZE_MAX;
   }
   m->nentries++;
-  (void)c;
-  return 0;
 }
 
 // Parse one manifest document. fallback_pkg resolves relative names when
@@ -495,7 +551,7 @@ static int manifest_push_entry(manifest *m, const elem *e, const char *src,
 // Returns NULL with *err set (owned) on failure.
 static manifest *parse_manifest(const char *text, const char *fallback_pkg,
     char **err) {
-  cur c;
+  cursor c;
   memset(&c, 0, sizeof(c));
   c.s = text;
   c.len = strlen(text);
@@ -509,20 +565,19 @@ static manifest *parse_manifest(const char *text, const char *fallback_pkg,
   manifest *m = ccb_xcalloc(1, sizeof(*m));
   m->uses_insert = SIZE_MAX;
   m->comp_insert = SIZE_MAX;
+  elem *root = NULL;
   if (skip_misc(&c) != 0) {
     goto fail;
   }
   if (c.pos >= c.len || c.s[c.pos] != '<') {
-    cur_fail(&c, "no root element");
+    cursor_fail(&c, "no root element");
     goto fail;
   }
-  elem *root = NULL;
   if (parse_element(&c, &root) != 0) {
     goto fail;
   }
   if (strcmp(root->name, "manifest") != 0) {
-    cur_fail(&c, "root element is not <manifest>");
-    elem_free(root);
+    cursor_fail(&c, "root element is not <manifest>");
     goto fail;
   }
   const attr *pkg_attr = elem_attr(root, "package");
@@ -535,8 +590,7 @@ static manifest *parse_manifest(const char *text, const char *fallback_pkg,
     elem *kid = root->kids[i];
     if (strcmp(kid->name, "application") == 0) {
       if (app != NULL) {
-        cur_fail(&c, "multiple <application> elements");
-        elem_free(root);
+        cursor_fail(&c, "multiple <application> elements");
         goto fail;
       }
       app = kid;
@@ -558,52 +612,41 @@ static manifest *parse_manifest(const char *text, const char *fallback_pkg,
       }
       const attr *name_attr = elem_attr(kid, "android:name");
       if (name_attr == NULL) {
-        cur_fail(&c, "component without android:name");
-        elem_free(root);
+        cursor_fail(&c, "component without android:name");
         goto fail;
       }
       // An activity-alias names its target activity, which nothing
       // else may reference: it is an entry point of its own.
       const attr *target_attr = elem_attr(kid, "android:targetActivity");
       const char *target = target_attr != NULL ? target_attr->value : NULL;
-      if (manifest_push_entry(m, kid, text, resolve_pkg, kid->name, name_attr->value, target, &c) != 0) {
-        elem_free(root);
-        goto fail;
-      }
+      manifest_push_entry(m, kid, text, resolve_pkg, kid->name,
+        name_attr->value, target);
     }
   } else if (root->close_start != SIZE_MAX) {
     m->uses_insert = root->close_start;
   }
   for (size_t i = 0; i < root->nkids; i++) {
     elem *kid = root->kids[i];
-    if (strcmp(kid->name, "uses-permission") == 0) {
-      const attr *name_attr = elem_attr(kid, "android:name");
-      if (name_attr == NULL) {
-        cur_fail(&c, "uses-permission without android:name");
-        elem_free(root);
-        goto fail;
-      }
-      if (manifest_push_entry(m, kid, text, resolve_pkg, kid->name, name_attr->value, NULL, &c) != 0) {
-        elem_free(root);
-        goto fail;
-      }
-    } else if (strcmp(kid->name, "uses-feature") == 0) {
-      const attr *name_attr = elem_attr(kid, "android:name");
-      const char *raw = name_attr != NULL ? name_attr->value : NULL;
-      if (manifest_push_entry(m, kid, text, resolve_pkg, kid->name, raw, NULL, &c) != 0) {
-        elem_free(root);
-        goto fail;
-      }
+    int is_perm = strcmp(kid->name, "uses-permission") == 0;
+    int is_feat = strcmp(kid->name, "uses-feature") == 0;
+    if (!is_perm && !is_feat) {
+      continue; // uses-sdk, permission declarations, queries, ...: app-owned
     }
-    // Any other top-level element (uses-sdk, permission declarations,
-    // queries, ...) is not merged; the app manifest owns it.
+    const attr *name_attr = elem_attr(kid, "android:name");
+    if (name_attr == NULL && is_perm) {
+      cursor_fail(&c, "uses-permission without android:name");
+      goto fail;
+    }
+    const char *raw = name_attr != NULL ? name_attr->value : NULL;
+    manifest_push_entry(m, kid, text, resolve_pkg, kid->name, raw, NULL);
   }
   elem_free(root);
+  root = NULL;
   if (skip_misc(&c) != 0) {
     goto fail;
   }
   if (c.pos != c.len) {
-    cur_fail(&c, "trailing content after </manifest>");
+    cursor_fail(&c, "trailing content after </manifest>");
     goto fail;
   }
   return m;
@@ -613,6 +656,7 @@ fail:
     c.err = NULL;
   }
   free(c.err);
+  elem_free(root);
   manifest_free(m);
   return NULL;
 }
@@ -621,12 +665,7 @@ static void warns_push(ccb_manifest_warnings *warns, const char *msg) {
   if (warns == NULL) {
     return;
   }
-  if (warns->count == warns->cap) {
-    size_t ncap = warns->cap == 0 ? 8 : warns->cap * 2;
-    warns->msgs = ccb_xrealloc(warns->msgs, ncap * sizeof(*warns->msgs));
-    warns->cap = ncap;
-  }
-  warns->msgs[warns->count++] = ccb_xstrdup(msg);
+  strs_push(&warns->msgs, &warns->count, &warns->cap, ccb_xstrdup(msg));
 }
 
 void ccb_manifest_warnings_free(ccb_manifest_warnings *warns) {
@@ -653,6 +692,17 @@ static int entry_same_identity(const entry *a, const entry *b) {
     return strcmp(a->resolved, b->resolved) == 0;
   }
   return 0;
+}
+
+// Do a and b declare the same thing: same identity, or — for nameless
+// uses-features — same kind and same normalized key. The one predicate
+// behind both the app-wins scan and the AAR-vs-AAR scan.
+static int entry_declares_same(const entry *a, const entry *b) {
+  if (entry_same_identity(a, b)) {
+    return 1;
+  }
+  return a->resolved == NULL && b->resolved == NULL &&
+      strcmp(a->kind, b->kind) == 0 && strcmp(a->norm, b->norm) == 0;
 }
 
 // Emit an accepted entry's text, rewriting android:name to the resolved
@@ -794,23 +844,6 @@ static int span_has(const char *text, size_t len, const char *needle) {
   return 0;
 }
 
-// Build the "unknown namespace prefix" merge error, when the caller
-// wants one.
-static void manifest_merge_prefix_error(char **err_out, const char *aar,
-    const char *prefix) {
-  if (err_out == NULL) {
-    return;
-  }
-  ccb_str s;
-  ccb_str_init(&s);
-  ccb_str_append(&s, "AAR ");
-  ccb_str_append(&s, aar);
-  ccb_str_append(&s, ": manifest entry uses namespace prefix '");
-  ccb_str_append(&s, prefix);
-  ccb_str_append(&s, "' with no known URI");
-  *err_out = ccb_str_steal(&s);
-}
-
 char *ccb_manifest_merge(const char *app_text,
     const char **aar_texts, const char **aar_names, size_t aar_count,
     ccb_manifest_warnings *warns, char **err_out) {
@@ -823,8 +856,8 @@ char *ccb_manifest_merge(const char *app_text,
     if (err_out != NULL) {
       ccb_str s;
       ccb_str_init(&s);
-      ccb_str_append(&s, "app manifest: ");
-      ccb_str_append(&s, app_err != NULL ? app_err : "parse error");
+      ccb_str_appendf(&s, "app manifest: %s",
+        app_err != NULL ? app_err : "parse error");
       *err_out = ccb_str_steal(&s);
     }
     free(app_err);
@@ -842,10 +875,6 @@ char *ccb_manifest_merge(const char *app_text,
   // rejects it with "unbound prefix".
   int needs_tools = 0;
   // First-wins tracking for AAR-vs-AAR conflicts: accepted entries only.
-  typedef struct {
-    const entry *e;
-    const char *aar;
-  } seen_entry;
   seen_entry *seen = NULL;
   size_t nseen = 0;
   size_t capseen = 0;
@@ -860,10 +889,8 @@ char *ccb_manifest_merge(const char *app_text,
       if (err_out != NULL) {
         ccb_str s;
         ccb_str_init(&s);
-        ccb_str_append(&s, "AAR ");
-        ccb_str_append(&s, aar_names[ai]);
-        ccb_str_append(&s, ": malformed AndroidManifest.xml: ");
-        ccb_str_append(&s, aar_err != NULL ? aar_err : "parse error");
+        ccb_str_appendf(&s, "AAR %s: malformed AndroidManifest.xml: %s",
+          aar_names[ai], aar_err != NULL ? aar_err : "parse error");
         *err_out = ccb_str_steal(&s);
       }
       free(aar_err);
@@ -872,77 +899,46 @@ char *ccb_manifest_merge(const char *app_text,
     for (size_t ei = 0; ei < lib->nentries; ei++) {
       entry *e = &lib->entries[ei];
       int is_comp = is_component_kind(e->kind);
-      // App wins on name conflict.
-      int app_conflict = 0;
-      int app_dup = 0;
+      // App wins on name conflict; an identical nameless uses-feature
+      // already in the app dedups silently.
+      const entry *app_hit = NULL;
       for (size_t k = 0; k < app->nentries; k++) {
-        const entry *ae = &app->entries[k];
-        if (entry_same_identity(e, ae)) {
-          app_conflict = 1;
-          break;
-        }
-        if (e->resolved == NULL && strcmp(e->kind, ae->kind) == 0 &&
-            strcmp(e->norm, ae->norm) == 0) {
-          app_dup = 1;
+        if (entry_declares_same(e, &app->entries[k])) {
+          app_hit = &app->entries[k];
           break;
         }
       }
-      if (app_conflict) {
-        ccb_str s;
-        ccb_str_init(&s);
-        ccb_str_append(&s, "AAR ");
-        ccb_str_append(&s, aar_names[ai]);
-        ccb_str_append(&s, ": ");
-        ccb_str_append(&s, e->kind);
-        ccb_str_append(&s, " ");
-        ccb_str_append(&s, e->resolved);
-        ccb_str_append(&s, " already declared in the app manifest; keeping the app's version");
-        char *msg = ccb_str_steal(&s);
-        warns_push(warns, msg);
-        free(msg);
+      if (app_hit != NULL) {
+        if (e->resolved != NULL) {
+          ccb_str s;
+          ccb_str_init(&s);
+          ccb_str_appendf(&s, "AAR %s: %s %s already declared in the app manifest; keeping the app's version",
+            aar_names[ai], e->kind, e->resolved);
+          char *msg = ccb_str_steal(&s);
+          warns_push(warns, msg);
+          free(msg);
+        }
         continue;
-      }
-      if (app_dup) {
-        continue; // identical nameless feature already in the app
       }
       // AAR-vs-AAR: same identity, same content dedups silently;
       // same identity, different content keeps the first with a warning.
-      const char *first_aar = NULL;
-      const entry *first_entry = NULL;
+      const seen_entry *first = NULL;
       for (size_t k = 0; k < nseen; k++) {
-        if (entry_same_identity(e, seen[k].e)) {
-          first_aar = seen[k].aar;
-          first_entry = seen[k].e;
-          break;
-        }
-        // Nameless entries (uses-feature without android:name) have no
-        // identity to conflict on; they only deduplicate on the full key.
-        if (e->resolved == NULL && seen[k].e->resolved == NULL &&
-            strcmp(e->kind, seen[k].e->kind) == 0 &&
-            strcmp(e->norm, seen[k].e->norm) == 0) {
-          first_aar = seen[k].aar;
-          first_entry = seen[k].e;
+        if (entry_declares_same(e, seen[k].e)) {
+          first = &seen[k];
           break;
         }
       }
-      if (first_entry != NULL) {
-        if (strcmp(e->norm, first_entry->norm) == 0) {
-          continue; // identical duplicate: silent dedup
+      if (first != NULL) {
+        if (strcmp(e->norm, first->e->norm) != 0) {
+          ccb_str s;
+          ccb_str_init(&s);
+          ccb_str_appendf(&s, "AAR %s: %s %s conflicts with the same entry from AAR %s; keeping the first",
+            aar_names[ai], e->kind, e->resolved, first->aar);
+          char *msg = ccb_str_steal(&s);
+          warns_push(warns, msg);
+          free(msg);
         }
-        ccb_str s;
-        ccb_str_init(&s);
-        ccb_str_append(&s, "AAR ");
-        ccb_str_append(&s, aar_names[ai]);
-        ccb_str_append(&s, ": ");
-        ccb_str_append(&s, e->kind);
-        ccb_str_append(&s, " ");
-        ccb_str_append(&s, e->resolved);
-        ccb_str_append(&s, " conflicts with the same entry from AAR ");
-        ccb_str_append(&s, first_aar);
-        ccb_str_append(&s, "; keeping the first");
-        char *msg = ccb_str_steal(&s);
-        warns_push(warns, msg);
-        free(msg);
         continue;
       }
       // Accept: move the entry out of the library manifest so it
@@ -951,19 +947,9 @@ char *ccb_manifest_merge(const char *app_text,
       *kept = *e;
       memset(e, 0, sizeof(*e));
       if (is_comp) {
-        if (ncomps == capcomps) {
-          size_t ncap = capcomps == 0 ? 8 : capcomps * 2;
-          comps = ccb_xrealloc(comps, ncap * sizeof(*comps));
-          capcomps = ncap;
-        }
-        comps[ncomps++] = kept;
+        entries_push(&comps, &ncomps, &capcomps, kept);
       } else {
-        if (nuses == capuses) {
-          size_t ncap = capuses == 0 ? 8 : capuses * 2;
-          uses = ccb_xrealloc(uses, ncap * sizeof(*uses));
-          capuses = ncap;
-        }
-        uses[nuses++] = kept;
+        entries_push(&uses, &nuses, &capuses, kept);
       }
       if (nseen == capseen) {
         size_t ncap = capseen == 0 ? 8 : capseen * 2;
@@ -983,7 +969,13 @@ char *ccb_manifest_merge(const char *app_text,
       }
       char *unknown = text_unknown_prefix(kept->text);
       if (unknown != NULL) {
-        manifest_merge_prefix_error(err_out, aar_names[ai], unknown);
+        if (err_out != NULL) {
+          ccb_str s;
+          ccb_str_init(&s);
+          ccb_str_appendf(&s, "AAR %s: manifest entry uses namespace prefix '%s' with no known URI",
+            aar_names[ai], unknown);
+          *err_out = ccb_str_steal(&s);
+        }
         free(unknown);
         manifest_free(lib);
         goto done;
@@ -1006,7 +998,6 @@ char *ccb_manifest_merge(const char *app_text,
     goto done;
   }
   {
-    size_t app_len = strlen(app_text);
     ccb_str out;
     ccb_str_init(&out);
     size_t pos = 0;
@@ -1035,7 +1026,6 @@ char *ccb_manifest_merge(const char *app_text,
       pos = app->comp_insert;
     }
     ccb_str_append(&out, app_text + pos);
-    (void)app_len;
     result = ccb_str_steal(&out);
   }
 done:
@@ -1067,16 +1057,6 @@ char *ccb_manifest_package(const char *manifest_text) {
   return ccb_xstrndup(m, (size_t)(end - m));
 }
 
-static void entry_names_push(char ***arr, size_t *count, size_t *cap,
-    const char *s) {
-  if (*count == *cap) {
-    size_t ncap = *cap == 0 ? 8 : *cap * 2;
-    *arr = ccb_xrealloc(*arr, ncap * sizeof(**arr));
-    *cap = ncap;
-  }
-  (*arr)[(*count)++] = ccb_xstrdup(s);
-}
-
 int ccb_manifest_entry_points(const char *text, const char *fallback_pkg,
     char ***out, size_t *n, char **err_out) {
   *out = NULL;
@@ -1098,7 +1078,7 @@ int ccb_manifest_entry_points(const char *text, const char *fallback_pkg,
   size_t count = 0;
   size_t cap = 0;
   if (m->app_class != NULL) {
-    entry_names_push(&names, &count, &cap, m->app_class);
+    strs_push(&names, &count, &cap, ccb_xstrdup(m->app_class));
   }
   for (size_t i = 0; i < m->nentries; i++) {
     entry *e = &m->entries[i];
@@ -1106,10 +1086,10 @@ int ccb_manifest_entry_points(const char *text, const char *fallback_pkg,
       continue;
     }
     if (e->resolved != NULL) {
-      entry_names_push(&names, &count, &cap, e->resolved);
+      strs_push(&names, &count, &cap, ccb_xstrdup(e->resolved));
     }
     if (e->target != NULL) {
-      entry_names_push(&names, &count, &cap, e->target);
+      strs_push(&names, &count, &cap, ccb_xstrdup(e->target));
     }
   }
   manifest_free(m);

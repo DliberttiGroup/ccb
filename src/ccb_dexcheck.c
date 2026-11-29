@@ -111,8 +111,9 @@ static int ccb_dex_rd32(const unsigned char *d, size_t len, size_t off,
 }
 
 // Bounds-checked ULEB128 read. Returns 0 or -1 (truncated/overflow).
+// *next_out is the offset just past the value, when non-NULL.
 static int ccb_dex_uleb(const unsigned char *d, size_t len, size_t off,
-    uint32_t *out) {
+    uint32_t *out, size_t *next_out) {
   uint32_t r = 0;
   unsigned shift = 0;
   for (int i = 0; i < 5; i++) {
@@ -126,6 +127,9 @@ static int ccb_dex_uleb(const unsigned char *d, size_t len, size_t off,
     r |= (uint32_t)(b & 0x7f) << shift;
     if ((b & 0x80) == 0) {
       *out = r;
+      if (next_out != NULL) {
+        *next_out = off;
+      }
       return 0;
     }
     shift += 7;
@@ -140,21 +144,12 @@ static int ccb_dex_uleb(const unsigned char *d, size_t len, size_t off,
 static char *ccb_dex_read_string(const unsigned char *d, size_t len,
     size_t off, int *bad) {
   uint32_t n = 0;
-  if (ccb_dex_uleb(d, len, off, &n) != 0) {
+  size_t start = 0;
+  if (ccb_dex_uleb(d, len, off, &n, &start) != 0) {
     *bad = 1;
     return NULL;
   }
-  // Re-walk the ULEB128 to find the byte start.
-  size_t p = off;
-  while (p < len && (d[p] & 0x80) != 0) {
-    p++;
-  }
-  if (p >= len) {
-    *bad = 1;
-    return NULL;
-  }
-  p++;
-  size_t start = p;
+  size_t p = start;
   while (p < len && d[p] != '\0') {
     p++;
   }
@@ -165,13 +160,13 @@ static char *ccb_dex_read_string(const unsigned char *d, size_t len,
   return ccb_xstrndup((const char *)d + start, p - start);
 }
 
-// Appends one owned name to a growing missing list.
-static void ccb_dexcheck_push(char ***missing, size_t *nmissing, size_t *cap, char *name) {
-  if (*nmissing == *cap) {
+// Append one owned name to a growing string list.
+static void ccb_dexcheck_push(char ***arr, size_t *n, size_t *cap, char *s) {
+  if (*n == *cap) {
     *cap = *cap == 0 ? 16 : *cap * 2;
-    *missing = ccb_xrealloc(*missing, *cap * sizeof(**missing));
+    *arr = ccb_xrealloc(*arr, *cap * sizeof(**arr));
   }
-  (*missing)[(*nmissing)++] = name;
+  (*arr)[(*n)++] = s;
 }
 
 // One referenced class: missing from the dex (and not on the
@@ -185,6 +180,31 @@ static void ccb_dexcheck_check_ref(char *ref, char **defined, size_t ndefined,
   if (!found && !ccb_dexcheck_allowed(ref)) {
     ccb_dexcheck_push(missing, nmissing, cap, ccb_dexcheck_dotted(ref));
   }
+}
+
+// One global compare over the merged sets: a referenced class is
+// missing only when no dex file defines it. Takes ownership of
+// defined/refs and frees them. The reported names are sorted and
+// deduplicated, so the result is deterministic no matter what order
+// the dex files arrived in.
+static void ccb_dexcheck_missing(char **defined, size_t ndefined,
+    char **refs, size_t nrefs, char ***missing_out, size_t *nmissing_out) {
+  if (ndefined > 1) {
+    qsort(defined, ndefined, sizeof(*defined), ccb_dexcheck_cmp);
+  }
+  nrefs = ccb_dexcheck_uniq(refs, nrefs);
+  char **missing = NULL;
+  size_t nmissing = 0;
+  size_t cap = 0;
+  for (size_t i = 0; i < nrefs; i++) {
+    ccb_dexcheck_check_ref(refs[i], defined, ndefined, &missing,
+      &nmissing, &cap);
+  }
+  ccb_free_str_array(defined, ndefined);
+  ccb_free_str_array(refs, nrefs);
+  nmissing = ccb_dexcheck_uniq(missing, nmissing);
+  *missing_out = missing;
+  *nmissing_out = nmissing;
 }
 
 // Parse one dex file into owned defined + referenced descriptor
@@ -203,8 +223,7 @@ static ccb_status ccb_dexcheck_collect(const char *path,
   if (ccb_read_file(path, &data, &len) != CCB_OK) {
     ccb_str m;
     ccb_str_init(&m);
-    ccb_str_append(&m, "cannot read dex file ");
-    ccb_str_append(&m, path);
+    ccb_str_appendf(&m, "cannot read dex file %s", path);
     *err_out = ccb_str_steal(&m);
     return CCB_ERR_BUILD;
   }
@@ -271,16 +290,12 @@ static ccb_status ccb_dexcheck_collect(const char *path,
       defined[ndefined++] = ccb_xstrdup(types[cidx]);
     }
   }
+  char **refs = NULL;
+  size_t nrefs = 0;
   if (why == NULL) {
-    // defined holds owned copies, sorted for binary search.
-    // Duplicates are harmless for lookup.
-    if (ndefined > 1) {
-      qsort(defined, ndefined, sizeof(*defined), ccb_dexcheck_cmp);
-    }
     // Referenced types, normalized first: an array reference only
     // counts when its element class is undefined.
-    char **refs = ccb_xcalloc(type_n == 0 ? 1 : type_n, sizeof(*refs));
-    size_t nrefs = 0;
+    refs = ccb_xcalloc(type_n == 0 ? 1 : type_n, sizeof(*refs));
     for (uint32_t i = 0; i < type_n && why == NULL; i++) {
       int nbad = 0;
       char *norm = ccb_dexcheck_norm(types[i], &nbad);
@@ -292,20 +307,6 @@ static ccb_status ccb_dexcheck_collect(const char *path,
         refs[nrefs++] = norm;
       }
     }
-    if (why == NULL) {
-      nrefs = ccb_dexcheck_uniq(refs, nrefs);
-      *defined_out = defined;
-      *ndefined_out = ndefined;
-      *refs_out = refs;
-      *nrefs_out = nrefs;
-      defined = NULL;
-      refs = NULL;
-    } else {
-      for (size_t i = 0; i < nrefs; i++) {
-        free(refs[i]);
-      }
-      free(refs);
-    }
   }
   // strs own the strings; types only borrows them. defined/refs are
   // owned copies, handed out on success, freed here on failure.
@@ -314,23 +315,20 @@ static ccb_status ccb_dexcheck_collect(const char *path,
   }
   free(strs);
   free(types);
-  if (why != NULL) {
-    for (size_t i = 0; i < ndefined; i++) {
-      free(defined[i]);
-    }
-  }
-  free(defined);
   free(data);
   if (why != NULL) {
+    ccb_free_str_array(defined, ndefined);
+    ccb_free_str_array(refs, nrefs);
     ccb_str m;
     ccb_str_init(&m);
-    ccb_str_append(&m, "malformed dex file ");
-    ccb_str_append(&m, path);
-    ccb_str_append(&m, ": ");
-    ccb_str_append(&m, why);
+    ccb_str_appendf(&m, "malformed dex file %s: %s", path, why);
     *err_out = ccb_str_steal(&m);
     return CCB_ERR_BUILD;
   }
+  *defined_out = defined;
+  *ndefined_out = ndefined;
+  *refs_out = refs;
+  *nrefs_out = nrefs;
   return CCB_OK;
 }
 
@@ -348,19 +346,17 @@ ccb_status ccb_dexcheck_file(const char *path, char ***missing_out,
   if (rc != CCB_OK) {
     return rc;
   }
-  char **missing = NULL;
-  size_t nmissing = 0;
-  size_t cap = 0;
-  for (size_t i = 0; i < nrefs; i++) {
-    ccb_dexcheck_check_ref(refs[i], defined, ndefined, &missing,
-      &nmissing, &cap);
-  }
-  ccb_free_str_array(defined, ndefined);
-  ccb_free_str_array(refs, nrefs);
-  nmissing = ccb_dexcheck_uniq(missing, nmissing);
-  *missing_out = missing;
-  *nmissing_out = nmissing;
+  ccb_dexcheck_missing(defined, ndefined, refs, nrefs, missing_out,
+    nmissing_out);
   return CCB_OK;
+}
+
+static ccb_status ccb_dexcheck_no_dex(const char *dir, char **err_out) {
+  ccb_str m;
+  ccb_str_init(&m);
+  ccb_str_appendf(&m, "no dex files found in %s", dir);
+  *err_out = ccb_str_steal(&m);
+  return CCB_ERR_BUILD;
 }
 
 ccb_status ccb_dexcheck_dir(const char *dir, char ***missing_out,
@@ -372,21 +368,11 @@ ccb_status ccb_dexcheck_dir(const char *dir, char ***missing_out,
   size_t nfiles = 0;
   if (!ccb_path_is_dir(dir) ||
       ccb_collect_files(dir, ".dex", &files, &nfiles) != CCB_OK) {
-    ccb_str m;
-    ccb_str_init(&m);
-    ccb_str_append(&m, "no dex files found in ");
-    ccb_str_append(&m, dir);
-    *err_out = ccb_str_steal(&m);
-    return CCB_ERR_BUILD;
+    return ccb_dexcheck_no_dex(dir, err_out);
   }
   if (nfiles == 0) {
-    ccb_str m;
-    ccb_str_init(&m);
-    ccb_str_append(&m, "no dex files found in ");
-    ccb_str_append(&m, dir);
-    *err_out = ccb_str_steal(&m);
     ccb_free_str_array(files, nfiles);
-    return CCB_ERR_BUILD;
+    return ccb_dexcheck_no_dex(dir, err_out);
   }
   // Collect defined + referenced across ALL dex files first: d8
   // splits large apps over classes.dex, classes2.dex, ..., and a
@@ -411,20 +397,11 @@ ccb_status ccb_dexcheck_dir(const char *dir, char ***missing_out,
       *err_out = err;
     } else {
       for (size_t j = 0; j < nfdef; j++) {
-        if (ndefined == defined_cap) {
-          defined_cap = defined_cap == 0 ? 64 : defined_cap * 2;
-          defined = ccb_xrealloc(defined,
-            defined_cap * sizeof(*defined));
-        }
-        defined[ndefined++] = fdef[j];
+        ccb_dexcheck_push(&defined, &ndefined, &defined_cap, fdef[j]);
       }
       free(fdef);
       for (size_t j = 0; j < nfref; j++) {
-        if (nrefs == refs_cap) {
-          refs_cap = refs_cap == 0 ? 64 : refs_cap * 2;
-          refs = ccb_xrealloc(refs, refs_cap * sizeof(*refs));
-        }
-        refs[nrefs++] = fref[j];
+        ccb_dexcheck_push(&refs, &nrefs, &refs_cap, fref[j]);
       }
       free(fref);
     }
@@ -435,26 +412,7 @@ ccb_status ccb_dexcheck_dir(const char *dir, char ***missing_out,
     ccb_free_str_array(refs, nrefs);
     return rc;
   }
-  // One global compare: a referenced class is missing only when no
-  // dex file in the directory defines it.
-  if (ndefined > 1) {
-    qsort(defined, ndefined, sizeof(*defined), ccb_dexcheck_cmp);
-  }
-  nrefs = ccb_dexcheck_uniq(refs, nrefs);
-  char **missing = NULL;
-  size_t nmissing = 0;
-  size_t cap = 0;
-  for (size_t i = 0; i < nrefs; i++) {
-    ccb_dexcheck_check_ref(refs[i], defined, ndefined, &missing,
-      &nmissing, &cap);
-  }
-  ccb_free_str_array(defined, ndefined);
-  ccb_free_str_array(refs, nrefs);
-  // One sort + dedup at the end: the per-file lists arrive in
-  // readdir order, so merging them here is what makes the reported
-  // missing classes deterministic (and alphabetical).
-  nmissing = ccb_dexcheck_uniq(missing, nmissing);
-  *missing_out = missing;
-  *nmissing_out = nmissing;
+  ccb_dexcheck_missing(defined, ndefined, refs, nrefs, missing_out,
+    nmissing_out);
   return CCB_OK;
 }

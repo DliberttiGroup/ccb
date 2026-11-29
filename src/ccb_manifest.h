@@ -47,6 +47,12 @@ typedef struct {
 // On failure returns NULL and, when err_out is non-NULL, sets *err_out
 // to a malloc'd message naming the offending manifest (the caller
 // frees it). A merge with zero AARs returns the app text unchanged.
+char *ccb_manifest_merge(const char *app_text,
+    const char **aar_texts, const char **aar_names, size_t aar_count,
+    ccb_manifest_warnings *warns, char **err_out);
+
+void ccb_manifest_warnings_free(ccb_manifest_warnings *warns);
+
 // The package attribute of a manifest (plain-text search for
 // package="..."). Returns a malloc'd package (possibly empty) or
 // NULL when the attribute is absent or unterminated. The caller
@@ -65,11 +71,5 @@ char *ccb_manifest_package(const char *manifest_text);
 // no <application> element contributes nothing; it is not an error.
 int ccb_manifest_entry_points(const char *text, const char *fallback_pkg,
     char ***out, size_t *n, char **err_out);
-
-char *ccb_manifest_merge(const char *app_text,
-    const char **aar_texts, const char **aar_names, size_t aar_count,
-    ccb_manifest_warnings *warns, char **err_out);
-
-void ccb_manifest_warnings_free(ccb_manifest_warnings *warns);
 
 #endif
