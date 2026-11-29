@@ -24,14 +24,6 @@
 | [modules.md](modules.md) | `ccb.toml` 中的库模块 |
 | [library.md](library.md) | 独立库项目：`[library]`、路径/Maven 消费、资源命名空间、`check` 报告 |
 | [maven.md](maven.md) | 远程 Maven 依赖、缓存、锁文件 |
-| [preview.md](preview.md) | 终端 UI preview：配置、flow 文件、门禁、输出、JSON |
-| [preview-handlers.md](preview-handlers.md) | 点击处理函数：派生边、绑定、优先级、结果 |
-| [preview-real-code.md](preview-real-code.md) | 从真实 Kotlin Activity 得到屏幕和边 |
-| [preview-scenarios.md](preview-scenarios.md) | 场景：声明的运行时事实 |
-| [preview-traces.md](preview-traces.md) | 轨迹：记录的运行时路径 |
-| [preview-styles.md](preview-styles.md) | CSS 样式、布局模型、lint 诊断 |
-| [preview-modes.md](preview-modes.md) | Diff、walk、watch 模式 |
-| [preview-lsp.md](preview-lsp.md) | LSP 服务器、tree-live 模式 |
 | [device-setup.md](device-setup.md) | 通过无线调试连接设备 |
 
 ## 事实的归属
@@ -44,39 +36,6 @@
 
 | 标签 | 页面 | 小节 |
 | --- | --- | --- |
-| `*ccb-preview*` | preview.md | Preview |
-| `*ccb-preview-config*` | preview.md | 配置 |
-| `*ccb-preview-flow*` | preview.md | Flow 文件 |
-| `*ccb-preview-gate*` | preview.md | 构建门禁 |
-| `*ccb-preview-output*` | preview.md | 输出与退出码 |
-| `*ccb-preview-json*` | preview.md | JSON 形态 |
-| `*ccb-preview-example*` | preview.md | 实际示例 |
-| `*ccb-preview-handlers*` | preview-handlers.md | 点击处理函数 |
-| `*ccb-preview-branch-edges*` | preview-handlers.md | 条件导航 |
-| `*ccb-preview-xml-onclick*` | preview-handlers.md | XML android:onClick |
-| `*ccb-preview-navcontroller*` | preview-handlers.md | NavController 与导航图 |
-| `*ccb-preview-bindings*` | preview-handlers.md | 绑定 |
-| `*ccb-preview-precedence*` | preview-handlers.md | 优先级 |
-| `*ccb-preview-unknown*` | preview-handlers.md | 未知情况 |
-| `*ccb-preview-scope*` | preview-handlers.md | 作用域限制 |
-| `*ccb-preview-real-code*` | preview-real-code.md | 真实代码 |
-| `*ccb-preview-real-merge*` | preview-real-code.md | 与草图合并 |
-| `*ccb-preview-real-wireframe*` | preview-real-code.md | 无草图时的线框图 |
-| `*ccb-preview-real-limits*` | preview-real-code.md | 限制 |
-| `*ccb-preview-scenarios*` | preview-scenarios.md | 场景 |
-| `*ccb-preview-scenario-merge*` | preview-scenarios.md | 合并规则 |
-| `*ccb-preview-traces*` | preview-traces.md | 轨迹 |
-| `*ccb-preview-trace-format*` | preview-traces.md | 格式 |
-| `*ccb-preview-trace-render*` | preview-traces.md | 渲染规则 |
-| `*ccb-preview-styles*` | preview-styles.md | 样式 |
-| `*ccb-preview-layout*` | preview-styles.md | 布局模型 |
-| `*ccb-preview-lint*` | preview-styles.md | Lint 诊断 |
-| `*ccb-preview-modes*` | preview-modes.md | 模式 |
-| `*ccb-preview-diff*` | preview-modes.md | Diff 模式 |
-| `*ccb-preview-walk*` | preview-modes.md | Walk 模式 |
-| `*ccb-preview-watch*` | preview-modes.md | Watch 模式 |
-| `*ccb-preview-lsp*` | preview-lsp.md | LSP 服务器 |
-| `*ccb-preview-tree-live*` | preview-lsp.md | Tree-live 模式 |
 | `*ccb-build*` | build.md | 构建流水线 |
 | `*ccb-build-stages*` | build.md | 各阶段 |
 | `*ccb-build-dex*` | build.md | Dex |
@@ -117,7 +76,7 @@
 | `*ccb-diagnostics-config*` | diagnostics.md | 配置 |
 | `*ccb-diagnostics-toolchain*` | diagnostics.md | 工具链 |
 | `*ccb-diagnostics-build*` | diagnostics.md | 构建 |
-| `*ccb-diagnostics-preview*` | diagnostics.md | 预览 |
+| `*ccb-diagnostics-analysis*` | diagnostics.md | 分析 |
 | `*ccb-diagnostics-device*` | diagnostics.md | 设备 |
 | `*ccb-modules*` | modules.md | 库模块 |
 | `*ccb-modules-config*` | modules.md | 配置 |

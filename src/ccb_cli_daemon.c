@@ -17,13 +17,6 @@
 #include "ccb_sdk.h"
 #include "ccb_pipeline.h"
 #include "ccb_zip.h"
-#include "ccb_preview.h"
-#include "ccb_preview_lsp.h"
-#include "ccb_preview_tree.h"
-#include "ccb_preview_walk.h"
-#include "ccb_preview_watch.h"
-#include "ccb_preview_gate.h"
-#include "ccb_preview_diff.h"
 #include "ccb_cli.h"
 #include <unistd.h>
 #include <sys/stat.h>

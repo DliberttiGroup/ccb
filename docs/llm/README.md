@@ -19,14 +19,6 @@
 | `docs/llm/maven.md` | `docs/maven.md` | 声明 Maven 坐标、传递依赖解析、缓存与校验和、锁文件、限制、故障排查 |
 | `docs/llm/modules.md` | `docs/modules.md` | 声明库模块、图规则、构建流程、R 语义、增量构建、限制 |
 | `docs/llm/library.md` | `docs/library.md` | 独立库项目、路径/Maven 消费、资源合并与命名空间、`check` 报告 |
-| `docs/llm/preview.md` | `docs/preview.md` | `ccb preview` 界面约定：配置、flow 文件、构建门禁、输出与退出码、JSON 形态、实际示例 |
-| `docs/llm/preview-handlers.md` | `docs/preview-handlers.md` | 点击处理函数：派生边、条件导航、XML android:onClick、NavController 与导航图、绑定、优先级、未知情况、作用域限制 |
-| `docs/llm/preview-real-code.md` | `docs/preview-real-code.md` | 从真实 Kotlin Activity 得到屏幕和边、与草图合并、无草图时的线框图、限制 |
-| `docs/llm/preview-scenarios.md` | `docs/preview-scenarios.md` | 场景：声明的运行时事实与合并规则 |
-| `docs/llm/preview-traces.md` | `docs/preview-traces.md` | 轨迹：记录的运行时路径、格式、渲染规则 |
-| `docs/llm/preview-styles.md` | `docs/preview-styles.md` | CSS 样式、布局模型、lint 诊断 |
-| `docs/llm/preview-modes.md` | `docs/preview-modes.md` | Diff、walk、watch 模式 |
-| `docs/llm/preview-lsp.md` | `docs/preview-lsp.md` | LSP 服务器、tree-live 模式 |
 | `docs/llm/diagnostics.md` | `docs/diagnostics.md` | CCB-E、CCB-P 诊断代码完整目录与退出码 |
 | `docs/llm/json-protocol.md` | `docs/json-protocol.md` | `--json` 事件流、`--explain` 与 `--dry-run` |
 | `docs/llm/device-setup.md` | `docs/device-setup.md` | 通过 Tailscale 无线调试连接设备、adb 安全、无设备时的行为 |

@@ -14,13 +14,7 @@
 #include "ccb_sdk.h"
 #include "ccb_pipeline.h"
 #include "ccb_zip.h"
-#include "ccb_preview.h"
-#include "ccb_preview_lsp.h"
-#include "ccb_preview_tree.h"
-#include "ccb_preview_walk.h"
-#include "ccb_preview_watch.h"
-#include "ccb_preview_gate.h"
-#include "ccb_preview_diff.h"
+#include "ccb_lsp.h"
 #include "ccb_cli.h"
 #include <unistd.h>
 #include <sys/stat.h>
@@ -39,9 +33,8 @@ const char *CCB_USAGE =
   "commands:\n"
   "  init [dir] [--package PKG] [--name NAME]  scaffold a new project\n"
   "  setup [--yes] [--upgrade] [--print-env]  install missing SDK components\n"
-  "  check [--preview-gate] [--no-preview-gate]\n"
-  "                                            validate config + toolchain\n"
-  "  build [--preview-gate] [--no-preview-gate] [--aab]\n"
+  "  check                                     validate config + toolchain\n"
+  "  build [--aab]\n"
   "        [--kotlinc-daemon] [--no-kotlinc-daemon]\n"
   "                                            build the APK (or .aab with --aab)\n"
   "  graph [--aab] [--affected INPUT]          print the build plan (task graph\n"
@@ -55,11 +48,7 @@ const char *CCB_USAGE =
   "  install                                   adb install the built APK\n"
   "  run                                       install + launch the app\n"
   "  logcat                                    stream device logs\n"
-  "  preview [--ascii] [--width N] [--device phone|tablet] [--strict]\n"
-  "          [--screen NAME] [--output FILE] [--update-goldens] [--walk]\n"
-  "          [--watch] [--diff DIR] [--storyboard A,B] [--tree-live]\n"
-  "          [screen]                              render a UI preview\n"
-  "  lsp [--scenario NAME] [--trace FILE]     preview logic-tree server\n"
+  "  lsp [--trace FILE]                      logic-tree server\n"
   "                                            (JSON-RPC over stdio)\n"
   "  version                                   print the version\n";
 
@@ -402,84 +391,6 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
           value = argv[++i];
         }
         a->init_name = value;
-      } else if (strcmp(flag, "--ascii") == 0) {
-        a->preview_ascii = 1;
-      } else if (strcmp(flag, "--walk") == 0) {
-        a->preview_walk = 1;
-      } else if (strcmp(flag, "--watch") == 0) {
-        a->preview_watch = 1;
-      } else if (strcmp(flag, "--tree-live") == 0) {
-        a->preview_tree_live = 1;
-      } else if (strcmp(flag, "--strict") == 0) {
-        a->preview_strict = 1;
-      } else if (strcmp(flag, "--width") == 0) {
-        char *end = NULL;
-        long v = 0;
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        v = strtol(value, &end, 10);
-        if (end == value || *end != '\0') {
-          return -1;
-        }
-        a->preview_width = v;
-        a->preview_width_set = 1;
-      } else if (strcmp(flag, "--device") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        if (strcmp(value, "phone") != 0 && strcmp(value, "tablet") != 0) {
-          return -1;
-        }
-        a->preview_device = value;
-      } else if (strcmp(flag, "--output") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->preview_output = value;
-      } else if (strcmp(flag, "--update-goldens") == 0) {
-        a->preview_update_goldens = 1;
-      } else if (strcmp(flag, "--screen") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->preview_screen = value;
-      } else if (strcmp(flag, "--diff") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->preview_diff = value;
-      } else if (strcmp(flag, "--storyboard") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->preview_storyboard = value;
-      } else if (strcmp(flag, "--scenario") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->preview_scenario = value;
       } else if (strcmp(flag, "--trace") == 0) {
         if (value == NULL) {
           if (i + 1 >= argc) {
@@ -487,19 +398,7 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
           }
           value = argv[++i];
         }
-        a->preview_trace = value;
-      } else if (strcmp(flag, "--record") == 0) {
-        if (value == NULL) {
-          if (i + 1 >= argc) {
-            return -1;
-          }
-          value = argv[++i];
-        }
-        a->preview_record = value;
-      } else if (strcmp(flag, "--preview-gate") == 0) {
-        a->preview_gate_on = 1;
-      } else if (strcmp(flag, "--no-preview-gate") == 0) {
-        a->preview_gate_off = 1;
+        a->trace = value;
       } else if (strcmp(flag, "--kotlinc-daemon") == 0) {
         a->kotlinc_daemon_on = 1;
       } else if (strcmp(flag, "--no-kotlinc-daemon") == 0) {
@@ -520,25 +419,18 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
 
 // ---------- lsp ----------
 
-// `ccb lsp [--scenario NAME] [--trace FILE]`: run the preview LSP
-// server on stdio for the project found by upward search. --scenario
-// and --trace reuse the preview flags (parsed globally). Exit 0 on
-// shutdown+exit, 1 on exit/EOF without shutdown, 2 on usage/config
-// errors (unknown scenario, unreadable trace, no ccb.toml, preview
-// not applicable). Other preview flags are rejected: they belong to
-// the render modes, not to the server.
+// `ccb lsp [--trace FILE]`: run the analysis LSP server on stdio
+// for the project found by upward search. Exit 0 on shutdown+exit,
+// 1 on exit/EOF without shutdown, 2 on usage/config errors
+// (unreadable trace, no ccb.toml, analysis not applicable).
 static int ccb_cmd_lsp(ccb_args *a) {
   char cwd[4096];
   char *path = NULL;
   char *err = NULL;
-  pv_lsp_server *s = NULL;
+  ccb_lsp_server *s = NULL;
   int rc = 0;
-  if (a->preview_walk || a->preview_watch || a->preview_diff != NULL ||
-      a->preview_storyboard != NULL || a->preview_screen != NULL ||
-      a->preview_output != NULL || a->preview_update_goldens ||
-      a->preview_record != NULL || a->preview_tree_live ||
-      a->positional != NULL) {
-    fprintf(stderr, "error: lsp takes only --scenario and --trace\n");
+  if (a->positional != NULL) {
+    fprintf(stderr, "error: lsp takes only --trace\n");
     return 2;
   }
   if (getcwd(cwd, sizeof(cwd)) == NULL) {
@@ -550,7 +442,7 @@ static int ccb_cmd_lsp(ccb_args *a) {
       "error: no ccb.toml found in this directory or any parent\n");
     return 2;
   }
-  s = pv_lsp_open(path, a->preview_scenario, a->preview_trace, &err);
+  s = ccb_lsp_open(path, a->trace, &err);
   free(path);
   if (s == NULL) {
     fprintf(stderr, "error: %s\n",
@@ -558,8 +450,8 @@ static int ccb_cmd_lsp(ccb_args *a) {
     free(err);
     return 2;
   }
-  rc = pv_lsp_run(s, STDIN_FILENO, STDOUT_FILENO);
-  pv_lsp_close(s);
+  rc = ccb_lsp_run(s, STDIN_FILENO, STDOUT_FILENO);
+  ccb_lsp_close(s);
   return rc;
 }
 
@@ -605,9 +497,6 @@ int ccb_cli_main(int argc, char **argv) {
   }
   if (strcmp(a.command, "logcat") == 0) {
     return ccb_cmd_logcat(&a);
-  }
-  if (strcmp(a.command, "preview") == 0) {
-    return ccb_cmd_preview(&a);
   }
   if (strcmp(a.command, "lsp") == 0) {
     return ccb_cmd_lsp(&a);

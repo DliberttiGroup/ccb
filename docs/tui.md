@@ -3,8 +3,9 @@
 *ccb-tui*
 
 A minimal terminal UI library in C, libc only, no ncurses, no
-terminfo database. It exists for one consumer: the preview
-render engine (the swap is a later phase). Preview owns layout;
+terminfo database. It has no shipped consumer yet: the preview
+render engine that used it is deleted, and the `ccb tui` panel
+that will use it is a later phase. The caller owns layout;
 this library only paints cells.
 
 ## Model
@@ -25,7 +26,7 @@ registry): default, 16 ANSI, 256-palette, or 24-bit RGB. A
 wide (2-cell) glyph occupies its cell plus a continuation
 cell, which is never drawn on its own. One cell is about
 twice as tall as it is wide (`CCB_TUI_CELL_W_UNITS` 1,
-`CCB_TUI_CELL_H_UNITS` 2) — preview's dp→cell scaling
+`CCB_TUI_CELL_H_UNITS` 2) — a caller doing dp→cell scaling
 compensates with those units; the library never scales.
 
 ## Modules

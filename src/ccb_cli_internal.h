@@ -22,13 +22,7 @@
 #include "ccb_graph.h"
 #include "ccb_pipeline_graph.h"
 #include "ccb_zip.h"
-#include "ccb_preview.h"
-#include "ccb_preview_lsp.h"
-#include "ccb_preview_tree.h"
-#include "ccb_preview_walk.h"
-#include "ccb_preview_watch.h"
-#include "ccb_preview_gate.h"
-#include "ccb_preview_diff.h"
+#include "ccb_lsp.h"
 #include "ccb_cli.h"
 #include <unistd.h>
 #include <sys/stat.h>
@@ -63,27 +57,8 @@ typedef struct {
   const char *positional;
   const char *init_package;
   const char *init_name;
-  int preview_ascii;
-  int preview_strict;
-  int preview_walk;
-  int preview_watch;
-  // Chunk 4: --tree-live (live logic-tree client, spawns ccb lsp).
-  int preview_tree_live;
-  long preview_width;
-  int preview_width_set;
-  const char *preview_device;
-  const char *preview_screen;
-  const char *preview_output;
-  int preview_update_goldens;
-  const char *preview_diff;
-  const char *preview_storyboard;
-  const char *preview_scenario;
-  // Chunk 2: --trace FILE (render with the trace overlay) and
-  // --record FILE (walk only: write the walk's trace).
-  const char *preview_trace;
-  const char *preview_record;
-  int preview_gate_on;
-  int preview_gate_off;
+  // --trace FILE (lsp only: apply the trace overlay).
+  const char *trace;
   int kotlinc_daemon_on;
   int kotlinc_daemon_off;
 } ccb_args;
@@ -146,24 +121,6 @@ typedef struct {
   size_t assets;
 } ccb_aar_summary;
 
-#define CCB_PREVIEW_PHONE_WIDTH 40
-
-#define CCB_PREVIEW_TABLET_WIDTH 80
-
-typedef struct {
-  ccb_args *a;
-  char cwd[4096];
-  char *toml_path;
-  ccb_diag_list diags;
-  int diags_owned;
-  ccb_config *cfg;
-  char *watch_toml;
-  char *watch_config_dir;
-  char *watch_styles;
-  char *watch_flow;
-  long eff_width;
-} ccb_preview_ctx;
-
 extern const char *CCB_USAGE;
 
 void ccb_print_diags_human(ccb_diag_list *diags);
@@ -200,19 +157,5 @@ char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags);
 int ccb_cmd_install(ccb_args *a);
 int ccb_cmd_run(ccb_args *a);
 int ccb_cmd_logcat(ccb_args *a);
-int ccb_preview_write_file(const char *path, const char *data,
-    size_t len);
-char *ccb_preview_golden_dir(const char *cwd);
-int ccb_preview_update_goldens(pv_project *proj, int ascii,
-    const char *golden_dir);
-void ccb_preview_watch_paths_free(char *toml, char *dir,
-    char *styles, char *flow);
-int ccb_preview_render_once(ccb_args *a, pv_project *proj,
-    pv_screen *screen, long errors);
-int ccb_preview_watch_loop(ccb_args *a, const char *toml_path,
-    const char *config_dir, const char *styles_dir, const char *flow_dir,
-    long eff_width, pv_project *proj, long errors,
-    const char *selected_name);
-int ccb_cmd_preview(ccb_args *a);
 
 #endif // CCB_CLI_INTERNAL_H

@@ -34,14 +34,6 @@ Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
 | [maven-resolve.md](maven-resolve.md) | Maven resolution: transitive dependencies, profiles |
 | [maven-cache.md](maven-cache.md) | Maven cache, hermeticity, lockfile |
 | [maven-troubleshooting.md](maven-troubleshooting.md) | Maven troubleshooting by diagnostic code |
-| [preview.md](preview.md) | Terminal UI preview: config, flow files, gate, output, JSON |
-| [preview-handlers.md](preview-handlers.md) | Click handlers: derived edges, bindings, precedence, outcomes |
-| [preview-real-code.md](preview-real-code.md) | Screens and edges from real Kotlin Activities |
-| [preview-scenarios.md](preview-scenarios.md) | Scenarios: declared runtime facts |
-| [preview-traces.md](preview-traces.md) | Traces: recorded runtime paths |
-| [preview-styles.md](preview-styles.md) | CSS styles, layout model, lint diagnostics |
-| [preview-modes.md](preview-modes.md) | Diff, walk, watch modes |
-| [preview-lsp.md](preview-lsp.md) | LSP server, tree-live mode |
 | [tui.md](tui.md) | Terminal UI library: cells, diffing, input, terminal |
 | [device-setup.md](device-setup.md) | Connecting a device over wireless debugging |
 
@@ -65,39 +57,6 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 
 | Tag | Page | Section |
 | --- | --- | --- |
-| `*ccb-preview*` | preview.md | Preview |
-| `*ccb-preview-config*` | preview.md | Config |
-| `*ccb-preview-flow*` | preview.md | Flow files |
-| `*ccb-preview-gate*` | preview.md | Build gate |
-| `*ccb-preview-output*` | preview.md | Output and exit codes |
-| `*ccb-preview-json*` | preview.md | JSON shape |
-| `*ccb-preview-example*` | preview.md | Worked example |
-| `*ccb-preview-handlers*` | preview-handlers.md | Click handlers |
-| `*ccb-preview-branch-edges*` | preview-handlers.md | Conditional nav |
-| `*ccb-preview-xml-onclick*` | preview-handlers.md | XML android:onClick |
-| `*ccb-preview-navcontroller*` | preview-handlers.md | NavController + nav graph |
-| `*ccb-preview-bindings*` | preview-handlers.md | Bindings |
-| `*ccb-preview-precedence*` | preview-handlers.md | Precedence |
-| `*ccb-preview-unknown*` | preview-handlers.md | Unknown cases |
-| `*ccb-preview-scope*` | preview-handlers.md | Scope limits |
-| `*ccb-preview-real-code*` | preview-real-code.md | Real code |
-| `*ccb-preview-real-merge*` | preview-real-code.md | Merge with a sketch |
-| `*ccb-preview-real-wireframe*` | preview-real-code.md | Wireframe, no sketch |
-| `*ccb-preview-real-limits*` | preview-real-code.md | Limits |
-| `*ccb-preview-scenarios*` | preview-scenarios.md | Scenarios |
-| `*ccb-preview-scenario-merge*` | preview-scenarios.md | Merge rules |
-| `*ccb-preview-traces*` | preview-traces.md | Traces |
-| `*ccb-preview-trace-format*` | preview-traces.md | Format |
-| `*ccb-preview-trace-render*` | preview-traces.md | Render rules |
-| `*ccb-preview-styles*` | preview-styles.md | Styles |
-| `*ccb-preview-layout*` | preview-styles.md | Layout model |
-| `*ccb-preview-lint*` | preview-styles.md | Lint diagnostics |
-| `*ccb-preview-modes*` | preview-modes.md | Modes |
-| `*ccb-preview-diff*` | preview-modes.md | Diff mode |
-| `*ccb-preview-walk*` | preview-modes.md | Walk mode |
-| `*ccb-preview-watch*` | preview-modes.md | Watch mode |
-| `*ccb-preview-lsp*` | preview-lsp.md | LSP server |
-| `*ccb-preview-tree-live*` | preview-lsp.md | Tree-live mode |
 | `*ccb-build*` | build.md | Build pipeline |
 | `*ccb-architecture-audit*` | architecture-audit.md | Architecture audit and migration plan |
 | `*ccb-architecture-map*` | architecture-audit.md | Layer map: what exists today |
@@ -151,7 +110,7 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-diagnostics-config*` | diagnostics.md | Config |
 | `*ccb-diagnostics-toolchain*` | diagnostics.md | Toolchain |
 | `*ccb-diagnostics-build*` | diagnostics.md | Build |
-| `*ccb-diagnostics-preview*` | diagnostics.md | Preview |
+| `*ccb-diagnostics-analysis*` | diagnostics.md | Analysis |
 | `*ccb-diagnostics-device*` | diagnostics.md | Device |
 | `*ccb-modules*` | modules.md | Library modules |
 | `*ccb-modules-config*` | modules.md | Config |

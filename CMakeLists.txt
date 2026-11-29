@@ -54,15 +54,7 @@ foreach(test_src ${CCB_TEST_SOURCES})
   get_filename_component(test_name ${test_src} NAME_WE)
   add_executable(${test_name} ${test_src})
   target_link_libraries(${test_name} PRIVATE ccb_core)
-  # The watch-loop integration test spawns the real ccb binary: pass
-  # its path as argv[1], following the fuzz harnesses' convention of
-  # taking paths on argv. The test also falls back to a sibling ccb
-  # next to the test executable, so a manual run still works. The
-  # ctest timeout is a backstop only; the test's own waits are bounded.
-  if(test_name STREQUAL "test_preview_watch_loop")
-    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
-    set_tests_properties(${test_name} PROPERTIES TIMEOUT 300)
-  elseif(test_name STREQUAL "test_dex_contents")
+  if(test_name STREQUAL "test_dex_contents")
     # Runs two real `ccb build`s (kotlinc + d8 on the stdlib).
     add_test(NAME ${test_name} COMMAND ${test_name})
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
@@ -109,28 +101,23 @@ foreach(test_src ${CCB_TEST_SOURCES})
 endforeach()
 
 # --- BEGIN fuzz harnesses (worker W-B; append-only, do not edit above) ---
-# Standalone fuzz harnesses for the preview parsers (tests/fuzz_preview_*.c).
-# They are named fuzz_* on purpose so the test_* GLOB above does not pick
-# them up twice. Each harness takes file or directory paths on argv (a
+# Standalone fuzz harness for the flow parser (tests/fuzz_analyze_flow.c).
+# It is named fuzz_* on purpose so the test_* GLOB above does not pick
+# it up twice. The harness takes file or directory paths on argv (a
 # directory contributes only its matching extension) and exits nonzero
 # only on a crash/sanitizer abort; parser diagnostics are normal output.
-# The ctest entries run each harness over the existing never-crash corpus.
-add_executable(fuzz_preview_css tests/fuzz_preview_css.c)
-target_link_libraries(fuzz_preview_css PRIVATE ccb_core)
-add_test(NAME fuzz_preview_css
-  COMMAND fuzz_preview_css ${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/preview)
-
-add_executable(fuzz_preview_flow tests/fuzz_preview_flow.c)
-target_link_libraries(fuzz_preview_flow PRIVATE ccb_core)
-add_test(NAME fuzz_preview_flow
-  COMMAND fuzz_preview_flow ${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/preview)
+# The ctest entry runs it over the existing never-crash corpus.
+add_executable(fuzz_analyze_flow tests/fuzz_analyze_flow.c)
+target_link_libraries(fuzz_analyze_flow PRIVATE ccb_core)
+add_test(NAME fuzz_analyze_flow
+  COMMAND fuzz_analyze_flow ${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/analyze)
 # --- END fuzz harnesses (worker W-B) ---
 
 # Test labels: speed (fast/slow) + area. Every test gets exactly one of
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
-# fast counts: config 2, setup 2, pipeline 9, preview 29, tui 1,
-# misc 6, graph 2 (= 51).
+# fast counts: config 2, setup 2, pipeline 9, analyze 16, tui 1,
+# misc 6, graph 2 (= 38).
 # slow counts: pipeline 5, dexcheck 1, daemon 1, maven 1, modules 1,
 # library 1, native 1 (= 11).
 set_tests_properties(test_config test_toml
@@ -141,16 +128,13 @@ set_tests_properties(test_bundle test_cache test_cache_meta test_d8_heap
   test_manifest_merge test_pipeline_shared test_probes test_resns
   test_resolved
   PROPERTIES LABELS "fast;pipeline")
-set_tests_properties(test_preview test_preview_cli_gate_diff
-  test_preview_correctness_a test_preview_correctness_b
-  test_preview_correctness_c test_preview_css test_preview_diff
-  test_preview_fidelity test_preview_flags test_preview_flow test_preview_gate
-  test_preview_handlers test_preview_lint test_preview_lists test_preview_lsp
-  test_preview_phase2 test_preview_resources test_preview_scenario
-  test_preview_scope test_preview_slices23 test_preview_storyboard
-  test_preview_trace test_preview_tree test_preview_walk test_preview_watch
-  test_preview_watch_loop test_preview_width fuzz_preview_css fuzz_preview_flow
-  PROPERTIES LABELS "fast;preview")
+set_tests_properties(test_analyze_checks test_analyze_correctness_a
+  test_analyze_correctness_b test_analyze_correctness_c test_analyze_diff
+  test_analyze_flow test_analyze_handlers test_analyze_lsp
+  test_analyze_phase2 test_analyze_project test_analyze_resources
+  test_analyze_slices23 test_analyze_trace test_analyze_tree
+  test_analyze_watch fuzz_analyze_flow
+  PROPERTIES LABELS "fast;analyze")
 set_tests_properties(test_hash test_json test_proc test_str test_zip test_repro
   PROPERTIES LABELS "fast;misc")
 set_tests_properties(test_graph test_sched PROPERTIES LABELS "fast;graph")

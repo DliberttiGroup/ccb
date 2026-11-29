@@ -13,8 +13,8 @@ stderr. Keystore passwords never appear: release signing passes them to
 apksigner as `env:VAR` references only.
 
 Human-mode diagnostics all print with an `error[...]` prefix,
-regardless of severity: a warning such as CCB-P1017 prints as
-`error[CCB-P1017] ...` on stderr. Judge pass/fail by the diagnostic's
+regardless of severity: a warning such as CCB-P1009 prints as
+`error[CCB-P1009] ...` on stderr. Judge pass/fail by the diagnostic's
 severity in the tables below and by the exit code, not by the prefix.
 
 ## Config (exit 2)
@@ -90,42 +90,37 @@ severity in the tables below and by the exit code, not by the prefix.
 | CCB-E3024 | Maven parent POM chain error: a cycle in the chain, or more than 10 ancestors, naming the chain |
 | CCB-E3025 | Dex check failed: the dex references one or more classes it does not define (first 10 named, then "+ N more"), or a dex file is malformed/truncated; the build stops before packaging |
 
-## Preview (exit 1 unless noted)
+## Analysis (exit 1 unless noted)
 
-<a id="preview-exit-1-unless-noted"></a>
+<a id="analysis-exit-1-unless-noted"></a>
 
-*ccb-diagnostics-preview*
+*ccb-diagnostics-analysis*
 
-Preview warnings exit 0; only CCB-P1005, CCB-P1008, and (under `--strict`)
-CCB-P1001/CCB-P1014 exit 1. CCB-P1016–P1025 are warnings even under
-`--strict`, so they never fail the build gate. A project with no usable
-`[preview]` section is not a diagnostic at all: `ccb preview` prints
-"preview not applicable to this project" and exits 0.
+Analysis warnings exit 0; only CCB-P1005 and CCB-P1008 exit 1. A
+project with no usable `[preview]` section is not a diagnostic at
+all: analysis reports it as not applicable (the LSP server fails to
+open such a project). The visual preview is gone: there is no
+`ccb preview` subcommand, no CSS engine, no scenarios, and no
+rendered wireframes. CCB-P1003/P1004/P1009 run on laid-out boxes
+(real-layout geometry) only; flow-only screens carry no geometry
+and never warn spuriously.
 
 | Code | Meaning |
 | ---- | ------- |
-| CCB-P1001 | Unknown CSS property (warning; error under `--strict` / `[preview] strict`) |
-| CCB-P1002 | CSS parse error, partial parse kept (warning) |
-| CCB-P1003 | Overlapping boxes (warning) |
-| CCB-P1004 | Box extends past the interior bounds (warning) |
+| CCB-P1003 | Overlapping boxes with layout geometry (warning) |
+| CCB-P1004 | Box with layout geometry extends past the interior bounds (warning) |
 | CCB-P1005 | Navigation to a target matching nothing: no screen, no nav-graph destination, and no manifest activity (error) |
 | CCB-P1006 | Unreachable screen, nothing navigates to it (warning) |
 | CCB-P1007 | Empty screen, no components (warning) |
 | CCB-P1008 | Duplicate screen name, 2nd and later occurrences (error) |
-| CCB-P1009 | Text clipped to its box (warning) |
+| CCB-P1009 | Text clipped to its box with layout geometry (warning) |
 | CCB-P1010 | Flow parse error, partial parse kept (warning) |
 | CCB-P1011 | No screens found (warning) |
 | CCB-P1012 | Unknown Kotlin construct, kept as a generic box (warning) |
-| CCB-P1013 | Frame width clamped to the minimum of 24 columns (warning) |
-| CCB-P1014 | CSS value outside the subset, e.g. unsupported unit or display value (warning; error under `--strict` / `[preview] strict`) |
-| CCB-P1015 | CSS file ignored: neither `common.css` nor a `<Screen>.css` file for a screen in the project (warning) |
-| CCB-P1016 | Unresolved `@string/` or `@color/` reference, or a malformed values entry / non-hex color value skipped (warning; literal kept) |
-| CCB-P1017 | Tap target too small: `button` / `textfield` under 8 columns or 2 rows (warning, always). Full rule: [preview-styles.md](preview-styles.md#lint-diagnostics-after-layout) |
-| CCB-P1018 | Text contrast below threshold: WCAG ratio under 4.5:1, or 3.0:1 at `font-size` ≥ 24px (warning, always). Full rule: [preview-styles.md](preview-styles.md#lint-diagnostics-after-layout) |
+| CCB-P1016 | Unresolved `@string/` reference, or a malformed strings entry skipped (warning; literal kept). `@color/` is no longer an input: colors.xml is never read. |
 | CCB-P1019 | Handler found, button not bound: a click handler whose receiver has no `[preview.bindings]` entry (warning, always; no edge recorded) |
 | CCB-P1020 | Declared navigation disagrees with a derived edge for the same button; the declared edge stands, the derived edge is dropped (warning, always) |
 | CCB-P1021 | XML `android:onClick` button not found in any screen: the bound component label appears in no screen's component tree, so its derived edges have nowhere to attach (warning, always; no edge recorded) |
-| CCB-P1022 | Scenario entry does not match the project (warning, always; a scenario never fails the build gate) |
 | CCB-P1023 | Trace step does not match the project (warning, always; a trace never fails the build gate) |
 | CCB-P1024 | Ambiguous function reference: a click-handler method reference or a helper call names a top-level fun defined in more than one flow file, so no edge is recorded for it — the reference is never guessed. Warns once per (file, name) (warning, always; never fails the build gate) |
 | CCB-P1025 | Unattributed navigation: a nav call in a flow file that no parse recorded as an edge — inside a nested block, a skipped statement, or a helper never scanned from a button. Reported with file:line so it is never silently dropped; never invents an edge. Navs already reported by CCB-P1019 (unbound handler) or CCB-P1024 (ambiguous reference) are not repeated here (warning, always; never fails the build gate) |

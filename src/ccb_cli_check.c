@@ -17,13 +17,6 @@
 #include "ccb_sdk.h"
 #include "ccb_pipeline.h"
 #include "ccb_zip.h"
-#include "ccb_preview.h"
-#include "ccb_preview_lsp.h"
-#include "ccb_preview_tree.h"
-#include "ccb_preview_walk.h"
-#include "ccb_preview_watch.h"
-#include "ccb_preview_gate.h"
-#include "ccb_preview_diff.h"
 #include "ccb_cli.h"
 #include <unistd.h>
 #include <sys/stat.h>
@@ -32,33 +25,6 @@
 // ---------- check / build / clean / doctor ----------
 
 // Preview build gate, shared by `check` and `build`. Runs only when
-// enabled (explicit flag beats config); on failure the concise lines
-// go to stderr and the command exits 1. A gate-run failure (2) is a
-// config error and exits 2. Returns -1 when the gate is off (the
-// caller proceeds normally); 0 means the gate passed. In --json mode
-// the failure still surfaces as the stderr lines plus the nonzero
-// exit code, not as a JSON event.
-static int ccb_run_preview_gate(ccb_args *a, ccb_config *cfg) {
-  ccb_str failed;
-  int grc = 0;
-  if (!pv_gate_enabled(cfg, a->preview_gate_on, a->preview_gate_off)) {
-    return -1;
-  }
-  ccb_str_init(&failed);
-  grc = pv_gate_run(cfg, 0, 0, a->preview_strict, &failed);
-  if (grc == 1) {
-    fputs(failed.buf != NULL ? failed.buf : "", stderr);
-    ccb_str_free(&failed);
-    return 1;
-  }
-  if (grc == 2) {
-    fprintf(stderr, "error: preview gate could not run\n");
-    ccb_str_free(&failed);
-    return 2;
-  }
-  ccb_str_free(&failed);
-  return 0;
-}
 
 // ---------- `ccb check` library report ----------
 
@@ -212,11 +178,6 @@ static char *ccb_check_pathlib_aar_path(const ccb_config *cfg,
 int ccb_cmd_check(ccb_args *a) {
   ccb_diag_list diags;
   ccb_config *cfg = NULL;
-  if (a->preview_gate_on && a->preview_gate_off) {
-    fprintf(stderr, "error: --preview-gate cannot be combined with "
-      "--no-preview-gate\n");
-    return 2;
-  }
   ccb_diag_list_init(&diags);
   cfg = ccb_load_config_or_die(a, &diags);
   if (cfg == NULL) {
@@ -269,20 +230,6 @@ int ccb_cmd_check(ccb_args *a) {
     }
     have_plugins = 1;
     ccb_free_str_array(pjars, nplugins);
-  }
-  // Preview build gate (opt-in): runs after toolchain validation so a
-  // failing gate does not mask a broken toolchain, and a broken
-  // toolchain does not mask gate failures either way — the gate only
-  // runs when the toolchain resolved.
-  {
-    int gate = ccb_run_preview_gate(a, cfg);
-    if (gate == 1 || gate == 2) {
-      ccb_sdk_free(sdk);
-      ccb_config_free(cfg);
-      ccb_diag_list_free(&diags);
-      ccb_maven_result_free(&mv);
-      return gate;
-    }
   }
   if (a->json) {
     ccb_str s;
@@ -497,11 +444,6 @@ int ccb_cmd_check(ccb_args *a) {
 
 int ccb_cmd_build(ccb_args *a) {
   ccb_build_opts opts;
-  if (a->preview_gate_on && a->preview_gate_off) {
-    fprintf(stderr, "error: --preview-gate cannot be combined with "
-      "--no-preview-gate\n");
-    return 2;
-  }
   if (a->kotlinc_daemon_on && a->kotlinc_daemon_off) {
     fprintf(stderr, "error: --kotlinc-daemon cannot be combined with "
       "--no-kotlinc-daemon\n");
@@ -519,27 +461,6 @@ int ccb_cmd_build(ccb_args *a) {
   opts.config_path = a->config_path;
   ccb_diag_list diags;
   ccb_diag_list_init(&diags);
-  // Preview build gate (opt-in), fail-fast before any pipeline stage:
-  // a failing gate never starts a build. Config load here is only for
-  // the gate; when it fails, the gate is skipped and the pipeline
-  // below reports the config error normally.
-  {
-    ccb_diag_list gdiags;
-    ccb_config *gcfg = NULL;
-    ccb_diag_list_init(&gdiags);
-    gcfg = ccb_load_config_or_die(a, &gdiags);
-    if (gcfg != NULL) {
-      int gate = ccb_run_preview_gate(a, gcfg);
-      ccb_config_free(gcfg);
-      ccb_diag_list_free(&gdiags);
-      if (gate == 1 || gate == 2) {
-        ccb_diag_list_free(&diags);
-        return gate;
-      }
-    } else {
-      ccb_diag_list_free(&gdiags);
-    }
-  }
   ccb_build_result result;
   ccb_status rc = ccb_pipeline_build(&opts, &result, &diags);
   if (rc != CCB_OK) {
