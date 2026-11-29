@@ -1,4 +1,5 @@
-// ccb_diag implementation.
+// ccb_diag: structured diagnostics (code + phase + message, with
+// optional position, command, and suggestion) and lists of them.
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 #include "ccb_json.h"
@@ -12,14 +13,11 @@ void ccb_diag_init(ccb_diag *d) {
 }
 
 void ccb_diag_clear(ccb_diag *d) {
-  free(d->code);
-  free(d->phase);
-  free(d->message);
-  free(d->file);
-  free(d->command);
-  free(d->workdir);
-  free(d->suggestion);
-  free(d->task_id);
+  char **fields[] = { &d->code, &d->phase, &d->message, &d->file,
+    &d->command, &d->workdir, &d->suggestion, &d->task_id };
+  for (size_t i = 0; i < CCB_ARRAY_LEN(fields); i++) {
+    free(*fields[i]);
+  }
   ccb_diag_init(d);
 }
 
@@ -27,23 +25,11 @@ static char *ccb_dup_or_null(const char *s) {
   return s == NULL ? NULL : ccb_xstrdup(s);
 }
 
-ccb_diag ccb_diag_make(const char *code, const char *phase, const char *message) {
-  ccb_diag d;
-  memset(&d, 0, sizeof(d));
-  ccb_diag_set(&d, code, phase, message);
-  return d;
-}
-
-void ccb_diag_set(ccb_diag *d, const char *code, const char *phase, const char *message) {
-  ccb_diag_clear(d);
-  d->code = ccb_dup_or_null(code);
-  d->phase = ccb_dup_or_null(phase);
-  d->message = ccb_dup_or_null(message);
-}
-
-void ccb_diag_set_full(ccb_diag *d, const char *code, const char *phase,
-    const char *message, const char *file, long line, long col,
-    const char *command, const char *workdir, const char *suggestion) {
+// Shared setter: clear, then take owned copies of every field.
+static void ccb_diag_set_all(ccb_diag *d, const char *code,
+    const char *phase, const char *message, const char *file,
+    long line, long col, const char *command, const char *workdir,
+    const char *suggestion) {
   ccb_diag_clear(d);
   d->code = ccb_dup_or_null(code);
   d->phase = ccb_dup_or_null(phase);
@@ -54,6 +40,24 @@ void ccb_diag_set_full(ccb_diag *d, const char *code, const char *phase,
   d->command = ccb_dup_or_null(command);
   d->workdir = ccb_dup_or_null(workdir);
   d->suggestion = ccb_dup_or_null(suggestion);
+}
+
+ccb_diag ccb_diag_make(const char *code, const char *phase, const char *message) {
+  ccb_diag d;
+  memset(&d, 0, sizeof(d));
+  ccb_diag_set(&d, code, phase, message);
+  return d;
+}
+
+void ccb_diag_set(ccb_diag *d, const char *code, const char *phase, const char *message) {
+  ccb_diag_set_all(d, code, phase, message, NULL, -1, -1, NULL, NULL, NULL);
+}
+
+void ccb_diag_set_full(ccb_diag *d, const char *code, const char *phase,
+    const char *message, const char *file, long line, long col,
+    const char *command, const char *workdir, const char *suggestion) {
+  ccb_diag_set_all(d, code, phase, message, file, line, col, command,
+    workdir, suggestion);
 }
 
 void ccb_diag_emit_human(const ccb_diag *d, FILE *f) {
@@ -77,36 +81,36 @@ void ccb_diag_emit_human(const ccb_diag *d, FILE *f) {
   }
 }
 
+// Append `,"key":"escaped-value"` to a JSON object under construction.
+static void diag_json_field(ccb_str *out, const char *key, const char *value) {
+  ccb_str_append(out, ",\"");
+  ccb_str_append(out, key);
+  ccb_str_append(out, "\":");
+  ccb_json_escape(out, value);
+}
+
+// Same, but only when value is non-NULL.
+static void diag_json_field_opt(ccb_str *out, const char *key, const char *value) {
+  if (value != NULL) {
+    diag_json_field(out, key, value);
+  }
+}
+
 void ccb_diag_emit_json(const ccb_diag *d, FILE *f) {
   ccb_str out;
   ccb_str_init(&out);
-  ccb_str_append(&out, "{\"event\":\"error\",\"code\":");
-  ccb_json_escape(&out, d->code != NULL ? d->code : "CCB-E0000");
-  ccb_str_append(&out, ",\"phase\":");
-  ccb_json_escape(&out, d->phase != NULL ? d->phase : "");
-  ccb_str_append(&out, ",\"message\":");
-  ccb_json_escape(&out, d->message != NULL ? d->message : "");
+  ccb_str_append(&out, "{\"event\":\"error\"");
+  diag_json_field(&out, "code", d->code != NULL ? d->code : "CCB-E0000");
+  diag_json_field(&out, "phase", d->phase != NULL ? d->phase : "");
+  diag_json_field(&out, "message", d->message != NULL ? d->message : "");
+  diag_json_field_opt(&out, "file", d->file);
   if (d->file != NULL) {
-    ccb_str_append(&out, ",\"file\":");
-    ccb_json_escape(&out, d->file);
     ccb_str_appendf(&out, ",\"line\":%ld,\"col\":%ld", d->line, d->col);
   }
-  if (d->command != NULL) {
-    ccb_str_append(&out, ",\"command\":");
-    ccb_json_escape(&out, d->command);
-  }
-  if (d->workdir != NULL) {
-    ccb_str_append(&out, ",\"workdir\":");
-    ccb_json_escape(&out, d->workdir);
-  }
-  if (d->suggestion != NULL) {
-    ccb_str_append(&out, ",\"suggestion\":");
-    ccb_json_escape(&out, d->suggestion);
-  }
-  if (d->task_id != NULL) {
-    ccb_str_append(&out, ",\"task\":");
-    ccb_json_escape(&out, d->task_id);
-  }
+  diag_json_field_opt(&out, "command", d->command);
+  diag_json_field_opt(&out, "workdir", d->workdir);
+  diag_json_field_opt(&out, "suggestion", d->suggestion);
+  diag_json_field_opt(&out, "task", d->task_id);
   ccb_str_append(&out, "}\n");
   fputs(out.buf != NULL ? out.buf : "", f);
   ccb_str_free(&out);
@@ -130,9 +134,7 @@ void ccb_diag_list_free(ccb_diag_list *l) {
 
 void ccb_diag_list_push(ccb_diag_list *l, ccb_diag *d) {
   if (l->count == l->cap) {
-    size_t ncap = l->cap == 0 ? 8 : l->cap * 2;
-    l->items = ccb_xrealloc(l->items, ncap * sizeof(*l->items));
-    l->cap = ncap;
+    l->items = ccb_xgrow(l->items, &l->cap, sizeof(*l->items), 8);
   }
   l->items[l->count] = *d;
   l->count++;

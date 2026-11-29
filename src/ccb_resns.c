@@ -13,8 +13,7 @@ static void resns_push_entry(ccb_res_entry **arr, size_t *n, size_t *cap,
     }
   }
   if (*n == *cap) {
-    *cap = *cap == 0 ? 16 : *cap * 2;
-    *arr = ccb_xrealloc(*arr, *cap * sizeof(**arr));
+    *arr = ccb_xgrow(*arr, cap, sizeof(**arr), 16);
   }
   (*arr)[*n].type = ccb_xstrdup(type);
   (*arr)[*n].name = ccb_xstrdup(name);
@@ -45,36 +44,70 @@ void ccb_resns_collisions_free(ccb_res_collision *c, size_t n) {
   free(c);
 }
 
+// Skip blanks (space/tab) from j up to end.
+static size_t resns_skip_blanks(const char *text, size_t j, size_t end) {
+  while (j < end && (text[j] == ' ' || text[j] == '\t')) {
+    j++;
+  }
+  return j;
+}
+
+// Read a quoted value starting at the quote at text[*j]; returns the
+// malloc'd value (up to the closing quote, or end when unterminated).
+static char *resns_quoted_value(const char *text, size_t end, size_t *j) {
+  char q = text[*j];
+  (*j)++;
+  size_t start = *j;
+  while (*j < end && text[*j] != q) {
+    (*j)++;
+  }
+  return ccb_xstrndup(text + start, *j - start);
+}
+
 // A values XML name attribute: `name="..."` or `name='...'` inside the
 // tag text (up to end, exclusive). Returns a malloc'd value or NULL.
 static char *resns_tag_name(const char *text, size_t end) {
   size_t i = 0;
   while (i + 5 < end) {
-    if (strncmp(text + i, "name", 4) == 0 &&
-        (text[i + 4] == '=' || text[i + 4] == ' ' || text[i + 4] == '\t')) {
-      size_t j = i + 4;
-      while (j < end && (text[j] == ' ' || text[j] == '\t')) {
-        j++;
-      }
-      if (j < end && text[j] == '=') {
-        j++;
-        while (j < end && (text[j] == ' ' || text[j] == '\t')) {
-          j++;
-        }
-        if (j < end && (text[j] == '"' || text[j] == '\'')) {
-          char q = text[j++];
-          size_t start = j;
-          while (j < end && text[j] != q) {
-            j++;
-          }
-          return ccb_xstrndup(text + start, j - start);
-        }
-      }
+    if (strncmp(text + i, "name", 4) != 0 ||
+        (text[i + 4] != '=' && text[i + 4] != ' ' && text[i + 4] != '\t')) {
+      i++;
+      continue;
+    }
+    size_t j = resns_skip_blanks(text, i + 4, end);
+    if (j >= end || text[j] != '=') {
       return NULL;
     }
-    i++;
+    j = resns_skip_blanks(text, j + 1, end);
+    if (j >= end || (text[j] != '"' && text[j] != '\'')) {
+      return NULL;
+    }
+    return resns_quoted_value(text, end, &j);
   }
   return NULL;
+}
+
+// Index just past a comment starting at text[i] ("<!--").
+static size_t resns_skip_comment(const char *text, size_t len, size_t i) {
+  const char *end = strstr(text + i + 4, "-->");
+  return end == NULL ? len : (size_t)(end - text) + 3;
+}
+
+// Index just past the next '>' at or after text[i + 2] (processing
+// instructions, declarations, and closing tags).
+static size_t resns_skip_to_gt(const char *text, size_t len, size_t i) {
+  const char *end = strchr(text + i + 2, '>');
+  return end == NULL ? len : (size_t)(end - text) + 1;
+}
+
+// Index just past the tag name starting at text[j].
+static size_t resns_tag_name_end(const char *text, size_t len, size_t j) {
+  while (j < len && text[j] != '>' && text[j] != ' ' &&
+      text[j] != '\t' && text[j] != '\n' && text[j] != '\r' &&
+      text[j] != '/') {
+    j++;
+  }
+  return j;
 }
 
 // Scan one values XML file for depth-1 elements with a name attribute.
@@ -92,29 +125,21 @@ static void resns_scan_values(const char *text, ccb_res_entry **out,
       continue;
     }
     if (i + 3 < len && strncmp(text + i, "<!--", 4) == 0) {
-      const char *end = strstr(text + i + 4, "-->");
-      i = end == NULL ? len : (size_t)(end - text) + 3;
+      i = resns_skip_comment(text, len, i);
       continue;
     }
     if (i + 1 < len && (text[i + 1] == '?' || text[i + 1] == '!')) {
-      const char *end = strchr(text + i + 2, '>');
-      i = end == NULL ? len : (size_t)(end - text) + 1;
+      i = resns_skip_to_gt(text, len, i);
       continue;
     }
     if (i + 1 < len && text[i + 1] == '/') {
-      const char *end = strchr(text + i + 2, '>');
-      i = end == NULL ? len : (size_t)(end - text) + 1;
+      i = resns_skip_to_gt(text, len, i);
       if (depth > 0) {
         depth--;
       }
       continue;
     }
-    size_t j = i + 1;
-    while (j < len && text[j] != '>' && text[j] != ' ' &&
-        text[j] != '\t' && text[j] != '\n' && text[j] != '\r' &&
-        text[j] != '/') {
-      j++;
-    }
+    size_t j = resns_tag_name_end(text, len, i + 1);
     if (j == i + 1) {
       i++;
       continue;
@@ -148,6 +173,43 @@ static int resns_is_values_dir(const char *dir) {
   return dir[6] == '\0' || dir[6] == '-';
 }
 
+// Scan one file under dir: a values dir gets the XML scan, any other
+// dir contributes one (type, name) entry from the file name.
+static ccb_status resns_scan_one(const char *dir, const char *path,
+    ccb_res_entry **out, size_t *n, size_t *cap) {
+  size_t dlen = strlen(dir);
+  const char *rel = path + dlen + 1;
+  const char *slash = strchr(rel, '/');
+  if (slash == NULL) {
+    return CCB_OK;
+  }
+  char *type_dir = ccb_xstrndup(rel, (size_t)(slash - rel));
+  ccb_status rc = CCB_OK;
+  if (resns_is_values_dir(type_dir)) {
+    char *text = NULL;
+    size_t tlen = 0;
+    if (ccb_read_file(path, &text, &tlen) != CCB_OK) {
+      rc = CCB_ERR_IO;
+    } else {
+      resns_scan_values(text, out, n, cap);
+      free(text);
+    }
+  } else {
+    char *dash = strchr(type_dir, '-');
+    if (dash != NULL) {
+      *dash = '\0';
+    }
+    const char *base = slash + 1;
+    const char *dot = strrchr(base, '.');
+    size_t nlen = dot == NULL ? strlen(base) : (size_t)(dot - base);
+    char *name = ccb_xstrndup(base, nlen);
+    resns_push_entry(out, n, cap, type_dir, name);
+    free(name);
+  }
+  free(type_dir);
+  return rc;
+}
+
 ccb_status ccb_resns_scan_dir(const char *dir, ccb_res_entry **out,
     size_t *n_out) {
   *out = NULL;
@@ -163,38 +225,12 @@ ccb_status ccb_resns_scan_dir(const char *dir, ccb_res_entry **out,
   ccb_res_entry *entries = NULL;
   size_t n = 0;
   size_t cap = 0;
-  size_t dlen = strlen(dir);
   ccb_status rc = CCB_OK;
   for (size_t i = 0; i < nfiles; i++) {
-    const char *rel = files[i] + dlen + 1;
-    const char *slash = strchr(rel, '/');
-    if (slash == NULL) {
-      continue;
+    if (resns_scan_one(dir, files[i], &entries, &n, &cap) != CCB_OK) {
+      rc = CCB_ERR_IO;
+      break;
     }
-    char *type_dir = ccb_xstrndup(rel, (size_t)(slash - rel));
-    if (resns_is_values_dir(type_dir)) {
-      char *text = NULL;
-      size_t tlen = 0;
-      if (ccb_read_file(files[i], &text, &tlen) != CCB_OK) {
-        free(type_dir);
-        rc = CCB_ERR_IO;
-        break;
-      }
-      resns_scan_values(text, &entries, &n, &cap);
-      free(text);
-    } else {
-      char *dash = strchr(type_dir, '-');
-      if (dash != NULL) {
-        *dash = '\0';
-      }
-      const char *base = slash + 1;
-      const char *dot = strrchr(base, '.');
-      size_t nlen = dot == NULL ? strlen(base) : (size_t)(dot - base);
-      char *name = ccb_xstrndup(base, nlen);
-      resns_push_entry(&entries, &n, &cap, type_dir, name);
-      free(name);
-    }
-    free(type_dir);
   }
   ccb_free_str_array(files, nfiles);
   if (rc != CCB_OK) {
@@ -214,6 +250,46 @@ typedef struct {
   size_t coll;
 } resns_seen;
 
+// Index of the seen entry for (type, name), or nseen when new.
+static size_t resns_find_seen(const resns_seen *seen, size_t nseen,
+    const char *type, const char *name) {
+  for (size_t k = 0; k < nseen; k++) {
+    if (strcmp(seen[k].type, type) == 0 &&
+        strcmp(seen[k].name, name) == 0) {
+      return k;
+    }
+  }
+  return nseen;
+}
+
+// Start a collision record for (type, name); returns its index.
+static size_t resns_start_collision(ccb_res_collision **colls,
+    size_t *ncolls, size_t *colls_cap, const char *type,
+    const char *name, const char *winner) {
+  if (*ncolls == *colls_cap) {
+    *colls = ccb_xgrow(*colls, colls_cap, sizeof(**colls), 8);
+  }
+  ccb_res_collision *c = &(*colls)[*ncolls];
+  c->type = ccb_xstrdup(type);
+  c->name = ccb_xstrdup(name);
+  c->winner = ccb_xstrdup(winner);
+  c->losers = NULL;
+  c->nlosers = 0;
+  return (*ncolls)++;
+}
+
+// Record src_name as a loser once.
+static void resns_add_loser(ccb_res_collision *c, const char *src_name) {
+  for (size_t k = 0; k < c->nlosers; k++) {
+    if (strcmp(c->losers[k], src_name) == 0) {
+      return;
+    }
+  }
+  c->losers = ccb_xrealloc(c->losers,
+    (c->nlosers + 1) * sizeof(*c->losers));
+  c->losers[c->nlosers++] = ccb_xstrdup(src_name);
+}
+
 ccb_status ccb_resns_collisions(char **src_names,
     ccb_res_entry **src_entries, size_t *src_counts, size_t nsrc,
     ccb_res_collision **out, size_t *n_out) {
@@ -229,18 +305,10 @@ ccb_status ccb_resns_collisions(char **src_names,
     for (size_t e = 0; e < src_counts[s]; e++) {
       const char *type = src_entries[s][e].type;
       const char *name = src_entries[s][e].name;
-      size_t found = nseen;
-      for (size_t k = 0; k < nseen; k++) {
-        if (strcmp(seen[k].type, type) == 0 &&
-            strcmp(seen[k].name, name) == 0) {
-          found = k;
-          break;
-        }
-      }
+      size_t found = resns_find_seen(seen, nseen, type, name);
       if (found == nseen) {
         if (nseen == seen_cap) {
-          seen_cap = seen_cap == 0 ? 16 : seen_cap * 2;
-          seen = ccb_xrealloc(seen, seen_cap * sizeof(*seen));
+          seen = ccb_xgrow(seen, &seen_cap, sizeof(*seen), 16);
         }
         seen[nseen].type = ccb_xstrdup(type);
         seen[nseen].name = ccb_xstrdup(name);
@@ -253,31 +321,10 @@ ccb_status ccb_resns_collisions(char **src_names,
         continue;
       }
       if (seen[found].coll == (size_t)-1) {
-        if (ncolls == colls_cap) {
-          colls_cap = colls_cap == 0 ? 8 : colls_cap * 2;
-          colls = ccb_xrealloc(colls, colls_cap * sizeof(*colls));
-        }
-        seen[found].coll = ncolls;
-        colls[ncolls].type = ccb_xstrdup(type);
-        colls[ncolls].name = ccb_xstrdup(name);
-        colls[ncolls].winner = ccb_xstrdup(src_names[seen[found].first]);
-        colls[ncolls].losers = NULL;
-        colls[ncolls].nlosers = 0;
-        ncolls++;
+        seen[found].coll = resns_start_collision(&colls, &ncolls,
+          &colls_cap, type, name, src_names[seen[found].first]);
       }
-      ccb_res_collision *c = &colls[seen[found].coll];
-      int dup = 0;
-      for (size_t k = 0; k < c->nlosers; k++) {
-        if (strcmp(c->losers[k], src_names[s]) == 0) {
-          dup = 1;
-          break;
-        }
-      }
-      if (!dup) {
-        c->losers = ccb_xrealloc(c->losers,
-          (c->nlosers + 1) * sizeof(*c->losers));
-        c->losers[c->nlosers++] = ccb_xstrdup(src_names[s]);
-      }
+      resns_add_loser(&colls[seen[found].coll], src_names[s]);
     }
   }
   for (size_t k = 0; k < nseen; k++) {

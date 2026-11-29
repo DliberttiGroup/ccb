@@ -1,4 +1,4 @@
-// ccb_proc implementation: fork/exec with pipe capture.
+// ccb_proc: fork/exec with pipe capture. No system() calls.
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 #include "ccb_str.h"
@@ -24,6 +24,17 @@ static int ccb_env_key_len(const char *entry) {
   return eq == NULL ? (int)strlen(entry) : (int)(eq - entry);
 }
 
+// 1 when env_extra overrides name (a same-key "K=V" or bare "K" entry).
+static int ccb_env_overridden(char *const env_extra[], size_t extra, const char *name) {
+  for (size_t j = 0; j < extra; j++) {
+    int kl = ccb_env_key_len(env_extra[j]);
+    if (strncmp(name, env_extra[j], (size_t)kl) == 0 && name[kl] == '=') {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 // Build a new environment: inherited variables, with env_extra entries
 // overriding same-named ones. Returns a NULL-terminated array; the caller
 // frees the array (not the strings, which are borrowed).
@@ -41,15 +52,7 @@ static char **ccb_build_env(char *const env_extra[], size_t *out_count) {
   char **env = ccb_xmalloc((base + extra + 1) * sizeof(*env));
   size_t n = 0;
   for (size_t i = 0; i < base; i++) {
-    int overridden = 0;
-    for (size_t j = 0; j < extra; j++) {
-      int kl = ccb_env_key_len(env_extra[j]);
-      if (strncmp(environ[i], env_extra[j], (size_t)kl) == 0 && environ[i][kl] == '=') {
-        overridden = 1;
-        break;
-      }
-    }
-    if (!overridden) {
+    if (!ccb_env_overridden(env_extra, extra, environ[i])) {
       env[n++] = environ[i];
     }
   }
@@ -66,7 +69,27 @@ static char **ccb_build_env(char *const env_extra[], size_t *out_count) {
   return env;
 }
 
-ccb_status ccb_proc_run(char *const argv[], const char *cwd, char *const env_extra[], ccb_proc_result *result) {  result->exit_code = -1;
+// Read what's available on one pipe end into buf. Returns 1 when the
+// end is done and was closed, 0 when it stays open. A zero read closes
+// it; a failed read closes it only on hangup/error (hup), since a
+// transient POLLIN failure leaves the end usable.
+static int ccb_drain_fd(struct pollfd *fd, ccb_str *buf, int hup) {
+  char chunk[4096];
+  ssize_t n = read(fd->fd, chunk, sizeof(chunk));
+  if (n > 0) {
+    ccb_str_append_n(buf, chunk, (size_t)n);
+    return 0;
+  }
+  if (n == 0 || hup) {
+    close(fd->fd);
+    fd->fd = -1;
+    return 1;
+  }
+  return 0;
+}
+
+ccb_status ccb_proc_run(char *const argv[], const char *cwd, char *const env_extra[], ccb_proc_result *result) {
+  result->exit_code = -1;
   result->signaled = 0;
   result->out = ccb_xstrdup("");
   result->err = ccb_xstrdup("");
@@ -118,7 +141,6 @@ ccb_status ccb_proc_run(char *const argv[], const char *cwd, char *const env_ext
   fds[1].fd = err_pipe[0];
   fds[1].events = POLLIN;
   int open_count = 2;
-  char chunk[4096];
   while (open_count > 0) {
     int rc = poll(fds, 2, -1);
     if (rc < 0) {
@@ -131,32 +153,11 @@ ccb_status ccb_proc_run(char *const argv[], const char *cwd, char *const env_ext
       if (fds[i].fd < 0) {
         continue;
       }
+      ccb_str *buf = i == 0 ? &out_buf : &err_buf;
       if ((fds[i].revents & POLLIN) != 0) {
-        ssize_t n = read(fds[i].fd, chunk, sizeof(chunk));
-        if (n > 0) {
-          if (i == 0) {
-            ccb_str_append_n(&out_buf, chunk, (size_t)n);
-          } else {
-            ccb_str_append_n(&err_buf, chunk, (size_t)n);
-          }
-        } else if (n == 0) {
-          close(fds[i].fd);
-          fds[i].fd = -1;
-          open_count--;
-        }
+        open_count -= ccb_drain_fd(&fds[i], buf, 0);
       } else if ((fds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
-        ssize_t n = read(fds[i].fd, chunk, sizeof(chunk));
-        if (n > 0) {
-          if (i == 0) {
-            ccb_str_append_n(&out_buf, chunk, (size_t)n);
-          } else {
-            ccb_str_append_n(&err_buf, chunk, (size_t)n);
-          }
-        } else {
-          close(fds[i].fd);
-          fds[i].fd = -1;
-          open_count--;
-        }
+        open_count -= ccb_drain_fd(&fds[i], buf, 1);
       }
     }
   }
@@ -180,13 +181,7 @@ ccb_status ccb_proc_run(char *const argv[], const char *cwd, char *const env_ext
 }
 
 static void ccb_render_arg(ccb_str *out, const char *arg) {
-  int needs_quote = arg[0] == '\0';
-  for (const char *p = arg; *p != '\0'; p++) {
-    if (*p == ' ' || *p == '"' || *p == '\'' || *p == '$' || *p == '`' || *p == '\\') {
-      needs_quote = 1;
-      break;
-    }
-  }
+  int needs_quote = arg[0] == '\0' || strpbrk(arg, " \"'$`\\") != NULL;
   if (!needs_quote) {
     ccb_str_append(out, arg);
     return;

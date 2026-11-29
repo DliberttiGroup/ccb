@@ -1,4 +1,9 @@
-// ccb_zip implementation.
+// ccb_zip: ZIP archives, written from scratch. The writer stores
+// entries uncompressed (method 0) with fixed 1980 timestamps, so
+// builds are byte-reproducible. The reader handles stored and
+// deflated entries (RFC 1951 inflate, in-tree) and verifies CRC32.
+// ZIP64 and encrypted entries are rejected: outside the v1 scope,
+// they must fail loudly, not silently.
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 #include "ccb_str.h"
@@ -23,14 +28,17 @@ static void ccb_crc_init(void) {
   ccb_crc_table_ready = 1;
 }
 
+// One CRC step over buf; c is the running (pre-inversion) state.
+static uint32_t ccb_crc32_update(uint32_t c, const uint8_t *buf, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    c = ccb_crc_table[(c ^ buf[i]) & 0xFF] ^ (c >> 8);
+  }
+  return c;
+}
+
 uint32_t ccb_zip_crc32(const void *data, size_t len) {
   ccb_crc_init();
-  const uint8_t *p = data;
-  uint32_t c = 0xFFFFFFFFu;
-  for (size_t i = 0; i < len; i++) {
-    c = ccb_crc_table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
-  }
-  return c ^ 0xFFFFFFFFu;
+  return ccb_crc32_update(0xFFFFFFFFu, data, len) ^ 0xFFFFFFFFu;
 }
 
 // ---------- little-endian helpers ----------
@@ -145,6 +153,16 @@ static const uint8_t ccb_dist_extra[30] = {
   7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
 };
 
+// Read an extra-bits value: base plus the extra bits, or -1 on
+// truncated input.
+static int ccb_extra_value(ccb_bit_reader *br, int base, int extra_bits) {
+  if (extra_bits == 0) {
+    return base;
+  }
+  int v = ccb_bits(br, extra_bits);
+  return v < 0 ? -1 : base + v;
+}
+
 static int ccb_inflate_block(ccb_bit_reader *br, const ccb_huff *lit, const ccb_huff *dist,
     uint8_t *out, size_t out_len, size_t *out_pos) {
   while (1) {
@@ -164,27 +182,17 @@ static int ccb_inflate_block(ccb_bit_reader *br, const ccb_huff *lit, const ccb_
       if (sym >= 29) {
         return -1;
       }
-      int len = ccb_len_base[sym];
-      int extra = ccb_len_extra[sym];
-      if (extra > 0) {
-        int v = ccb_bits(br, extra);
-        if (v < 0) {
-          return -1;
-        }
-        len += v;
+      int len = ccb_extra_value(br, ccb_len_base[sym], ccb_len_extra[sym]);
+      if (len < 0) {
+        return -1;
       }
       int dsym = ccb_huff_decode(br, dist);
       if (dsym < 0 || dsym >= 30) {
         return -1;
       }
-      int d = ccb_dist_base[dsym];
-      int dextra = ccb_dist_extra[dsym];
-      if (dextra > 0) {
-        int v = ccb_bits(br, dextra);
-        if (v < 0) {
-          return -1;
-        }
-        d += v;
+      int d = ccb_extra_value(br, ccb_dist_base[dsym], ccb_dist_extra[dsym]);
+      if (d < 0) {
+        return -1;
       }
       if ((size_t)d > *out_pos) {
         return -1;
@@ -198,6 +206,113 @@ static int ccb_inflate_block(ccb_bit_reader *br, const ccb_huff *lit, const ccb_
       }
     }
   }
+}
+
+// Fixed Huffman tables (RFC 1951 §3.2.6).
+static int ccb_build_fixed_tables(ccb_huff *lit, ccb_huff *dist) {
+  uint8_t lit_lengths[288];
+  uint8_t dist_lengths[32];
+  for (int i = 0; i < 144; i++) {
+    lit_lengths[i] = 8;
+  }
+  for (int i = 144; i < 256; i++) {
+    lit_lengths[i] = 9;
+  }
+  for (int i = 256; i < 280; i++) {
+    lit_lengths[i] = 7;
+  }
+  for (int i = 280; i < 288; i++) {
+    lit_lengths[i] = 8;
+  }
+  for (int i = 0; i < 32; i++) {
+    dist_lengths[i] = 5;
+  }
+  if (ccb_huff_build(lit, lit_lengths, 288) != 0) {
+    return -1;
+  }
+  return ccb_huff_build(dist, dist_lengths, 32);
+}
+
+// Read a repeat count: extra bits plus base, or -1 on truncated input.
+static int ccb_repeat_count(ccb_bit_reader *br, int extra_bits, int base) {
+  int v = ccb_bits(br, extra_bits);
+  return v < 0 ? -1 : v + base;
+}
+
+// Fill lengths[*i..] with value, up to total entries.
+static void ccb_fill_lengths(uint8_t *lengths, int *i, int total, int count, uint8_t value) {
+  while (count-- > 0 && *i < total) {
+    lengths[(*i)++] = value;
+  }
+}
+
+// Dynamic Huffman tables (RFC 1951 §3.2.7).
+static int ccb_build_dynamic_tables(ccb_bit_reader *br, ccb_huff *lit, ccb_huff *dist) {
+  int hlit = ccb_bits(br, 5);
+  int hdist = ccb_bits(br, 5);
+  int hclen = ccb_bits(br, 4);
+  if (hlit < 0 || hdist < 0 || hclen < 0) {
+    return -1;
+  }
+  hlit += 257;
+  hdist += 1;
+  hclen += 4;
+  static const uint8_t order[19] = {
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+  };
+  uint8_t cl_lengths[19];
+  memset(cl_lengths, 0, sizeof(cl_lengths));
+  for (int i = 0; i < hclen; i++) {
+    int v = ccb_bits(br, 3);
+    if (v < 0) {
+      return -1;
+    }
+    cl_lengths[order[i]] = (uint8_t)v;
+  }
+  ccb_huff cl;
+  if (ccb_huff_build(&cl, cl_lengths, 19) != 0) {
+    return -1;
+  }
+  uint8_t lengths[288 + 32];
+  memset(lengths, 0, sizeof(lengths));
+  int total = hlit + hdist;
+  int i = 0;
+  while (i < total) {
+    int sym = ccb_huff_decode(br, &cl);
+    if (sym < 0) {
+      return -1;
+    }
+    if (sym < 16) {
+      lengths[i++] = (uint8_t)sym;
+    } else if (sym == 16) {
+      if (i == 0) {
+        return -1;
+      }
+      int rep = ccb_repeat_count(br, 2, 3);
+      if (rep < 0) {
+        return -1;
+      }
+      ccb_fill_lengths(lengths, &i, total, rep, lengths[i - 1]);
+    } else if (sym == 17) {
+      int rep = ccb_repeat_count(br, 3, 3);
+      if (rep < 0) {
+        return -1;
+      }
+      ccb_fill_lengths(lengths, &i, total, rep, 0);
+    } else if (sym == 18) {
+      int rep = ccb_repeat_count(br, 7, 11);
+      if (rep < 0) {
+        return -1;
+      }
+      ccb_fill_lengths(lengths, &i, total, rep, 0);
+    } else {
+      return -1;
+    }
+  }
+  if (ccb_huff_build(lit, lengths, hlit) != 0) {
+    return -1;
+  }
+  return ccb_huff_build(dist, lengths + hlit, hdist);
 }
 
 ccb_status ccb_inflate(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len) {
@@ -236,108 +351,10 @@ ccb_status ccb_inflate(const uint8_t *in, size_t in_len, uint8_t *out, size_t ou
     } else if (type == 1 || type == 2) {
       ccb_huff lit;
       ccb_huff dist;
-      if (type == 1) {
-        uint8_t lit_lengths[288];
-        uint8_t dist_lengths[32];
-        for (int i = 0; i < 144; i++) {
-          lit_lengths[i] = 8;
-        }
-        for (int i = 144; i < 256; i++) {
-          lit_lengths[i] = 9;
-        }
-        for (int i = 256; i < 280; i++) {
-          lit_lengths[i] = 7;
-        }
-        for (int i = 280; i < 288; i++) {
-          lit_lengths[i] = 8;
-        }
-        for (int i = 0; i < 32; i++) {
-          dist_lengths[i] = 5;
-        }
-        if (ccb_huff_build(&lit, lit_lengths, 288) != 0) {
-          return CCB_ERR_IO;
-        }
-        if (ccb_huff_build(&dist, dist_lengths, 32) != 0) {
-          return CCB_ERR_IO;
-        }
-      } else {
-        int hlit = ccb_bits(&br, 5);
-        int hdist = ccb_bits(&br, 5);
-        int hclen = ccb_bits(&br, 4);
-        if (hlit < 0 || hdist < 0 || hclen < 0) {
-          return CCB_ERR_IO;
-        }
-        hlit += 257;
-        hdist += 1;
-        hclen += 4;
-        static const uint8_t order[19] = {
-          16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
-        };
-        uint8_t cl_lengths[19];
-        memset(cl_lengths, 0, sizeof(cl_lengths));
-        for (int i = 0; i < hclen; i++) {
-          int v = ccb_bits(&br, 3);
-          if (v < 0) {
-            return CCB_ERR_IO;
-          }
-          cl_lengths[order[i]] = (uint8_t)v;
-        }
-        ccb_huff cl;
-        if (ccb_huff_build(&cl, cl_lengths, 19) != 0) {
-          return CCB_ERR_IO;
-        }
-        uint8_t lengths[288 + 32];
-        memset(lengths, 0, sizeof(lengths));
-        int total = hlit + hdist;
-        int i = 0;
-        while (i < total) {
-          int sym = ccb_huff_decode(&br, &cl);
-          if (sym < 0) {
-            return CCB_ERR_IO;
-          }
-          if (sym < 16) {
-            lengths[i++] = (uint8_t)sym;
-          } else if (sym == 16) {
-            if (i == 0) {
-              return CCB_ERR_IO;
-            }
-            int rep = ccb_bits(&br, 2);
-            if (rep < 0) {
-              return CCB_ERR_IO;
-            }
-            rep += 3;
-            uint8_t prev = lengths[i - 1];
-            while (rep-- > 0 && i < total) {
-              lengths[i++] = prev;
-            }
-          } else if (sym == 17) {
-            int rep = ccb_bits(&br, 3);
-            if (rep < 0) {
-              return CCB_ERR_IO;
-            }
-            rep += 3;
-            while (rep-- > 0 && i < total) {
-              lengths[i++] = 0;
-            }
-          } else if (sym == 18) {
-            int rep = ccb_bits(&br, 7);
-            if (rep < 0) {
-              return CCB_ERR_IO;
-            }
-            rep += 11;
-            while (rep-- > 0 && i < total) {
-              lengths[i++] = 0;
-            }
-          } else {
-            return CCB_ERR_IO;
-          }
-        }
-        if (ccb_huff_build(&lit, lengths, hlit) != 0) {
-          return CCB_ERR_IO;
-        }
-        if (ccb_huff_build(&dist, lengths + hlit, hdist) != 0) {
-          return CCB_ERR_IO;
-        }
+      int rc = type == 1 ? ccb_build_fixed_tables(&lit, &dist)
+        : ccb_build_dynamic_tables(&br, &lit, &dist);
+      if (rc != 0) {
+        return CCB_ERR_IO;
       }
       if (ccb_inflate_block(&br, &lit, &dist, out, out_len, &out_pos) != 0) {
         return CCB_ERR_IO;
@@ -397,6 +414,7 @@ static ccb_status ccb_zip_writer_add_entry(ccb_zip_writer *w, const char *archiv
       return CCB_ERR_IO;
     }
   }
+  // The four arrays grow together under the one cap.
   if (w->count == w->cap) {
     size_t ncap = w->cap == 0 ? 32 : w->cap * 2;
     w->names = ccb_xrealloc(w->names, ncap * sizeof(*w->names));
@@ -470,9 +488,7 @@ ccb_status ccb_zip_writer_add_file(ccb_zip_writer *w, const char *archive_name, 
     uint8_t buf[8192];
     size_t n = 0;
     while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
-      for (size_t i = 0; i < n; i++) {
-        c = ccb_crc_table[(c ^ buf[i]) & 0xFF] ^ (c >> 8);
-      }
+      c = ccb_crc32_update(c, buf, n);
     }
     if (ferror(in)) {
       fclose(in);
@@ -513,6 +529,21 @@ ccb_status ccb_zip_writer_add_file(ccb_zip_writer *w, const char *archive_name, 
     return CCB_ERR_IO;
   }
   return ccb_zip_writer_add_entry(w, archive_name, crc, (uint32_t)size, (uint32_t)offset);
+}
+
+// Free the entry arrays (not the file or path).
+static void ccb_zip_writer_free_contents(ccb_zip_writer *w) {
+  for (size_t i = 0; i < w->count; i++) {
+    free(w->names[i]);
+  }
+  free(w->names);
+  free(w->crcs);
+  free(w->sizes);
+  free(w->offsets);
+  w->names = NULL;
+  w->crcs = NULL;
+  w->sizes = NULL;
+  w->offsets = NULL;
 }
 
 ccb_status ccb_zip_writer_finish(ccb_zip_writer *w) {
@@ -569,17 +600,7 @@ ccb_status ccb_zip_writer_finish(ccb_zip_writer *w) {
   }
   w->f = NULL;
   w->finished = 1;
-  for (size_t i = 0; i < w->count; i++) {
-    free(w->names[i]);
-  }
-  free(w->names);
-  free(w->crcs);
-  free(w->sizes);
-  free(w->offsets);
-  w->names = NULL;
-  w->crcs = NULL;
-  w->sizes = NULL;
-  w->offsets = NULL;
+  ccb_zip_writer_free_contents(w);
   free(w->path);
   w->path = NULL;
   return CCB_OK;
@@ -593,18 +614,19 @@ void ccb_zip_writer_abort(ccb_zip_writer *w) {
   if (w->path != NULL) {
     remove(w->path);
   }
-  for (size_t i = 0; i < w->count; i++) {
-    free(w->names[i]);
-  }
-  free(w->names);
-  free(w->crcs);
-  free(w->sizes);
-  free(w->offsets);
+  ccb_zip_writer_free_contents(w);
   free(w->path);
   memset(w, 0, sizeof(*w));
 }
 
 // ---------- reader ----------
+
+// Fail opening: close the archive (if built) and the file.
+static ccb_status ccb_zip_open_fail(ccb_zip_archive *a, FILE *f) {
+  ccb_zip_close(a);
+  fclose(f);
+  return CCB_ERR_IO;
+}
 
 ccb_status ccb_zip_open(const char *path, ccb_zip_archive **out) {
   *out = NULL;
@@ -662,9 +684,7 @@ ccb_status ccb_zip_open(const char *path, ccb_zip_archive **out) {
   for (uint16_t i = 0; i < cd_count; i++) {
     uint8_t hdr[46];
     if (fread(hdr, 1, 46, f) != 46 || ccb_get32(hdr) != 0x02014b50) {
-      ccb_zip_close(a);
-      fclose(f);
-      return CCB_ERR_IO;
+      return ccb_zip_open_fail(a, f);
     }
     ccb_zip_entry *e = &a->entries[a->count];
     e->flags = ccb_get16(hdr + 8);
@@ -677,26 +697,18 @@ ccb_status ccb_zip_open(const char *path, ccb_zip_archive **out) {
     uint16_t cl = ccb_get16(hdr + 32);
     e->local_offset = ccb_get32(hdr + 42);
     if (e->comp_size == 0xFFFFFFFFu || e->size == 0xFFFFFFFFu || e->local_offset == 0xFFFFFFFFu) {
-      ccb_zip_close(a);
-      fclose(f);
-      return CCB_ERR_IO;
+      return ccb_zip_open_fail(a, f);
     }
     if ((e->flags & 1) != 0) {
-      ccb_zip_close(a);
-      fclose(f);
-      return CCB_ERR_IO;
+      return ccb_zip_open_fail(a, f);
     }
     e->name = ccb_xmalloc(nl + 1);
     if (fread(e->name, 1, nl, f) != nl) {
-      ccb_zip_close(a);
-      fclose(f);
-      return CCB_ERR_IO;
+      return ccb_zip_open_fail(a, f);
     }
     e->name[nl] = '\0';
     if (fseek(f, el + cl, SEEK_CUR) != 0) {
-      ccb_zip_close(a);
-      fclose(f);
-      return CCB_ERR_IO;
+      return ccb_zip_open_fail(a, f);
     }
     (void)cd_size;
     a->count++;

@@ -15,6 +15,11 @@ void *ccb_xrealloc(void *p, size_t n);
 char *ccb_xstrdup(const char *s);
 char *ccb_xstrndup(const char *s, size_t n);
 
+// Grow a dynamic array by one slot: doubles capacity (starting at
+// `first` when empty) and returns the resized pointer. The caller
+// still tracks count; cap is updated in place.
+void *ccb_xgrow(void *arr, size_t *cap, size_t elem, size_t first);
+
 typedef struct ccb_arena ccb_arena;
 
 ccb_arena *ccb_arena_create(void);

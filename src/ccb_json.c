@@ -1,27 +1,35 @@
-// ccb_json implementation.
+// ccb_json: JSON string escaping and a minimal JSON parser (objects,
+// arrays, strings, numbers, booleans, null) used for the cache
+// manifest. The parser has a depth limit so hostile input cannot
+// blow the stack.
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 #include "ccb_json.h"
 #include <ctype.h>
 
 void ccb_json_escape(ccb_str *out, const char *s) {
+  static const struct {
+    char ch;
+    const char *esc;
+  } escapes[] = {
+    { '"', "\\\"" }, { '\\', "\\\\" }, { '\b', "\\b" }, { '\f', "\\f" },
+    { '\n', "\\n" }, { '\r', "\\r" }, { '\t', "\\t" },
+  };
   ccb_str_append_c(out, '"');
   for (const unsigned char *p = (const unsigned char *)s; *p != '\0'; p++) {
-    switch (*p) {
-      case '"': ccb_str_append(out, "\\\""); break;
-      case '\\': ccb_str_append(out, "\\\\"); break;
-      case '\b': ccb_str_append(out, "\\b"); break;
-      case '\f': ccb_str_append(out, "\\f"); break;
-      case '\n': ccb_str_append(out, "\\n"); break;
-      case '\r': ccb_str_append(out, "\\r"); break;
-      case '\t': ccb_str_append(out, "\\t"); break;
-      default:
-        if (*p < 0x20) {
-          ccb_str_appendf(out, "\\u%04x", *p);
-        } else {
-          ccb_str_append_c(out, (char)*p);
-        }
+    const char *esc = NULL;
+    for (size_t i = 0; i < CCB_ARRAY_LEN(escapes); i++) {
+      if (*p == (unsigned char)escapes[i].ch) {
+        esc = escapes[i].esc;
         break;
+      }
+    }
+    if (esc != NULL) {
+      ccb_str_append(out, esc);
+    } else if (*p < 0x20) {
+      ccb_str_appendf(out, "\\u%04x", *p);
+    } else {
+      ccb_str_append_c(out, (char)*p);
     }
   }
   ccb_str_append_c(out, '"');
@@ -55,14 +63,13 @@ static ccb_json_value *ccb_value_new(ccb_json_type t) {
 
 static void ccb_arr_push(ccb_json_value *arr, ccb_json_value *item) {
   if (arr->count == arr->cap) {
-    size_t ncap = arr->cap == 0 ? 8 : arr->cap * 2;
-    arr->items = ccb_xrealloc(arr->items, ncap * sizeof(*arr->items));
-    arr->cap = ncap;
+    arr->items = ccb_xgrow(arr->items, &arr->cap, sizeof(*arr->items), 8);
   }
   arr->items[arr->count++] = item;
 }
 
 static void ccb_obj_put(ccb_json_value *obj, char *key, ccb_json_value *val) {
+  // Keys and values grow together under the one kcap.
   if (obj->kcount == obj->kcap) {
     size_t ncap = obj->kcap == 0 ? 8 : obj->kcap * 2;
     obj->keys = ccb_xrealloc(obj->keys, ncap * sizeof(*obj->keys));
@@ -72,24 +79,6 @@ static void ccb_obj_put(ccb_json_value *obj, char *key, ccb_json_value *val) {
   obj->keys[obj->kcount] = key;
   obj->vals[obj->kcount] = val;
   obj->kcount++;
-}
-
-static void ccb_utf8_encode(ccb_str *out, unsigned cp) {
-  if (cp < 0x80) {
-    ccb_str_append_c(out, (char)cp);
-  } else if (cp < 0x800) {
-    ccb_str_append_c(out, (char)(0xC0 | (cp >> 6)));
-    ccb_str_append_c(out, (char)(0x80 | (cp & 0x3F)));
-  } else if (cp < 0x10000) {
-    ccb_str_append_c(out, (char)(0xE0 | (cp >> 12)));
-    ccb_str_append_c(out, (char)(0x80 | ((cp >> 6) & 0x3F)));
-    ccb_str_append_c(out, (char)(0x80 | (cp & 0x3F)));
-  } else {
-    ccb_str_append_c(out, (char)(0xF0 | (cp >> 18)));
-    ccb_str_append_c(out, (char)(0x80 | ((cp >> 12) & 0x3F)));
-    ccb_str_append_c(out, (char)(0x80 | ((cp >> 6) & 0x3F)));
-    ccb_str_append_c(out, (char)(0x80 | (cp & 0x3F)));
-  }
 }
 
 static int ccb_hex4(ccb_parser *ps, unsigned *out) {
@@ -162,7 +151,7 @@ static char *ccb_parse_string_raw(ccb_parser *ps) {
               return NULL;
             }
           }
-          ccb_utf8_encode(&out, cp);
+          ccb_str_append_utf8(&out, cp);
           break;
         }
         default:
@@ -194,6 +183,144 @@ static int ccb_expect_lit(ccb_parser *ps, const char *lit) {
   return 0;
 }
 
+// Assumes *ps->p == '{'. On error frees the partial object.
+static ccb_json_value *ccb_parse_object(ccb_parser *ps, int depth) {
+  ps->p++;
+  ccb_json_value *obj = ccb_value_new(CCB_JSON_OBJ);
+  ccb_skip_ws(ps);
+  if (ps->p < ps->end && *ps->p == '}') {
+    ps->p++;
+    return obj;
+  }
+  while (1) {
+    ccb_skip_ws(ps);
+    if (ps->p >= ps->end || *ps->p != '"') {
+      ccb_json_free(obj);
+      ccb_parse_err(ps, "expected object key");
+      return NULL;
+    }
+    char *key = ccb_parse_string_raw(ps);
+    if (key == NULL) {
+      ccb_json_free(obj);
+      return NULL;
+    }
+    ccb_skip_ws(ps);
+    if (ps->p >= ps->end || *ps->p != ':') {
+      free(key);
+      ccb_json_free(obj);
+      ccb_parse_err(ps, "expected ':'");
+      return NULL;
+    }
+    ps->p++;
+    ccb_json_value *val = ccb_parse_value(ps, depth + 1);
+    if (val == NULL) {
+      free(key);
+      ccb_json_free(obj);
+      return NULL;
+    }
+    ccb_obj_put(obj, key, val);
+    ccb_skip_ws(ps);
+    if (ps->p < ps->end && *ps->p == ',') {
+      ps->p++;
+      continue;
+    }
+    if (ps->p < ps->end && *ps->p == '}') {
+      ps->p++;
+      return obj;
+    }
+    ccb_json_free(obj);
+    ccb_parse_err(ps, "expected ',' or '}'");
+    return NULL;
+  }
+}
+
+// Assumes *ps->p == '['. On error frees the partial array.
+static ccb_json_value *ccb_parse_array(ccb_parser *ps, int depth) {
+  ps->p++;
+  ccb_json_value *arr = ccb_value_new(CCB_JSON_ARR);
+  ccb_skip_ws(ps);
+  if (ps->p < ps->end && *ps->p == ']') {
+    ps->p++;
+    return arr;
+  }
+  while (1) {
+    ccb_json_value *val = ccb_parse_value(ps, depth + 1);
+    if (val == NULL) {
+      ccb_json_free(arr);
+      return NULL;
+    }
+    ccb_arr_push(arr, val);
+    ccb_skip_ws(ps);
+    if (ps->p < ps->end && *ps->p == ',') {
+      ps->p++;
+      continue;
+    }
+    if (ps->p < ps->end && *ps->p == ']') {
+      ps->p++;
+      return arr;
+    }
+    ccb_json_free(arr);
+    ccb_parse_err(ps, "expected ',' or ']'");
+    return NULL;
+  }
+}
+
+// Assumes *ps->p is 't', 'f', or 'n'.
+static ccb_json_value *ccb_parse_literal(ccb_parser *ps) {
+  static const struct {
+    const char *text;
+    ccb_json_type type;
+    int boolean;
+  } literals[] = {
+    { "true", CCB_JSON_BOOL, 1 },
+    { "false", CCB_JSON_BOOL, 0 },
+    { "null", CCB_JSON_NULL, 0 },
+  };
+  for (size_t i = 0; i < CCB_ARRAY_LEN(literals); i++) {
+    if (*ps->p != literals[i].text[0]) {
+      continue;
+    }
+    if (ccb_expect_lit(ps, literals[i].text) != 0) {
+      ccb_parse_err(ps, "bad literal");
+      return NULL;
+    }
+    ccb_json_value *v = ccb_value_new(literals[i].type);
+    v->boolean = literals[i].boolean;
+    return v;
+  }
+  ccb_parse_err(ps, "unexpected character");
+  return NULL;
+}
+
+static ccb_json_value *ccb_parse_number(ccb_parser *ps) {
+  // Number: use strtod over a bounded copy.
+  const char *start = ps->p;
+  while (ps->p < ps->end && strchr("-+0123456789.eE", *ps->p) != NULL) {
+    ps->p++;
+  }
+  if (ps->p == start) {
+    ccb_parse_err(ps, "unexpected character");
+    return NULL;
+  }
+  size_t n = (size_t)(ps->p - start);
+  char tmp[64];
+  if (n >= sizeof(tmp)) {
+    ccb_parse_err(ps, "number too long");
+    return NULL;
+  }
+  memcpy(tmp, start, n);
+  tmp[n] = '\0';
+  char *end = NULL;
+  double v = strtod(tmp, &end);
+  if (end == NULL || *end != '\0') {
+    ccb_parse_err(ps, "bad number");
+    return NULL;
+  }
+  ccb_json_value *val = ccb_value_new(CCB_JSON_NUM);
+  val->num = v;
+  return val;
+}
+
 static ccb_json_value *ccb_parse_value(ccb_parser *ps, int depth) {
   if (depth > 64) {
     ccb_parse_err(ps, "nesting too deep");
@@ -206,82 +333,10 @@ static ccb_json_value *ccb_parse_value(ccb_parser *ps, int depth) {
   }
   char c = *ps->p;
   if (c == '{') {
-    ps->p++;
-    ccb_json_value *obj = ccb_value_new(CCB_JSON_OBJ);
-    ccb_skip_ws(ps);
-    if (ps->p < ps->end && *ps->p == '}') {
-      ps->p++;
-      return obj;
-    }
-    while (1) {
-      ccb_skip_ws(ps);
-      if (ps->p >= ps->end || *ps->p != '"') {
-        ccb_json_free(obj);
-        ccb_parse_err(ps, "expected object key");
-        return NULL;
-      }
-      char *key = ccb_parse_string_raw(ps);
-      if (key == NULL) {
-        ccb_json_free(obj);
-        return NULL;
-      }
-      ccb_skip_ws(ps);
-      if (ps->p >= ps->end || *ps->p != ':') {
-        free(key);
-        ccb_json_free(obj);
-        ccb_parse_err(ps, "expected ':'");
-        return NULL;
-      }
-      ps->p++;
-      ccb_json_value *val = ccb_parse_value(ps, depth + 1);
-      if (val == NULL) {
-        free(key);
-        ccb_json_free(obj);
-        return NULL;
-      }
-      ccb_obj_put(obj, key, val);
-      ccb_skip_ws(ps);
-      if (ps->p < ps->end && *ps->p == ',') {
-        ps->p++;
-        continue;
-      }
-      if (ps->p < ps->end && *ps->p == '}') {
-        ps->p++;
-        return obj;
-      }
-      ccb_json_free(obj);
-      ccb_parse_err(ps, "expected ',' or '}'");
-      return NULL;
-    }
+    return ccb_parse_object(ps, depth);
   }
   if (c == '[') {
-    ps->p++;
-    ccb_json_value *arr = ccb_value_new(CCB_JSON_ARR);
-    ccb_skip_ws(ps);
-    if (ps->p < ps->end && *ps->p == ']') {
-      ps->p++;
-      return arr;
-    }
-    while (1) {
-      ccb_json_value *val = ccb_parse_value(ps, depth + 1);
-      if (val == NULL) {
-        ccb_json_free(arr);
-        return NULL;
-      }
-      ccb_arr_push(arr, val);
-      ccb_skip_ws(ps);
-      if (ps->p < ps->end && *ps->p == ',') {
-        ps->p++;
-        continue;
-      }
-      if (ps->p < ps->end && *ps->p == ']') {
-        ps->p++;
-        return arr;
-      }
-      ccb_json_free(arr);
-      ccb_parse_err(ps, "expected ',' or ']'");
-      return NULL;
-    }
+    return ccb_parse_array(ps, depth);
   }
   if (c == '"') {
     char *s = ccb_parse_string_raw(ps);
@@ -292,59 +347,10 @@ static ccb_json_value *ccb_parse_value(ccb_parser *ps, int depth) {
     v->str = s;
     return v;
   }
-  if (c == 't') {
-    if (ccb_expect_lit(ps, "true") != 0) {
-      ccb_parse_err(ps, "bad literal");
-      return NULL;
-    }
-    ccb_json_value *v = ccb_value_new(CCB_JSON_BOOL);
-    v->boolean = true;
-    return v;
+  if (c == 't' || c == 'f' || c == 'n') {
+    return ccb_parse_literal(ps);
   }
-  if (c == 'f') {
-    if (ccb_expect_lit(ps, "false") != 0) {
-      ccb_parse_err(ps, "bad literal");
-      return NULL;
-    }
-    ccb_json_value *v = ccb_value_new(CCB_JSON_BOOL);
-    v->boolean = false;
-    return v;
-  }
-  if (c == 'n') {
-    if (ccb_expect_lit(ps, "null") != 0) {
-      ccb_parse_err(ps, "bad literal");
-      return NULL;
-    }
-    return ccb_value_new(CCB_JSON_NULL);
-  }
-  // Number: use strtod over a bounded copy.
-  {
-    const char *start = ps->p;
-    while (ps->p < ps->end && strchr("-+0123456789.eE", *ps->p) != NULL) {
-      ps->p++;
-    }
-    if (ps->p == start) {
-      ccb_parse_err(ps, "unexpected character");
-      return NULL;
-    }
-    size_t n = (size_t)(ps->p - start);
-    char tmp[64];
-    if (n >= sizeof(tmp)) {
-      ccb_parse_err(ps, "number too long");
-      return NULL;
-    }
-    memcpy(tmp, start, n);
-    tmp[n] = '\0';
-    char *end = NULL;
-    double v = strtod(tmp, &end);
-    if (end == NULL || *end != '\0') {
-      ccb_parse_err(ps, "bad number");
-      return NULL;
-    }
-    ccb_json_value *val = ccb_value_new(CCB_JSON_NUM);
-    val->num = v;
-    return val;
-  }
+  return ccb_parse_number(ps);
 }
 
 ccb_json_value *ccb_json_parse(ccb_slice input, char **err) {

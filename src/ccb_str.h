@@ -18,6 +18,8 @@ void ccb_str_append(ccb_str *s, const char *text);
 void ccb_str_append_n(ccb_str *s, const char *text, size_t n);
 void ccb_str_append_c(ccb_str *s, char c);
 void ccb_str_appendf(ccb_str *s, const char *fmt, ...);
+// Append one Unicode code point as UTF-8.
+void ccb_str_append_utf8(ccb_str *s, unsigned cp);
 char *ccb_str_steal(ccb_str *s);
 
 #endif

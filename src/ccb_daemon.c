@@ -30,8 +30,6 @@ static const char *ccb_daemon_compiler_jars[] = {
   "annotations-13.0.jar",
   "kotlin-script-runtime.jar",
 };
-static const size_t ccb_daemon_compiler_jars_n =
-  sizeof(ccb_daemon_compiler_jars) / sizeof(*ccb_daemon_compiler_jars);
 
 static char *ccb_daemon_join_jars(ccb_arena *ar, const char *kotlin_home,
     const char *const *jars, size_t njars) {
@@ -60,21 +58,24 @@ static char *ccb_daemon_join_jars(ccb_arena *ar, const char *kotlin_home,
 
 char *ccb_daemon_compiler_classpath(ccb_arena *ar, const char *kotlin_home) {
   return ccb_daemon_join_jars(ar, kotlin_home, ccb_daemon_compiler_jars,
-    ccb_daemon_compiler_jars_n);
+    CCB_ARRAY_LEN(ccb_daemon_compiler_jars));
 }
 
 char *ccb_daemon_client_classpath(ccb_arena *ar, const char *kotlin_home) {
-  static const char *jars[] = {
-    "kotlin-compiler.jar",
-    "kotlin-daemon.jar",
-    "kotlin-daemon-client.jar",
-    "kotlin-stdlib.jar",
-    "kotlin-reflect.jar",
-    "annotations-13.0.jar",
-    "kotlin-script-runtime.jar",
-  };
-  return ccb_daemon_join_jars(ar, kotlin_home, jars,
-    sizeof(jars) / sizeof(*jars));
+  // The client classpath is the compiler classpath plus the client jar,
+  // right after kotlin-daemon.jar (the jar holding the client main class).
+  static const char *client_jar = "kotlin-daemon-client.jar";
+  const char **jars = ccb_daemon_compiler_jars;
+  size_t n = CCB_ARRAY_LEN(ccb_daemon_compiler_jars);
+  const char *all[CCB_ARRAY_LEN(ccb_daemon_compiler_jars) + 1];
+  size_t at = 0;
+  for (size_t i = 0; i < n; i++) {
+    all[at++] = jars[i];
+    if (strcmp(jars[i], "kotlin-daemon.jar") == 0) {
+      all[at++] = client_jar;
+    }
+  }
+  return ccb_daemon_join_jars(ar, kotlin_home, all, at);
 }
 
 // One argv builder for compile and stop: the shared JVM prefix
@@ -189,7 +190,7 @@ int ccb_daemon_output_broken(const char *out, const char *err) {
     "The daemon has terminated unexpectedly",
     "Could not find or load main class",
   };
-  for (size_t i = 0; i < sizeof(markers) / sizeof(*markers); i++) {
+  for (size_t i = 0; i < CCB_ARRAY_LEN(markers); i++) {
     if (ccb_daemon_contains(out, markers[i]) ||
         ccb_daemon_contains(err, markers[i])) {
       return 1;

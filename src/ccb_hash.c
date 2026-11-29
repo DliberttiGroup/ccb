@@ -1,6 +1,33 @@
-// ccb_hash implementation: standard SHA-256.
+// ccb_hash: SHA-256 (FIPS 180-4) and SHA-1 (FIPS 180-1), implemented
+// in-tree so the cache can hash files without any external dependency.
 #include "ccb_common.h"
 #include "ccb_hash.h"
+
+// Render raw digest bytes as lowercase hex + NUL.
+static void ccb_hex_encode(const unsigned char *digest, size_t len, char *out) {
+  static const char hexd[] = "0123456789abcdef";
+  for (size_t i = 0; i < len; i++) {
+    out[i * 2] = hexd[digest[i] >> 4];
+    out[i * 2 + 1] = hexd[digest[i] & 15];
+  }
+  out[len * 2] = '\0';
+}
+
+// Read one big-endian 32-bit word (both hashes load blocks this way).
+static uint32_t ccb_load_be32(const unsigned char *p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+    ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+// Write state words out big-endian.
+static void ccb_store_be32s(unsigned char *out, const uint32_t *h, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    out[i * 4] = (unsigned char)(h[i] >> 24);
+    out[i * 4 + 1] = (unsigned char)(h[i] >> 16);
+    out[i * 4 + 2] = (unsigned char)(h[i] >> 8);
+    out[i * 4 + 3] = (unsigned char)h[i];
+  }
+}
 
 static const uint32_t CCB_K[64] = {
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -17,43 +44,42 @@ static uint32_t ccb_rotr(uint32_t x, int n) {
   return (x >> n) | (x << (32 - n));
 }
 
-static void ccb_block(ccb_sha256 *c, const unsigned char *p) {
+static void ccb_block(ccb_sha256 *ctx, const unsigned char *p) {
   uint32_t w[64];
   for (int i = 0; i < 16; i++) {
-    w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
-      ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
+    w[i] = ccb_load_be32(p + i * 4);
   }
   for (int i = 16; i < 64; i++) {
     uint32_t s0 = ccb_rotr(w[i - 15], 7) ^ ccb_rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
     uint32_t s1 = ccb_rotr(w[i - 2], 17) ^ ccb_rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
     w[i] = w[i - 16] + s0 + w[i - 7] + s1;
   }
-  uint32_t a = c->h[0], b = c->h[1], d = c->h[3], e = c->h[4];
-  uint32_t f = c->h[5], g = c->h[6], h = c->h[7], cc = c->h[2];
+  uint32_t a = ctx->h[0], b = ctx->h[1], d = ctx->h[3], e = ctx->h[4];
+  uint32_t f = ctx->h[5], g = ctx->h[6], h = ctx->h[7], c = ctx->h[2];
   for (int i = 0; i < 64; i++) {
     uint32_t s1 = ccb_rotr(e, 6) ^ ccb_rotr(e, 11) ^ ccb_rotr(e, 25);
     uint32_t ch = (e & f) ^ ((~e) & g);
     uint32_t t1 = h + s1 + ch + CCB_K[i] + w[i];
     uint32_t s0 = ccb_rotr(a, 2) ^ ccb_rotr(a, 13) ^ ccb_rotr(a, 22);
-    uint32_t maj = (a & b) ^ (a & cc) ^ (b & cc);
+    uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
     uint32_t t2 = s0 + maj;
     h = g;
     g = f;
     f = e;
     e = d + t1;
-    d = cc;
-    cc = b;
+    d = c;
+    c = b;
     b = a;
     a = t1 + t2;
   }
-  c->h[0] += a;
-  c->h[1] += b;
-  c->h[2] += cc;
-  c->h[3] += d;
-  c->h[4] += e;
-  c->h[5] += f;
-  c->h[6] += g;
-  c->h[7] += h;
+  ctx->h[0] += a;
+  ctx->h[1] += b;
+  ctx->h[2] += c;
+  ctx->h[3] += d;
+  ctx->h[4] += e;
+  ctx->h[5] += f;
+  ctx->h[6] += g;
+  ctx->h[7] += h;
 }
 
 void ccb_sha256_init(ccb_sha256 *c) {
@@ -104,35 +130,20 @@ void ccb_sha256_final(ccb_sha256 *c, unsigned char out[32]) {
   memcpy(c->buf + c->buflen, lenbuf, 8);
   ccb_block(c, c->buf);
   c->buflen = 0;
-  for (int i = 0; i < 8; i++) {
-    out[i * 4] = (unsigned char)(c->h[i] >> 24);
-    out[i * 4 + 1] = (unsigned char)(c->h[i] >> 16);
-    out[i * 4 + 2] = (unsigned char)(c->h[i] >> 8);
-    out[i * 4 + 3] = (unsigned char)(c->h[i]);
-  }
+  ccb_store_be32s(out, c->h, 8);
 }
 
 void ccb_sha256_to_hex(const unsigned char digest[32], char out[65]) {
-  static const char hexd[] = "0123456789abcdef";
-  for (int i = 0; i < 32; i++) {
-    out[i * 2] = hexd[digest[i] >> 4];
-    out[i * 2 + 1] = hexd[digest[i] & 15];
-  }
-  out[64] = '\0';
+  ccb_hex_encode(digest, 32, out);
 }
 
 void ccb_sha256_hex(const void *data, size_t len, char out[65]) {
-  static const char hexd[] = "0123456789abcdef";
   ccb_sha256 c;
   unsigned char digest[32];
   ccb_sha256_init(&c);
   ccb_sha256_update(&c, data, len);
   ccb_sha256_final(&c, digest);
-  for (int i = 0; i < 32; i++) {
-    out[i * 2] = hexd[digest[i] >> 4];
-    out[i * 2 + 1] = hexd[digest[i] & 15];
-  }
-  out[64] = '\0';
+  ccb_sha256_to_hex(digest, out);
 }
 
 ccb_status ccb_sha256_file(const char *path, char out_hex[65]) {
@@ -154,12 +165,7 @@ ccb_status ccb_sha256_file(const char *path, char out_hex[65]) {
     return CCB_ERR_IO;
   }
   ccb_sha256_final(&c, digest);
-  static const char hexd[] = "0123456789abcdef";
-  for (int i = 0; i < 32; i++) {
-    out_hex[i * 2] = hexd[digest[i] >> 4];
-    out_hex[i * 2 + 1] = hexd[digest[i] & 15];
-  }
-  out_hex[64] = '\0';
+  ccb_sha256_to_hex(digest, out_hex);
   return CCB_OK;
 }
 
@@ -172,8 +178,7 @@ static uint32_t ccb_sha1_rol(uint32_t v, unsigned n) {
 static void ccb_sha1_block(ccb_sha1 *c, const unsigned char *p) {
   uint32_t w[80];
   for (int i = 0; i < 16; i++) {
-    w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
-      ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
+    w[i] = ccb_load_be32(p + i * 4);
   }
   for (int i = 16; i < 80; i++) {
     w[i] = ccb_sha1_rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
@@ -259,21 +264,11 @@ void ccb_sha1_final(ccb_sha1 *c, unsigned char out[20]) {
   memcpy(c->buf + c->buflen, lenbuf, 8);
   ccb_sha1_block(c, c->buf);
   c->buflen = 0;
-  for (int i = 0; i < 5; i++) {
-    out[i * 4] = (unsigned char)(c->h[i] >> 24);
-    out[i * 4 + 1] = (unsigned char)(c->h[i] >> 16);
-    out[i * 4 + 2] = (unsigned char)(c->h[i] >> 8);
-    out[i * 4 + 3] = (unsigned char)c->h[i];
-  }
+  ccb_store_be32s(out, c->h, 5);
 }
 
 void ccb_sha1_to_hex(const unsigned char digest[20], char out[41]) {
-  static const char hexd[] = "0123456789abcdef";
-  for (int i = 0; i < 20; i++) {
-    out[i * 2] = hexd[digest[i] >> 4];
-    out[i * 2 + 1] = hexd[digest[i] & 15];
-  }
-  out[40] = '\0';
+  ccb_hex_encode(digest, 20, out);
 }
 
 ccb_status ccb_sha1_file(const char *path, char out_hex[41]) {

@@ -1,4 +1,6 @@
-// ccb_alloc implementation.
+// ccb_alloc: checked allocation and the arena allocator. Allocation
+// never returns NULL: out of memory aborts with a file:line
+// diagnostic (see ccb_alloc.h for the ownership rules).
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 
@@ -60,6 +62,12 @@ char *ccb_xstrndup(const char *s, size_t n) {
   memcpy(p, s, n);
   p[n] = '\0';
   return p;
+}
+
+void *ccb_xgrow(void *arr, size_t *cap, size_t elem, size_t first) {
+  size_t ncap = *cap == 0 ? first : *cap * 2;
+  *cap = ncap;
+  return ccb_xrealloc(arr, ncap * elem);
 }
 
 ccb_arena *ccb_arena_create(void) {

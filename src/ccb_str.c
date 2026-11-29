@@ -1,4 +1,4 @@
-// ccb_str implementation.
+// ccb_str: growable string buffer, always NUL-terminated.
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 #include "ccb_str.h"
@@ -70,6 +70,24 @@ void ccb_str_appendf(ccb_str *s, const char *fmt, ...) {
   vsnprintf(s->buf + s->len, s->cap - s->len, fmt, ap2);
   va_end(ap2);
   s->len += (size_t)n;
+}
+
+void ccb_str_append_utf8(ccb_str *s, unsigned cp) {
+  if (cp < 0x80) {
+    ccb_str_append_c(s, (char)cp);
+  } else if (cp < 0x800) {
+    ccb_str_append_c(s, (char)(0xC0 | (cp >> 6)));
+    ccb_str_append_c(s, (char)(0x80 | (cp & 0x3F)));
+  } else if (cp < 0x10000) {
+    ccb_str_append_c(s, (char)(0xE0 | (cp >> 12)));
+    ccb_str_append_c(s, (char)(0x80 | ((cp >> 6) & 0x3F)));
+    ccb_str_append_c(s, (char)(0x80 | (cp & 0x3F)));
+  } else {
+    ccb_str_append_c(s, (char)(0xF0 | (cp >> 18)));
+    ccb_str_append_c(s, (char)(0x80 | ((cp >> 12) & 0x3F)));
+    ccb_str_append_c(s, (char)(0x80 | ((cp >> 6) & 0x3F)));
+    ccb_str_append_c(s, (char)(0x80 | (cp & 0x3F)));
+  }
 }
 
 char *ccb_str_steal(ccb_str *s) {

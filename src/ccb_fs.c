@@ -1,4 +1,5 @@
-// ccb_fs implementation.
+// ccb_fs: path and file helpers. Returned strings are malloc'd and
+// owned by the caller unless noted.
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 #include "ccb_str.h"
@@ -73,6 +74,11 @@ int ccb_path_is_dir(const char *path) {
   return S_ISDIR(st.st_mode);
 }
 
+// mkdir one component, tolerating an existing directory.
+static int ccb_mkdir_one(char *path) {
+  return mkdir(path, 0777) == 0 || errno == EEXIST;
+}
+
 ccb_status ccb_mkdir_p(const char *path) {
   if (path == NULL || path[0] == '\0') {
     return CCB_ERR_IO;
@@ -81,14 +87,14 @@ ccb_status ccb_mkdir_p(const char *path) {
   for (char *p = tmp + 1; *p != '\0'; p++) {
     if (*p == '/') {
       *p = '\0';
-      if (mkdir(tmp, 0777) != 0 && errno != EEXIST) {
+      if (!ccb_mkdir_one(tmp)) {
         free(tmp);
         return CCB_ERR_IO;
       }
       *p = '/';
     }
   }
-  if (mkdir(tmp, 0777) != 0 && errno != EEXIST) {
+  if (!ccb_mkdir_one(tmp)) {
     free(tmp);
     return CCB_ERR_IO;
   }
@@ -243,11 +249,19 @@ typedef struct {
 
 static void ccb_collect_add(ccb_collect_ctx *ctx, const char *path) {
   if (ctx->count == ctx->cap) {
-    size_t ncap = ctx->cap == 0 ? 32 : ctx->cap * 2;
-    ctx->items = ccb_xrealloc(ctx->items, ncap * sizeof(*ctx->items));
-    ctx->cap = ncap;
+    ctx->items = ccb_xgrow(ctx->items, &ctx->cap, sizeof(*ctx->items), 32);
   }
   ctx->items[ctx->count++] = ccb_xstrdup(path);
+}
+
+// NULL ext matches everything; otherwise the file name must end with ext.
+static int ccb_collect_matches(const char *ext, const char *name) {
+  if (ext == NULL) {
+    return 1;
+  }
+  size_t nl = strlen(name);
+  size_t el = strlen(ext);
+  return nl >= el && strcmp(name + nl - el, ext) == 0;
 }
 
 static int ccb_collect_cmp(const void *a, const void *b) {
@@ -279,14 +293,8 @@ static ccb_status ccb_collect_walk(const char *dir, ccb_collect_ctx *ctx) {
         return rc;
       }
     } else if (S_ISREG(st.st_mode)) {
-      if (ctx->ext == NULL) {
+      if (ccb_collect_matches(ctx->ext, e->d_name)) {
         ccb_collect_add(ctx, child);
-      } else {
-        size_t nl = strlen(e->d_name);
-        size_t el = strlen(ctx->ext);
-        if (nl >= el && strcmp(e->d_name + nl - el, ctx->ext) == 0) {
-          ccb_collect_add(ctx, child);
-        }
       }
       free(child);
     } else {

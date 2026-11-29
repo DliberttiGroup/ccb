@@ -1,4 +1,6 @@
-// ccb_log implementation.
+// ccb_log: quiet-by-default logging. In JSON mode, phase/warning/cache
+// events go to stdout as JSONL; in human mode they go to stderr as short
+// lines. Human prose never appears on stdout in JSON mode.
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 #include "ccb_json.h"
@@ -13,15 +15,43 @@ void ccb_log_init(ccb_log *log, int json, int verbose) {
   log->last_cache_reason = NULL;
 }
 
+// Start a JSONL event object: `{"event":"<event>"`.
+static void log_json_start(ccb_str *out, const char *event) {
+  ccb_str_init(out);
+  ccb_str_append(out, "{\"event\":\"");
+  ccb_str_append(out, event);
+  ccb_str_append(out, "\"");
+}
+
+// Append `,"key":"escaped-value"` to a JSON object under construction.
+static void log_json_field(ccb_str *out, const char *key, const char *value) {
+  ccb_str_append(out, ",\"");
+  ccb_str_append(out, key);
+  ccb_str_append(out, "\":");
+  ccb_json_escape(out, value);
+}
+
+// Same, but only when value is non-NULL.
+static void log_json_field_opt(ccb_str *out, const char *key, const char *value) {
+  if (value != NULL) {
+    log_json_field(out, key, value);
+  }
+}
+
+// Finish a JSONL event object and print it.
+static void log_json_emit(ccb_str *out) {
+  ccb_str_append(out, "}\n");
+  fputs(out->buf != NULL ? out->buf : "", stdout);
+  ccb_str_free(out);
+}
+
 void ccb_log_phase_start(ccb_log *log, const char *phase) {
   if (log->json) {
     ccb_str out;
-    ccb_str_init(&out);
-    ccb_str_append(&out, "{\"event\":\"phase\",\"phase\":");
-    ccb_json_escape(&out, phase);
-    ccb_str_append(&out, ",\"status\":\"started\"}\n");
-    fputs(out.buf != NULL ? out.buf : "", stdout);
-    ccb_str_free(&out);
+    log_json_start(&out, "phase");
+    log_json_field(&out, "phase", phase);
+    ccb_str_append(&out, ",\"status\":\"started\"");
+    log_json_emit(&out);
   } else {
     fprintf(stderr, "ccb: %s...\n", phase);
   }
@@ -30,12 +60,10 @@ void ccb_log_phase_start(ccb_log *log, const char *phase) {
 void ccb_log_phase_done(ccb_log *log, const char *phase, long duration_ms) {
   if (log->json) {
     ccb_str out;
-    ccb_str_init(&out);
-    ccb_str_append(&out, "{\"event\":\"phase\",\"phase\":");
-    ccb_json_escape(&out, phase);
-    ccb_str_appendf(&out, ",\"status\":\"finished\",\"duration_ms\":%ld}\n", duration_ms);
-    fputs(out.buf != NULL ? out.buf : "", stdout);
-    ccb_str_free(&out);
+    log_json_start(&out, "phase");
+    log_json_field(&out, "phase", phase);
+    ccb_str_appendf(&out, ",\"status\":\"finished\",\"duration_ms\":%ld", duration_ms);
+    log_json_emit(&out);
   } else {
     fprintf(stderr, "ccb: %s done (%ld ms)\n", phase, duration_ms);
   }
@@ -49,12 +77,9 @@ void ccb_log_warning(ccb_log *log, const char *fmt, ...) {
   va_end(ap);
   if (log->json) {
     ccb_str out;
-    ccb_str_init(&out);
-    ccb_str_append(&out, "{\"event\":\"warning\",\"message\":");
-    ccb_json_escape(&out, buf);
-    ccb_str_append(&out, "}\n");
-    fputs(out.buf != NULL ? out.buf : "", stdout);
-    ccb_str_free(&out);
+    log_json_start(&out, "warning");
+    log_json_field(&out, "message", buf);
+    log_json_emit(&out);
   } else {
     fprintf(stderr, "ccb: warning: %s\n", buf);
   }
@@ -84,15 +109,11 @@ void ccb_log_cache(ccb_log *log, const char *stage, int hit, const char *reason)
   }
   if (log->json) {
     ccb_str out;
-    ccb_str_init(&out);
-    ccb_str_append(&out, "{\"event\":\"cache\",\"stage\":");
-    ccb_json_escape(&out, stage);
+    log_json_start(&out, "cache");
+    log_json_field(&out, "stage", stage);
     ccb_str_append(&out, hit ? ",\"hit\":true" : ",\"hit\":false");
-    ccb_str_append(&out, ",\"reason\":");
-    ccb_json_escape(&out, reason);
-    ccb_str_append(&out, "}\n");
-    fputs(out.buf != NULL ? out.buf : "", stdout);
-    ccb_str_free(&out);
+    log_json_field(&out, "reason", reason);
+    log_json_emit(&out);
   } else {
     fprintf(stderr, "ccb: cache %s: %s (%s)\n", stage, hit ? "hit" : "miss", reason);
   }
@@ -103,12 +124,10 @@ void ccb_log_task_start(ccb_log *log, const char *task_id) {
     return;
   }
   ccb_str out;
-  ccb_str_init(&out);
-  ccb_str_append(&out, "{\"event\":\"task\",\"task\":");
-  ccb_json_escape(&out, task_id);
-  ccb_str_append(&out, ",\"status\":\"started\"}\n");
-  fputs(out.buf != NULL ? out.buf : "", stdout);
-  ccb_str_free(&out);
+  log_json_start(&out, "task");
+  log_json_field(&out, "task", task_id);
+  ccb_str_append(&out, ",\"status\":\"started\"");
+  log_json_emit(&out);
 }
 
 void ccb_log_task_done(ccb_log *log, const char *task_id,
@@ -117,18 +136,12 @@ void ccb_log_task_done(ccb_log *log, const char *task_id,
     return;
   }
   ccb_str out;
-  ccb_str_init(&out);
-  ccb_str_append(&out, "{\"event\":\"task\",\"task\":");
-  ccb_json_escape(&out, task_id);
+  log_json_start(&out, "task");
+  log_json_field(&out, "task", task_id);
   ccb_str_appendf(&out, ",\"status\":\"finished\",\"duration_ms\":%ld,\"result\":\"%s\"",
     duration_ms, skipped ? "skipped" : "done");
-  if (skip_reason != NULL) {
-    ccb_str_append(&out, ",\"reason\":");
-    ccb_json_escape(&out, skip_reason);
-  }
-  ccb_str_append(&out, "}\n");
-  fputs(out.buf != NULL ? out.buf : "", stdout);
-  ccb_str_free(&out);
+  log_json_field_opt(&out, "reason", skip_reason);
+  log_json_emit(&out);
 }
 
 void ccb_log_task_failed(ccb_log *log, const char *task_id,
@@ -137,13 +150,11 @@ void ccb_log_task_failed(ccb_log *log, const char *task_id,
     return;
   }
   ccb_str out;
-  ccb_str_init(&out);
-  ccb_str_append(&out, "{\"event\":\"task\",\"task\":");
-  ccb_json_escape(&out, task_id);
-  ccb_str_appendf(&out, ",\"status\":\"finished\",\"duration_ms\":%ld,\"result\":\"failed\"}\n",
+  log_json_start(&out, "task");
+  log_json_field(&out, "task", task_id);
+  ccb_str_appendf(&out, ",\"status\":\"finished\",\"duration_ms\":%ld,\"result\":\"failed\"",
     duration_ms);
-  fputs(out.buf != NULL ? out.buf : "", stdout);
-  ccb_str_free(&out);
+  log_json_emit(&out);
 }
 
 void ccb_log_tool_output(ccb_log *log, const char *phase, const char *out, const char *err) {
@@ -152,16 +163,11 @@ void ccb_log_tool_output(ccb_log *log, const char *phase, const char *out, const
   }
   if (log->json) {
     ccb_str s;
-    ccb_str_init(&s);
-    ccb_str_append(&s, "{\"event\":\"tool_output\",\"phase\":");
-    ccb_json_escape(&s, phase);
-    ccb_str_append(&s, ",\"stdout\":");
-    ccb_json_escape(&s, out == NULL ? "" : out);
-    ccb_str_append(&s, ",\"stderr\":");
-    ccb_json_escape(&s, err == NULL ? "" : err);
-    ccb_str_append(&s, "}\n");
-    fputs(s.buf, stdout);
-    ccb_str_free(&s);
+    log_json_start(&s, "tool_output");
+    log_json_field(&s, "phase", phase);
+    log_json_field(&s, "stdout", out == NULL ? "" : out);
+    log_json_field(&s, "stderr", err == NULL ? "" : err);
+    log_json_emit(&s);
     return;
   }
   fprintf(stderr, "ccb: --- %s stdout ---\n%s", phase, out != NULL ? out : "");

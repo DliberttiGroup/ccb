@@ -1,4 +1,4 @@
-// ccb_toml implementation: TOML subset parser.
+// ccb_toml: TOML subset parser for ccb.toml files.
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 #include "ccb_str.h"
@@ -21,9 +21,7 @@ typedef struct {
 
 static void ccb_toml_err(ccb_toml_parser *p, long line, const char *fmt, ...) {
   if (p->ecount == p->ecap) {
-    size_t ncap = p->ecap == 0 ? 8 : p->ecap * 2;
-    p->errors = ccb_xrealloc(p->errors, ncap * sizeof(*p->errors));
-    p->ecap = ncap;
+    p->errors = ccb_xgrow(p->errors, &p->ecap, sizeof(*p->errors), 8);
   }
   char buf[512];
   va_list ap;
@@ -50,9 +48,7 @@ static ccb_toml_table *ccb_find_table_mut(ccb_toml_doc *doc, const char *name) {
 
 static ccb_toml_table *ccb_add_table(ccb_toml_doc *doc, const char *name, long line) {
   if (doc->count == doc->cap) {
-    size_t ncap = doc->cap == 0 ? 8 : doc->cap * 2;
-    doc->tables = ccb_xrealloc(doc->tables, ncap * sizeof(*doc->tables));
-    doc->cap = ncap;
+    doc->tables = ccb_xgrow(doc->tables, &doc->cap, sizeof(*doc->tables), 8);
   }
   ccb_toml_table *t = &doc->tables[doc->count++];
   memset(t, 0, sizeof(*t));
@@ -165,6 +161,10 @@ static void ccb_skip_line(ccb_toml_parser *p) {
   }
 }
 
+static void ccb_unsupported_value_err(ccb_toml_parser *p, long line) {
+  ccb_toml_err(p, line, "unsupported value: only strings, integers, booleans, and string arrays are supported");
+}
+
 // After a value or header: only whitespace, a comment, newline, or EOF
 // may follow on the line.
 static int ccb_expect_eol(ccb_toml_parser *p, long line, const char *what) {
@@ -183,24 +183,6 @@ static int ccb_expect_eol(ccb_toml_parser *p, long line, const char *what) {
   ccb_toml_err(p, line, "trailing characters after %s", what);
   ccb_skip_line(p);
   return -1;
-}
-
-static void ccb_utf8_encode(ccb_str *out, unsigned cp) {
-  if (cp < 0x80) {
-    ccb_str_append_c(out, (char)cp);
-  } else if (cp < 0x800) {
-    ccb_str_append_c(out, (char)(0xC0 | (cp >> 6)));
-    ccb_str_append_c(out, (char)(0x80 | (cp & 0x3F)));
-  } else if (cp < 0x10000) {
-    ccb_str_append_c(out, (char)(0xE0 | (cp >> 12)));
-    ccb_str_append_c(out, (char)(0x80 | ((cp >> 6) & 0x3F)));
-    ccb_str_append_c(out, (char)(0x80 | (cp & 0x3F)));
-  } else {
-    ccb_str_append_c(out, (char)(0xF0 | (cp >> 18)));
-    ccb_str_append_c(out, (char)(0x80 | ((cp >> 12) & 0x3F)));
-    ccb_str_append_c(out, (char)(0x80 | ((cp >> 6) & 0x3F)));
-    ccb_str_append_c(out, (char)(0x80 | (cp & 0x3F)));
-  }
 }
 
 static int ccb_hex_val(char c) {
@@ -272,7 +254,7 @@ static int ccb_parse_basic(ccb_toml_parser *p, long line, char **out) {
             ccb_toml_err(p, line, "bad unicode escape in string");
             return -1;
           }
-          ccb_utf8_encode(&s, cp);
+          ccb_str_append_utf8(&s, cp);
           break;
         }
         default:
@@ -341,6 +323,29 @@ static char *ccb_parse_key_segment(ccb_toml_parser *p, long line) {
   return ccb_xstrndup(p->text + start, p->pos - start);
 }
 
+// Copy a quoted string starting at text[*i] (the opening quote) into
+// out, escape sequences included for basic strings. Leaves *i just
+// past the closing quote (or at end/newline when unterminated).
+static void ccb_strip_copy_string(ccb_str *out, const char *text, size_t len, size_t *i) {
+  char q = text[*i];
+  ccb_str_append_c(out, q);
+  (*i)++;
+  while (*i < len && text[*i] != q && text[*i] != '\n') {
+    if (q == '"' && text[*i] == '\\' && *i + 1 < len) {
+      ccb_str_append_c(out, text[*i]);
+      ccb_str_append_c(out, text[*i + 1]);
+      *i += 2;
+    } else {
+      ccb_str_append_c(out, text[*i]);
+      (*i)++;
+    }
+  }
+  if (*i < len && text[*i] == q) {
+    ccb_str_append_c(out, text[*i]);
+    (*i)++;
+  }
+}
+
 // Strip comments from array text, respecting strings. Returns a malloc'd
 // copy. Newlines are kept so element errors stay roughly line-accurate.
 static char *ccb_strip_array_comments(const char *text, size_t len) {
@@ -349,36 +354,8 @@ static char *ccb_strip_array_comments(const char *text, size_t len) {
   size_t i = 0;
   while (i < len) {
     char c = text[i];
-    if (c == '"') {
-      ccb_str_append_c(&out, c);
-      i++;
-      while (i < len && text[i] != '"' && text[i] != '\n') {
-        if (text[i] == '\\' && i + 1 < len) {
-          ccb_str_append_c(&out, text[i]);
-          ccb_str_append_c(&out, text[i + 1]);
-          i += 2;
-        } else {
-          ccb_str_append_c(&out, text[i]);
-          i++;
-        }
-      }
-      if (i < len && text[i] == '"') {
-        ccb_str_append_c(&out, text[i]);
-        i++;
-      }
-      continue;
-    }
-    if (c == '\'') {
-      ccb_str_append_c(&out, c);
-      i++;
-      while (i < len && text[i] != '\'' && text[i] != '\n') {
-        ccb_str_append_c(&out, text[i]);
-        i++;
-      }
-      if (i < len && text[i] == '\'') {
-        ccb_str_append_c(&out, text[i]);
-        i++;
-      }
+    if (c == '"' || c == '\'') {
+      ccb_strip_copy_string(&out, text, len, &i);
       continue;
     }
     if (c == '#') {
@@ -539,9 +516,7 @@ static int ccb_parse_array(ccb_toml_parser *p, long line, ccb_toml_value *value)
     }
     ccb_toml_free_errors(ep.errors, ep.ecount);
     if (value->count == cap) {
-      size_t ncap = cap == 0 ? 8 : cap * 2;
-      value->items = ccb_xrealloc(value->items, ncap * sizeof(*value->items));
-      cap = ncap;
+      value->items = ccb_xgrow(value->items, &cap, sizeof(*value->items), 8);
     }
     value->items[value->count++] = s;
   }
@@ -577,20 +552,22 @@ static int ccb_parse_value(ccb_toml_parser *p, long line, ccb_toml_value *value)
     return ccb_parse_array(p, line, value);
   }
   if (c == 't' || c == 'f') {
-    size_t save = p->pos;
-    if (strncmp(p->text + p->pos, "true", 4) == 0) {
-      p->pos += 4;
-      value->type = CCB_TOML_BOOL;
-      value->boolean = 1;
-      return 0;
+    static const struct {
+      const char *text;
+      int value;
+    } bools[] = {
+      { "true", 1 },
+      { "false", 0 },
+    };
+    for (size_t i = 0; i < CCB_ARRAY_LEN(bools); i++) {
+      size_t n = strlen(bools[i].text);
+      if (strncmp(p->text + p->pos, bools[i].text, n) == 0) {
+        p->pos += n;
+        value->type = CCB_TOML_BOOL;
+        value->boolean = bools[i].value;
+        return 0;
+      }
     }
-    if (strncmp(p->text + p->pos, "false", 5) == 0) {
-      p->pos += 5;
-      value->type = CCB_TOML_BOOL;
-      value->boolean = 0;
-      return 0;
-    }
-    p->pos = save;
     ccb_toml_err(p, line, "invalid value");
     return -1;
   }
@@ -613,13 +590,13 @@ static int ccb_parse_value(ccb_toml_parser *p, long line, ccb_toml_value *value)
       }
     }
     if (digits == 0) {
-      ccb_toml_err(p, line, "unsupported value: only strings, integers, booleans, and string arrays are supported");
+      ccb_unsupported_value_err(p, line);
       return -1;
     }
     // Reject trailing junk that would make this a float or date.
     char next = ccb_peek(p);
     if (next == '.' || next == '-' || next == ':' || next == 'T') {
-      ccb_toml_err(p, line, "unsupported value: only strings, integers, booleans, and string arrays are supported");
+      ccb_unsupported_value_err(p, line);
       return -1;
     }
     size_t raw_len = p->pos - start;
@@ -734,9 +711,7 @@ static int ccb_parse_key_value(ccb_toml_parser *p, long line) {
     return -1;
   }
   if (t->count == t->cap) {
-    size_t ncap = t->cap == 0 ? 8 : t->cap * 2;
-    t->kvs = ccb_xrealloc(t->kvs, ncap * sizeof(*t->kvs));
-    t->cap = ncap;
+    t->kvs = ccb_xgrow(t->kvs, &t->cap, sizeof(*t->kvs), 8);
   }
   t->kvs[t->count].key = key;
   t->kvs[t->count].value = value;

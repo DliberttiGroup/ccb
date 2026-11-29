@@ -1,4 +1,4 @@
-// ccb_sdk implementation.
+// ccb_sdk: resolve and validate the Android toolchain.
 #include "ccb_common.h"
 #include "ccb_alloc.h"
 #include "ccb_str.h"
@@ -61,20 +61,25 @@ static const char *ccb_host_tag(void) {
 #endif
 }
 
-static void ccb_sdk_diag(ccb_diag_list *diags, const char *code, const char *msg) {
+static void ccb_sdk_diag_full(ccb_diag_list *diags, const char *code,
+    const char *msg, const char *suggestion) {
   ccb_diag d = ccb_diag_make(code, "toolchain", msg);
+  if (suggestion != NULL) {
+    d.suggestion = ccb_xstrdup(suggestion);
+  }
   ccb_diag_list_push(diags, &d);
+}
+
+static void ccb_sdk_diag(ccb_diag_list *diags, const char *code, const char *msg) {
+  ccb_sdk_diag_full(diags, code, msg, NULL);
 }
 
 static void ccb_sdk_diagf(ccb_diag_list *diags, const char *code, const char *what, const char *path) {
   ccb_str s;
   ccb_str_init(&s);
-  ccb_str_append(&s, what);
-  ccb_str_append(&s, ": ");
-  ccb_str_append(&s, path);
-  ccb_diag d = ccb_diag_make(code, "toolchain", s.buf);
-  d.suggestion = ccb_xstrdup("run 'ccb setup' to install the missing component, or point [sdk] home at an existing SDK");
-  ccb_diag_list_push(diags, &d);
+  ccb_str_appendf(&s, "%s: %s", what, path);
+  ccb_sdk_diag_full(diags, code, s.buf,
+    "run 'ccb setup' to install the missing component, or point [sdk] home at an existing SDK");
   ccb_str_free(&s);
 }
 
@@ -94,14 +99,19 @@ static const char *ccb_nonempty_env(const char *name) {
 static void ccb_sdk_diag_override(ccb_diag_list *diags, const char *label, const char *path) {
   ccb_str s;
   ccb_str_init(&s);
-  ccb_str_append(&s, "explicit tool override ");
-  ccb_str_append(&s, label);
-  ccb_str_append(&s, " is missing or not executable: ");
-  ccb_str_append(&s, path);
-  ccb_diag d = ccb_diag_make("CCB-E2009", "toolchain", s.buf);
-  d.suggestion = ccb_xstrdup("fix the override path, or unset it to use the default SDK tool");
-  ccb_diag_list_push(diags, &d);
+  ccb_str_appendf(&s, "explicit tool override %s is missing or not executable: %s",
+    label, path);
+  ccb_sdk_diag_full(diags, "CCB-E2009", s.buf,
+    "fix the override path, or unset it to use the default SDK tool");
   ccb_str_free(&s);
+}
+
+// Append "|key=value" when value is non-NULL.
+static void ccb_identity_opt(ccb_str *fp, const char *key, const char *value) {
+  if (value != NULL) {
+    ccb_str_append(fp, key);
+    ccb_str_append(fp, value);
+  }
 }
 
 char *ccb_sdk_toolchain_identity(const ccb_sdk *sdk,
@@ -111,14 +121,8 @@ char *ccb_sdk_toolchain_identity(const ccb_sdk *sdk,
   ccb_str_append(&fp, "bt=");
   ccb_str_append(&fp, sdk->build_tools_version != NULL ?
     sdk->build_tools_version : "");
-  if (sdk->aapt2 != NULL) {
-    ccb_str_append(&fp, "|aapt2=");
-    ccb_str_append(&fp, sdk->aapt2);
-  }
-  if (sdk->zipalign != NULL) {
-    ccb_str_append(&fp, "|zipalign=");
-    ccb_str_append(&fp, sdk->zipalign);
-  }
+  ccb_identity_opt(&fp, "|aapt2=", sdk->aapt2);
+  ccb_identity_opt(&fp, "|zipalign=", sdk->zipalign);
   ccb_str_append(&fp, "|kt=");
   ccb_str_append(&fp, sdk->kotlin_version != NULL ?
     sdk->kotlin_version : "");
@@ -131,25 +135,15 @@ void ccb_sdk_free(ccb_sdk *sdk) {
   if (sdk == NULL) {
     return;
   }
-  free(sdk->sdk_home);
-  free(sdk->build_tools_dir);
-  free(sdk->build_tools_version);
-  free(sdk->aapt2);
-  free(sdk->aapt2_source);
-  free(sdk->d8);
-  free(sdk->apksigner);
-  free(sdk->zipalign);
-  free(sdk->zipalign_source);
-  free(sdk->r8_jar);
-  free(sdk->r8_source);
-  free(sdk->android_jar);
-  free(sdk->java);
-  free(sdk->javac);
-  free(sdk->kotlin_home);
-  free(sdk->kotlinc);
-  free(sdk->kotlin_version);
-  free(sdk->ndk_home);
-  free(sdk->ndk_clang);
+  char **fields[] = { &sdk->sdk_home, &sdk->build_tools_dir,
+    &sdk->build_tools_version, &sdk->aapt2, &sdk->aapt2_source, &sdk->d8,
+    &sdk->apksigner, &sdk->zipalign, &sdk->zipalign_source, &sdk->r8_jar,
+    &sdk->r8_source, &sdk->android_jar, &sdk->java, &sdk->javac,
+    &sdk->kotlin_home, &sdk->kotlinc, &sdk->kotlin_version, &sdk->ndk_home,
+    &sdk->ndk_clang };
+  for (size_t i = 0; i < CCB_ARRAY_LEN(fields); i++) {
+    free(*fields[i]);
+  }
   free(sdk);
 }
 
@@ -169,21 +163,25 @@ static int ccb_parse_java_major(const char *text) {
   return (int)major;
 }
 
+// One binary under $JAVA_HOME/bin, or NULL when absent / not runnable.
+static char *java_home_tool(const char *java_home, const char *name) {
+  if (java_home == NULL) {
+    return NULL;
+  }
+  char *p = ccb_path_join(java_home, name);
+  if (access(p, X_OK) == 0) {
+    return p;
+  }
+  free(p);
+  return NULL;
+}
+
 ccb_status ccb_sdk_find_java(char **out, int *major_out) {
   *out = NULL;
   if (major_out != NULL) {
     *major_out = 0;
   }
-  const char *java_home = getenv("JAVA_HOME");
-  char *java = NULL;
-  if (java_home != NULL) {
-    char *p = ccb_path_join(java_home, "bin/java");
-    if (access(p, X_OK) == 0) {
-      java = p;
-    } else {
-      free(p);
-    }
-  }
+  char *java = java_home_tool(getenv("JAVA_HOME"), "bin/java");
   if (java == NULL) {
     java = ccb_sdk_find_on_path("java");
   }
@@ -286,6 +284,37 @@ static int str_is_digits(const char *s) {
   return 1;
 }
 
+// The string field `key` of object e, or NULL when absent/wrong type.
+static const char *probe_str_field(const ccb_json_value *e, const char *key) {
+  const ccb_json_value *v = ccb_json_obj_get(e, key);
+  return v != NULL && v->type == CCB_JSON_STR ? v->str : NULL;
+}
+
+// 1 when object e has a number field `key`; its value lands in *out.
+static int probe_num_field(const ccb_json_value *e, const char *key, double *out) {
+  const ccb_json_value *v = ccb_json_obj_get(e, key);
+  if (v == NULL || v->type != CCB_JSON_NUM) {
+    return 0;
+  }
+  *out = v->num;
+  return 1;
+}
+
+// 1 when doc is a version-1 probe cache; *probes_out gets the array.
+static int probe_doc_v1(const ccb_json_value *doc, const ccb_json_value **probes_out) {
+  if (doc == NULL || doc->type != CCB_JSON_OBJ) {
+    return 0;
+  }
+  const ccb_json_value *ver = ccb_json_obj_get(doc, "version");
+  const ccb_json_value *probes = ccb_json_obj_get(doc, "probes");
+  if (ver == NULL || ver->type != CCB_JSON_NUM || ver->num != 1 ||
+      probes == NULL || probes->type != CCB_JSON_ARR) {
+    return 0;
+  }
+  *probes_out = probes;
+  return 1;
+}
+
 char *ccb_sdk_probe_cache_lookup(const char *build_dir, const char *tool, const char *path) {
   if (build_dir == NULL || tool == NULL || path == NULL) {
     return NULL;
@@ -313,45 +342,41 @@ char *ccb_sdk_probe_cache_lookup(const char *build_dir, const char *tool, const 
     return NULL;
   }
   char *found = NULL;
-  const ccb_json_value *ver = ccb_json_obj_get(doc, "version");
-  const ccb_json_value *probes = ccb_json_obj_get(doc, "probes");
-  if (ver != NULL && ver->type == CCB_JSON_NUM && ver->num == 1 &&
-      probes != NULL && probes->type == CCB_JSON_ARR) {
+  const ccb_json_value *probes = NULL;
+  if (probe_doc_v1(doc, &probes)) {
     for (size_t i = 0; i < probes->count; i++) {
       const ccb_json_value *e = probes->items[i];
       if (e == NULL || e->type != CCB_JSON_OBJ) {
         continue;
       }
-      const ccb_json_value *t = ccb_json_obj_get(e, "tool");
-      const ccb_json_value *p = ccb_json_obj_get(e, "path");
-      const ccb_json_value *ms = ccb_json_obj_get(e, "mtime_sec");
-      const ccb_json_value *mn = ccb_json_obj_get(e, "mtime_nsec");
-      const ccb_json_value *sz = ccb_json_obj_get(e, "size");
-      const ccb_json_value *v = ccb_json_obj_get(e, "version");
-      if (t == NULL || t->type != CCB_JSON_STR || strcmp(t->str, tool) != 0) {
+      const char *t = probe_str_field(e, "tool");
+      const char *p = probe_str_field(e, "path");
+      const char *v = probe_str_field(e, "version");
+      double ms = 0, mn = 0, sz = 0;
+      if (t == NULL || strcmp(t, tool) != 0) {
         continue;
       }
-      if (p == NULL || p->type != CCB_JSON_STR || strcmp(p->str, path) != 0) {
+      if (p == NULL || strcmp(p, path) != 0) {
         continue;
       }
-      if (ms == NULL || ms->type != CCB_JSON_NUM || (long long)ms->num != sec) {
+      if (!probe_num_field(e, "mtime_sec", &ms) || (long long)ms != sec) {
         continue;
       }
-      if (mn == NULL || mn->type != CCB_JSON_NUM || (long long)mn->num != nsec) {
+      if (!probe_num_field(e, "mtime_nsec", &mn) || (long long)mn != nsec) {
         continue;
       }
-      if (sz == NULL || sz->type != CCB_JSON_NUM || (long long)sz->num != size) {
+      if (!probe_num_field(e, "size", &sz) || (long long)sz != size) {
         continue;
       }
-      if (v == NULL || v->type != CCB_JSON_STR || v->str[0] == '\0') {
+      if (v == NULL || v[0] == '\0') {
         continue;
       }
       // A java version is digits-only ("17"); anything else is a
       // corrupt entry, not a version worth trusting.
-      if (strcmp(tool, "java") == 0 && !str_is_digits(v->str)) {
+      if (strcmp(tool, "java") == 0 && !str_is_digits(v)) {
         continue;
       }
-      found = ccb_xstrdup(v->str);
+      found = ccb_xstrdup(v);
       break;
     }
   }
@@ -377,30 +402,25 @@ static void probe_add_entry(probe_entry **entries, size_t *count, size_t *cap,
   if (e == NULL || e->type != CCB_JSON_OBJ) {
     return;
   }
-  const ccb_json_value *t = ccb_json_obj_get(e, "tool");
-  const ccb_json_value *p = ccb_json_obj_get(e, "path");
-  const ccb_json_value *ms = ccb_json_obj_get(e, "mtime_sec");
-  const ccb_json_value *mn = ccb_json_obj_get(e, "mtime_nsec");
-  const ccb_json_value *sz = ccb_json_obj_get(e, "size");
-  const ccb_json_value *v = ccb_json_obj_get(e, "version");
-  if (t == NULL || t->type != CCB_JSON_STR ||
-      p == NULL || p->type != CCB_JSON_STR ||
-      ms == NULL || ms->type != CCB_JSON_NUM ||
-      mn == NULL || mn->type != CCB_JSON_NUM ||
-      sz == NULL || sz->type != CCB_JSON_NUM ||
-      v == NULL || v->type != CCB_JSON_STR) {
+  const char *t = probe_str_field(e, "tool");
+  const char *p = probe_str_field(e, "path");
+  const char *v = probe_str_field(e, "version");
+  double ms = 0, mn = 0, sz = 0;
+  if (t == NULL || p == NULL || v == NULL ||
+      !probe_num_field(e, "mtime_sec", &ms) ||
+      !probe_num_field(e, "mtime_nsec", &mn) ||
+      !probe_num_field(e, "size", &sz)) {
     return;
   }
   if (*count == *cap) {
-    *cap = *cap == 0 ? 4 : *cap * 2;
-    *entries = ccb_xrealloc(*entries, *cap * sizeof(**entries));
+    *entries = ccb_xgrow(*entries, cap, sizeof(**entries), 4);
   }
-  (*entries)[*count].tool = ccb_xstrdup(t->str);
-  (*entries)[*count].path = ccb_xstrdup(p->str);
-  (*entries)[*count].sec = (long long)ms->num;
-  (*entries)[*count].nsec = (long)mn->num;
-  (*entries)[*count].size = (long long)sz->num;
-  (*entries)[*count].version = ccb_xstrdup(v->str);
+  (*entries)[*count].tool = ccb_xstrdup(t);
+  (*entries)[*count].path = ccb_xstrdup(p);
+  (*entries)[*count].sec = (long long)ms;
+  (*entries)[*count].nsec = (long)mn;
+  (*entries)[*count].size = (long long)sz;
+  (*entries)[*count].version = ccb_xstrdup(v);
   (*count)++;
 }
 
@@ -419,14 +439,10 @@ static size_t probe_load_entries(const char *cpath, probe_entry **entries_out, s
   probe_entry *entries = NULL;
   size_t count = 0;
   size_t cap = 0;
-  if (doc != NULL && doc->type == CCB_JSON_OBJ) {
-    const ccb_json_value *ver = ccb_json_obj_get(doc, "version");
-    const ccb_json_value *probes = ccb_json_obj_get(doc, "probes");
-    if (ver != NULL && ver->type == CCB_JSON_NUM && ver->num == 1 &&
-        probes != NULL && probes->type == CCB_JSON_ARR) {
-      for (size_t i = 0; i < probes->count; i++) {
-        probe_add_entry(&entries, &count, &cap, probes->items[i]);
-      }
+  const ccb_json_value *probes = NULL;
+  if (probe_doc_v1(doc, &probes)) {
+    for (size_t i = 0; i < probes->count; i++) {
+      probe_add_entry(&entries, &count, &cap, probes->items[i]);
     }
   }
   ccb_json_free(doc);
@@ -461,8 +477,7 @@ void ccb_sdk_probe_cache_store(const char *build_dir, const char *tool, const ch
   }
   if (at == count) {
     if (count == cap) {
-      cap = cap == 0 ? 4 : cap * 2;
-      entries = ccb_xrealloc(entries, cap * sizeof(*entries));
+      entries = ccb_xgrow(entries, &cap, sizeof(*entries), 4);
     }
     entries[count].tool = ccb_xstrdup(tool);
     entries[count].path = ccb_xstrdup(path);
@@ -577,6 +592,37 @@ static void resolve_build_tool(ccb_sdk *s, const char *tool, char **slot,
   free(p);
 }
 
+// Resolve one tool override: [sdk] key first, then the env var.
+// Returns the effective path (borrowed) and, via the out-params, the
+// label for diagnostics ("[sdk] aapt2" / "CCB_AAPT2") and the source
+// ("config" / "env" / "default").
+static const char *resolve_tool_override(const char *cfg_value,
+    const char *env_name, const char *cfg_label, const char **label_out,
+    const char **source_out) {
+  if (cfg_value != NULL) {
+    *label_out = cfg_label;
+    *source_out = "config";
+    return cfg_value;
+  }
+  const char *env = ccb_nonempty_env(env_name);
+  *label_out = env_name;
+  *source_out = env != NULL ? "env" : "default";
+  return env;
+}
+
+// Validate one override path into its slot (or diagnose it).
+static void resolve_tool_override_path(const char *override,
+    const char *label, char **slot, ccb_diag_list *diags) {
+  if (override == NULL) {
+    return;
+  }
+  if (access(override, X_OK) != 0) {
+    ccb_sdk_diag_override(diags, label, override);
+  } else {
+    *slot = ccb_xstrdup(override);
+  }
+}
+
 // Build-tools: aapt2/zipalign overrides first, then the default
 // tools in the build-tools directory.
 static void resolve_build_tools(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags) {
@@ -588,40 +634,18 @@ static void resolve_build_tools(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list
   // broken override is reported even when build-tools is missing
   // (a CCB-E2002 must not mask it). An override path is used exactly
   // as given: a relative value is cwd-relative at invocation time.
-  const char *aapt2_override = cfg->aapt2_override;
-  const char *aapt2_label = "[sdk] aapt2";
-  if (aapt2_override == NULL) {
-    const char *env = ccb_nonempty_env("CCB_AAPT2");
-    if (env != NULL) {
-      aapt2_override = env;
-      aapt2_label = "CCB_AAPT2";
-    }
-  }
-  const char *zipalign_override = cfg->zipalign_override;
-  const char *zipalign_label = "[sdk] zipalign";
-  if (zipalign_override == NULL) {
-    const char *env = ccb_nonempty_env("CCB_ZIPALIGN");
-    if (env != NULL) {
-      zipalign_override = env;
-      zipalign_label = "CCB_ZIPALIGN";
-    }
-  }
-  s->aapt2_source = ccb_xstrdup(aapt2_override != NULL ? (cfg->aapt2_override != NULL ? "config" : "env") : "default");
-  s->zipalign_source = ccb_xstrdup(zipalign_override != NULL ? (cfg->zipalign_override != NULL ? "config" : "env") : "default");
-  if (aapt2_override != NULL) {
-    if (access(aapt2_override, X_OK) != 0) {
-      ccb_sdk_diag_override(diags, aapt2_label, aapt2_override);
-    } else {
-      s->aapt2 = ccb_xstrdup(aapt2_override);
-    }
-  }
-  if (zipalign_override != NULL) {
-    if (access(zipalign_override, X_OK) != 0) {
-      ccb_sdk_diag_override(diags, zipalign_label, zipalign_override);
-    } else {
-      s->zipalign = ccb_xstrdup(zipalign_override);
-    }
-  }
+  const char *aapt2_label = NULL;
+  const char *aapt2_source = NULL;
+  const char *aapt2_override = resolve_tool_override(cfg->aapt2_override,
+    "CCB_AAPT2", "[sdk] aapt2", &aapt2_label, &aapt2_source);
+  const char *zipalign_label = NULL;
+  const char *zipalign_source = NULL;
+  const char *zipalign_override = resolve_tool_override(cfg->zipalign_override,
+    "CCB_ZIPALIGN", "[sdk] zipalign", &zipalign_label, &zipalign_source);
+  s->aapt2_source = ccb_xstrdup(aapt2_source);
+  s->zipalign_source = ccb_xstrdup(zipalign_source);
+  resolve_tool_override_path(aapt2_override, aapt2_label, &s->aapt2, diags);
+  resolve_tool_override_path(zipalign_override, zipalign_label, &s->zipalign, diags);
   if (!ccb_path_is_dir(s->build_tools_dir)) {
     ccb_sdk_diagf(diags, "CCB-E2002", "build-tools not installed", s->build_tools_dir);
     return;
@@ -645,19 +669,6 @@ static void resolve_platform(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *d
     ccb_sdk_diagf(diags, "CCB-E2003", "platform android.jar not found", s->android_jar);
   }
   free(plat_dir);
-}
-
-// One binary under $JAVA_HOME/bin, or NULL when absent / not runnable.
-static char *java_home_tool(const char *java_home, const char *name) {
-  if (java_home == NULL) {
-    return NULL;
-  }
-  char *p = ccb_path_join(java_home, name);
-  if (access(p, X_OK) == 0) {
-    return p;
-  }
-  free(p);
-  return NULL;
 }
 
 // java major version, from the probe cache when the binary is
@@ -755,6 +766,24 @@ static void resolve_kotlin_version(const ccb_config *cfg, ccb_sdk *s, ccb_diag_l
   }
 }
 
+// 1 when the project or any module/library has Kotlin sources.
+static int config_has_kotlin(const ccb_config *cfg) {
+  if (cfg->kotlin_dir != NULL) {
+    return 1;
+  }
+  for (size_t i = 0; i < cfg->modules_count; i++) {
+    if (cfg->modules[i].kotlin_dir != NULL) {
+      return 1;
+    }
+  }
+  for (size_t i = 0; i < cfg->libraries_count; i++) {
+    if (cfg->libraries[i].kotlin_dir != NULL) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 // kotlinc: [sdk] kotlin_home / KOTLIN_HOME, then PATH, then the
 // setup-installed compiler under <sdk-home>/kotlinc. Only required
 // when the project (or a library module) actually has Kotlin
@@ -762,18 +791,7 @@ static void resolve_kotlin_version(const ccb_config *cfg, ccb_sdk *s, ccb_diag_l
 // Without Kotlin, kotlin_version is "" (never NULL: the compile
 // fingerprint and `ccb check` both read it unconditionally).
 static void resolve_kotlin(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags) {
-  int has_kotlin = cfg->kotlin_dir != NULL;
-  for (size_t i = 0; i < cfg->modules_count && !has_kotlin; i++) {
-    if (cfg->modules[i].kotlin_dir != NULL) {
-      has_kotlin = 1;
-    }
-  }
-  for (size_t i = 0; i < cfg->libraries_count && !has_kotlin; i++) {
-    if (cfg->libraries[i].kotlin_dir != NULL) {
-      has_kotlin = 1;
-    }
-  }
-  if (!has_kotlin) {
+  if (!config_has_kotlin(cfg)) {
     s->kotlin_version = ccb_xstrdup("");
     return;
   }
