@@ -20,6 +20,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [diagnostics.md](diagnostics.md) | 每个 `CCB-E` / `CCB-P` 代码与退出码 |
+| [check.md](check.md) | `ccb check`：配置 + 工具链校验与项目告警 |
 | [json-protocol.md](json-protocol.md) | `--json` 输出、`--explain`、`--dry-run` |
 | [modules.md](modules.md) | `ccb.toml` 中的库模块 |
 | [library.md](library.md) | 独立库项目：`[library]`、路径/Maven 消费、资源命名空间、`check` 报告 |
@@ -73,6 +74,7 @@
 | `*ccb-maven-limits*` | maven.md | 限制 |
 | `*ccb-maven-troubleshooting*` | maven.md | 故障排查 |
 | `*ccb-diagnostics*` | diagnostics.md | 诊断代码 |
+| `*ccb-check*` | check.md | `ccb check` 与项目告警 |
 | `*ccb-diagnostics-config*` | diagnostics.md | 配置 |
 | `*ccb-diagnostics-toolchain*` | diagnostics.md | 工具链 |
 | `*ccb-diagnostics-build*` | diagnostics.md | 构建 |

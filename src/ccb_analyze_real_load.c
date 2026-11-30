@@ -8,6 +8,7 @@
 #include "ccb_fs.h"
 #include "ccb_diag.h"
 #include <ctype.h>
+#include "ccb_analyze_internal.h"
 #include "ccb_analyze_real_internal.h"
 
 // ---------- public entry points ----------
@@ -345,6 +346,11 @@ static void an_parse_synth(const ccb_config *cfg, ccb_arena *arena,
         wire = an_layout_wireframe(arena, layout->path);
       }
       if (wire != NULL) {
+        // Real-layout geometry: resolve the wireframe's specs
+        // against the phone viewport, so the layout checks run on
+        // real boxes instead of zero-sized ones.
+        an_layout_apply_geometry(wire, cfg->preview_phone_width,
+          cfg->preview_phone_height);
         (*screens_io)[before]->root = wire;
       }
     }
@@ -358,12 +364,38 @@ static void an_parse_synth(const ccb_config *cfg, ccb_arena *arena,
   free(bind_vals);
 }
 
+// Record R.string.<name> uses in one Kotlin file into the
+// analysis's used set (deduped), for the unused-string check.
+// A plain text scan: R.string references only ever appear with
+// that literal prefix, and a missed exotic spelling only costs a
+// warning, never an edge.
+static void an_collect_rstring_refs(ccb_arena *arena,
+    const char *text, an_analysis *p) {
+  const char *needle = "R.string.";
+  size_t nlen = strlen(needle);
+  const char *scan = text;
+  if (arena == NULL || text == NULL || p == NULL) {
+    return;
+  }
+  while ((scan = strstr(scan, needle)) != NULL) {
+    const char *name = scan + nlen;
+    size_t end = 0;
+    if (!an_is_id_start(name[0])) {
+      scan = name;
+      continue;
+    }
+    end = an_ident_end(name, strlen(name), 0);
+    an_used_add(arena, p, name, end);
+    scan = name + end;
+  }
+}
+
 ccb_status an_real_load(const ccb_config *cfg, ccb_arena *arena,
     ccb_diag_list *diags, char **graph_keys, char **graph_vals,
     size_t ngraph, char **onclick_methods, char **onclick_labels,
     size_t nonclick, an_screen ***screens_io, size_t *nscreens_io,
     an_pending_edge ***pending_io, size_t *npending_io,
-    char **launcher_io) {
+    char **launcher_io, an_analysis *p) {
   char *kdir = NULL;
   char **kt_files = NULL;
   size_t nkt = 0;
@@ -413,6 +445,7 @@ ccb_status an_real_load(const ccb_config *cfg, ccb_arena *arena,
     if (ccb_read_file(kt_files[i], &text, &len) != CCB_OK) {
       continue;
     }
+    an_collect_rstring_refs(arena, text, p);
     an_extract_activities(kt_files[i], text, &acts, &nacts);
     for (ai = before; ai < nacts; ai++) {
       an_synth_one_activity(&acts[ai], kt_files[i], layouts, nlayouts,

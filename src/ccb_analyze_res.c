@@ -356,6 +356,27 @@ void an_res_parse_file(ccb_arena *arena, const char *path,
   free(text);
 }
 
+// Collect "@string/name" references from component labels into
+// the analysis's used set, for the unused-string check. Runs
+// before an_res_resolve_labels replaces the references with their
+// values. Branch labels are conditions, not component labels, and
+// are left alone — the same rule as resolution.
+void an_res_collect_refs(ccb_arena *arena, an_box *box,
+    an_analysis *p) {
+  size_t i = 0;
+  if (box == NULL || p == NULL) {
+    return;
+  }
+  if (box->label != NULL && strncmp(box->label, "@string/", 8) == 0 &&
+      !box->is_branch && box->type != NULL &&
+      strcmp(box->type, "branch-entry") != 0) {
+    an_used_add(arena, p, box->label + 8, strlen(box->label + 8));
+  }
+  for (i = 0; i < box->nchildren; i++) {
+    an_res_collect_refs(arena, box->children[i], p);
+  }
+}
+
 // Replace component labels that are exactly "@string/name" with the
 // resolved string (branch labels are conditions, not component
 // labels, and are left alone). Unresolved references warn (P1016)

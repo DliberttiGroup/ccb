@@ -20,6 +20,7 @@ ccb_status ccb_analyze_run_checks(const an_analysis *a,
   for (i = 0; i < a->nscreens; i++) {
     an_check_screen_boxes(a, a->screens[i], diags);
   }
+  an_check_unused_strings(a, diags);
   return CCB_OK;
 }
 

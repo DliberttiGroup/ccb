@@ -10,6 +10,7 @@
 #include "ccb_net.h"
 #include "ccb_maven.h"
 #include "ccb_diag.h"
+#include "ccb_analyze.h"
 #include "ccb_log.h"
 #include "ccb_proc.h"
 #include "ccb_config.h"
@@ -167,6 +168,19 @@ static char *ccb_check_pathlib_aar_path(const ccb_config *cfg,
   return ccb_str_steal(&s);
 }
 
+// Print the analysis diagnostics (if any) and free the analysis.
+// Used on the early-return paths so warnings survive a toolchain
+// failure, and at the end of a successful check.
+static void ccb_check_free_analysis(ccb_args *a,
+    an_analysis **analysis_io) {
+  if (analysis_io == NULL || *analysis_io == NULL) {
+    return;
+  }
+  ccb_print_diags(a, &(*analysis_io)->diags);
+  an_project_free(*analysis_io);
+  *analysis_io = NULL;
+}
+
 int ccb_cmd_check(ccb_args *a) {
   ccb_diag_list diags;
   ccb_config *cfg = NULL;
@@ -177,11 +191,30 @@ int ccb_cmd_check(ccb_args *a) {
     ccb_diag_list_free(&diags);
     return 2;
   }
+  // Project warnings (Phase B): the analysis runs on the static
+  // project model only, so it needs no toolchain and runs before
+  // SDK resolution — warnings print even when the toolchain is
+  // missing. Errors fail (exit 1); warnings do not. A project
+  // with no usable [preview] section is not applicable, not a
+  // failure, and stays silent.
+  an_analysis *analysis = NULL;
+  long analysis_errors = 0;
+  if (an_preview_applicable(cfg)) {
+    ccb_diag_list adl;
+    ccb_diag_list_init(&adl);
+    if (ccb_analyze_project(cfg, &adl, &analysis) == CCB_OK &&
+        analysis != NULL) {
+      analysis_errors = an_project_diagnose(analysis);
+    } else {
+      ccb_diag_list_free(&adl);
+    }
+  }
   ccb_sdk *sdk = NULL;
   if (ccb_sdk_resolve(cfg, &sdk, &diags) != CCB_OK) {
     ccb_print_diags(a, &diags);
     ccb_diag_list_free(&diags);
     ccb_config_free(cfg);
+    ccb_check_free_analysis(a, &analysis);
     return 3;
   }
   // Maven dependencies (cache-only): a missing prefetch is reported
@@ -200,6 +233,7 @@ int ccb_cmd_check(ccb_args *a) {
       ccb_sdk_free(sdk);
       ccb_config_free(cfg);
       ccb_diag_list_free(&diags);
+      ccb_check_free_analysis(a, &analysis);
       return 3;
     }
     mv_aars = mv.aars_count;
@@ -218,6 +252,7 @@ int ccb_cmd_check(ccb_args *a) {
       ccb_config_free(cfg);
       ccb_diag_list_free(&diags);
       ccb_maven_result_free(&mv);
+      ccb_check_free_analysis(a, &analysis);
       return 3;
     }
     have_plugins = 1;
@@ -229,7 +264,7 @@ int ccb_cmd_check(ccb_args *a) {
     ccb_str_append_c(&s, '{');
     int first = 1;
     ccb_json_field_str(&s, &first, "event", "check");
-    ccb_json_field_bool(&s, &first, "ok", 1);
+    ccb_json_field_bool(&s, &first, "ok", analysis_errors == 0);
     ccb_json_field_str(&s, &first, "project", cfg->name);
     ccb_json_field_str(&s, &first, "package", cfg->package);
     ccb_json_field_str(&s, &first, "variant", cfg->variant);
@@ -304,9 +339,33 @@ int ccb_cmd_check(ccb_args *a) {
       }
       ccb_str_append_c(&s, ']');
     }
+    if (analysis != NULL) {
+      int dfirst = 1;
+      ccb_json_comma(&s, &first);
+      ccb_str_append(&s, "\"diagnostics\":[");
+      for (size_t i = 0; i < analysis->diags.count; i++) {
+        ccb_diag *d = &analysis->diags.items[i];
+        int ffirst = 1;
+        ccb_json_comma(&s, &dfirst);
+        ccb_str_append_c(&s, '{');
+        ccb_json_field_str(&s, &ffirst, "code", d->code);
+        ccb_json_field_str(&s, &ffirst, "phase", d->phase);
+        ccb_json_field_str(&s, &ffirst, "message", d->message);
+        ccb_json_field_str(&s, &ffirst, "file", d->file);
+        ccb_json_field_int(&s, &ffirst, "line", d->line);
+        ccb_str_append_c(&s, '}');
+      }
+      ccb_str_append_c(&s, ']');
+    }
     ccb_str_append_c(&s, '}');
     printf("%s\n", s.buf);
     ccb_str_free(&s);
+    // JSON mode carries the diagnostics in the object above; the
+    // list itself is freed without printing.
+    if (analysis != NULL) {
+      an_project_free(analysis);
+      analysis = NULL;
+    }
   } else {
     printf("ok: %s (%s, variant %s)\n", cfg->name, cfg->package, cfg->variant);
     printf("  sdk: %s\n  build-tools: %s\n  aapt2: %s (%s)\n  zipalign: %s (%s)\n  kotlinc: %s\n  java: %d\n",
@@ -389,12 +448,15 @@ int ccb_cmd_check(ccb_args *a) {
       ccb_str_free(&h);
       free(base);
     }
+    // Human mode prints the analysis diagnostics after the report
+    // (stderr, like every other diagnostic surface).
+    ccb_check_free_analysis(a, &analysis);
   }
   ccb_sdk_free(sdk);
   ccb_config_free(cfg);
   ccb_diag_list_free(&diags);
   ccb_maven_result_free(&mv);
-  return 0;
+  return analysis_errors > 0 ? 1 : 0;
 }
 
 int ccb_cmd_build(ccb_args *a) {

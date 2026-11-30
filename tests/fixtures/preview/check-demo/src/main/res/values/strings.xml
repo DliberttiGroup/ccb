@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">check-demo</string>
+  <string name="title">Check demo</string>
+  <string name="used_in_code">Used in code</string>
+  <string name="stale">Stale</string>
+</resources>

@@ -117,6 +117,7 @@ and never warn spuriously.
 | CCB-P1010 | Flow parse error, partial parse kept (warning) |
 | CCB-P1011 | No screens found (warning) |
 | CCB-P1012 | Unknown Kotlin construct, kept as a generic box (warning) |
+| CCB-P1013 | Unused string resource: defined in `strings.xml`, referenced by no component label, no `R.string` use in Kotlin, and no `@string/` use in the manifest or any res XML file (warning; layouts and drawables are not checked yet) |
 | CCB-P1016 | Unresolved `@string/` reference, or a malformed strings entry skipped (warning; literal kept). `@color/` is no longer an input: colors.xml is never read. |
 | CCB-P1019 | Handler found, button not bound: a click handler whose receiver has no `[preview.bindings]` entry (warning, always; no edge recorded) |
 | CCB-P1020 | Declared navigation disagrees with a derived edge for the same button; the declared edge stands, the derived edge is dropped (warning, always) |

@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "ccb_analyze_lsp_internal.h"
+#include "ccb_analyze_internal.h"
 
 // ---------- per-file parsing (the incremental step) ----------
 
@@ -303,10 +304,16 @@ static an_analysis *lsp_build(ccb_lsp_server *s, ccb_diag_list *dl) {
     size_t nmanifest_acts = 0;
     an_manifest_activities(arena, s->cfg->manifest, s->cfg->package,
       &manifest_acts, &nmanifest_acts);
+    // "@string/" uses from the manifest and res XML, same as the
+    // CLI load path, so the published diagnostics match.
+    an_collect_resource_refs(s->cfg, arena, p);
     an_project_assemble(p, screens, nscreens, pending, npending,
       s->cfg->preview_resources, dl, s->graph_vals, s->ngraph,
       manifest_acts, nmanifest_acts, s->cfg->package);
   }
+  // The checks, same runner as the CLI's load path, over the
+  // assembled analysis.
+  (void)ccb_analyze_run_checks(p, &p->diags);
   // Trace overlay after assembly, before diagnose: the CLI's order.
   if (s->trace != NULL) {
     an_trace_apply(p, s->trace, &p->diags);

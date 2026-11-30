@@ -8,6 +8,94 @@
 #include "ccb_diag.h"
 #include "ccb_json.h"
 #include "ccb_analyze_internal.h"
+#include "ccb_analyze_real_internal.h"
+
+// Append one string name to the analysis's used set (deduped).
+void an_used_add(ccb_arena *arena, an_analysis *p, const char *name,
+    size_t nlen) {
+  size_t u = 0;
+  char **next = NULL;
+  if (arena == NULL || p == NULL || name == NULL) {
+    return;
+  }
+  for (u = 0; u < p->nused_strings; u++) {
+    if (strlen(p->used_strings[u]) == nlen &&
+        memcmp(p->used_strings[u], name, nlen) == 0) {
+      return;
+    }
+  }
+  next = ccb_arena_alloc(arena, (p->nused_strings + 1) * sizeof(*next));
+  for (u = 0; u < p->nused_strings; u++) {
+    next[u] = p->used_strings[u];
+  }
+  next[p->nused_strings] = ccb_arena_strndup(arena, name, nlen);
+  p->used_strings = next;
+  p->nused_strings++;
+}
+
+// Collect "@string/<name>" uses from one text into the used set.
+// A plain text scan: the prefix only ever appears as a reference,
+// and a use in a comment only costs a suppressed warning, never a
+// false one.
+static void an_collect_at_string(ccb_arena *arena, const char *text,
+    an_analysis *p) {
+  const char *needle = "@string/";
+  size_t nlen = strlen(needle);
+  const char *scan = text;
+  if (arena == NULL || text == NULL || p == NULL) {
+    return;
+  }
+  while ((scan = strstr(scan, needle)) != NULL) {
+    const char *name = scan + nlen;
+    size_t end = 0;
+    if (!an_is_id_start(name[0])) {
+      scan = name;
+      continue;
+    }
+    end = an_ident_end(name, strlen(name), 0);
+    an_used_add(arena, p, name, end);
+    scan = name + end;
+  }
+}
+
+void an_collect_resource_refs(const ccb_config *cfg,
+    ccb_arena *arena, an_analysis *p) {
+  char *res_root = NULL;
+  char **xml_files = NULL;
+  size_t nxml = 0;
+  size_t xi = 0;
+  if (cfg == NULL || arena == NULL || p == NULL) {
+    return;
+  }
+  if (cfg->manifest != NULL) {
+    char *text = NULL;
+    size_t len = 0;
+    if (ccb_read_file(cfg->manifest, &text, &len) == CCB_OK) {
+      an_collect_at_string(arena, text, p);
+      free(text);
+    }
+  }
+  if (cfg->res != NULL) {
+    res_root = ccb_xstrdup(cfg->res);
+  } else if (cfg->preview_resources != NULL) {
+    res_root = ccb_dirname(cfg->preview_resources);
+  }
+  if (res_root != NULL) {
+    if (ccb_collect_files(res_root, ".xml", &xml_files, &nxml) ==
+        CCB_OK) {
+      for (xi = 0; xi < nxml; xi++) {
+        char *text = NULL;
+        size_t len = 0;
+        if (ccb_read_file(xml_files[xi], &text, &len) == CCB_OK) {
+          an_collect_at_string(arena, text, p);
+          free(text);
+        }
+      }
+      ccb_free_str_array(xml_files, nxml);
+    }
+    free(res_root);
+  }
+}
 
 ccb_status an_project_load(const ccb_config *cfg,
     ccb_diag_list *diags, an_analysis **out) {
@@ -115,7 +203,7 @@ ccb_status an_project_load(const ccb_config *cfg,
       an_real_load(cfg, arena, dl, graph_keys, graph_vals, ngraph,
         onclick_methods, onclick_labels, nonclick,
         &real_screens, &nreal, &real_pending, &nreal_pending,
-        &launcher);
+        &launcher, p);
       an_merge_real_screens(arena, &screens, &nscreens, &pending,
         &npending, real_screens, nreal, real_pending, nreal_pending,
         launcher, cfg->package, dl);
@@ -147,6 +235,10 @@ ccb_status an_project_load(const ccb_config *cfg,
       }
     }
   }
+  // "@string/" uses from the manifest and res XML (see
+  // an_collect_resource_refs): the used set must be complete
+  // before assembly records the defined strings and the checks run.
+  an_collect_resource_refs(cfg, arena, p);
   // Manifest activities for the P1005 scope, parsed from the
   // configured manifest (none when unconfigured or unreadable —
   // analysis never fails on the manifest).
@@ -158,6 +250,10 @@ ccb_status an_project_load(const ccb_config *cfg,
     an_project_assemble(p, screens, nscreens, pending, npending,
       cfg->preview_resources, dl, graph_vals, ngraph, manifest_acts,
       nmanifest_acts, cfg->package);
+    // The checks run once, here, over the assembled analysis (the
+    // LSP server calls the same runner after its own assembly, so
+    // both surfaces see the same diagnostics).
+    (void)ccb_analyze_run_checks(p, &p->diags);
   }
   // Phase 2: the launcher is the entry screen when no sketch names
   // a screen "Home" — the entry rule is Home else screens[0], so

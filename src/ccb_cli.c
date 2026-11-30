@@ -33,6 +33,7 @@ const char *CCB_USAGE =
   "  init [dir] [--package PKG] [--name NAME]  scaffold a new project\n"
   "  setup [--yes] [--upgrade] [--print-env]  install missing SDK components\n"
   "  check                                     validate config + toolchain\n"
+  "                                            and report project warnings\n"
   "  build [--aab]\n"
   "        [--kotlinc-daemon] [--no-kotlinc-daemon]\n"
   "                                            build the APK (or .aab with --aab)\n"

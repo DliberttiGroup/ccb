@@ -55,6 +55,8 @@ an_screen *an_screen_find(an_analysis *p, const char *target);
 int an_manifest_has(an_analysis *p, const char *target);
 void an_res_parse_file(ccb_arena *arena, const char *path,
     int is_color, ccb_diag_list *diags, an_res_table *table);
+void an_res_collect_refs(ccb_arena *arena, an_box *box,
+    an_analysis *p);
 void an_res_resolve_labels(ccb_arena *arena, an_box *box,
     an_res_table *strings, ccb_diag_list *diags);
 void an_pair_add(ccb_arena *arena, char ***keys_io, char ***vals_io,
@@ -99,6 +101,21 @@ void an_merge_real_screens(ccb_arena *arena,
 ccb_status an_project_load(const ccb_config *cfg,
     ccb_diag_list *diags, an_analysis **out);
 void an_project_free(an_analysis *p);
+// Append one string name to the analysis's used set (deduped).
+// The shared helper for every collector (labels, R.string,
+// @string/ in XML): one dedup definition, three call sites.
+void an_used_add(ccb_arena *arena, an_analysis *p, const char *name,
+    size_t nlen);
+// Collect "@string/<name>" uses from the manifest and every XML
+// file under the res root into the analysis's used set: a string
+// referenced only from the manifest (android:label, the canonical
+// app_name case), a layout hint, a content description, or a
+// nav-graph label is used, not unused. Runs before assembly, so
+// the used set is complete when the checks run. Both the CLI load
+// path and the LSP server call it (the LSP never loads real code,
+// so its R.string uses stay empty — the one known divergence).
+void an_collect_resource_refs(const ccb_config *cfg,
+    ccb_arena *arena, an_analysis *p);
 long an_project_diagnose(an_analysis *p);
 
 #endif // CCB_ANALYZE_INTERNAL_H

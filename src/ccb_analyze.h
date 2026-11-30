@@ -22,8 +22,23 @@
 //   CCB-P1010 flow parse error, partial parse kept (warning)
 //   CCB-P1011 no screens found (warning)
 //   CCB-P1012 unknown Kotlin construct, kept as a generic box (warning)
+//   CCB-P1013 unused string resource (warning)
 //   CCB-P1016 unresolved @string/ reference, or a skipped
 //     malformed/non-hex resource entry (warning)
+//   CCB-P1019 handler found, button not bound (warning, always)
+//   CCB-P1020 declared navigation disagrees with a derived edge for
+//     the same button; the declared edge stands (warning, always)
+//   CCB-P1021 XML onClick button not found in any screen (warning,
+//     always)
+//   CCB-P1023 trace step does not match the project (warning, always)
+//   CCB-P1024 ambiguous function reference (warning, always)
+//   CCB-P1025 nav call no parse attributed to an edge (warning, always)
+// The post-preview plan's P1010/P1011/P1012 (dead screen, unresolved
+// resource, unknown nav target) are NOT these codes: those numbers
+// were already taken when the plan was written, so the plan's three
+// map to the existing P1006/P1016/P1005 instead (see docs/check.md).
+// Only P1013 (unused resource) is a new code in this phase, and it
+// covers string resources only; layouts and drawables are Phase G.
 //   CCB-P1019 handler found, button not bound (warning, always)
 //   CCB-P1020 declared navigation disagrees with a derived edge for
 //     the same button; the declared edge stands (warning, always)
@@ -43,12 +58,25 @@
 
 typedef struct an_box an_box;
 
+// Dimension spec sentinels for layout geometry (see
+// an_layout_apply_geometry): 0 is wrap_content (the default, what
+// memset gives), -1 is match_parent, -2 is a fixed 0dp or an
+// unparseable value (no geometry: the checks skip zero-sized
+// boxes), and any positive value is a literal dp size.
+#define AN_SPEC_WRAP 0
+#define AN_SPEC_MATCH (-1)
+#define AN_SPEC_ZERO (-2)
+
 // A component box. Children are individually arena-allocated; the
 // children array itself may move as it grows, so never hold a pointer
 // to an element of it across an append. x/y/w/h are geometry in
 // frame cells when a layout pass set them (the flow and real
 // parsers leave them 0; the P1003/P1004/P1009 checks skip
 // zero-sized boxes, so unlaid-out trees never warn spuriously).
+// Real-layout boxes carry their layout_width/height spec plus
+// margins here; an_layout_apply_geometry resolves them into x/y/w/h
+// against the phone viewport. Flow boxes keep the wrap default, so
+// they never gain geometry they do not have.
 struct an_box {
   char *type; // lowercase: "screen", "column", "row", "text", "button",
               // "list", "textfield", "image", "box", "spacer", "branch",
@@ -57,6 +85,8 @@ struct an_box {
   an_box **children;
   size_t nchildren, capchildren;
   long x, y, w, h;
+  long spec_w, spec_h; // AN_SPEC_* or a literal dp size
+  long m_left, m_top, m_right, m_bottom; // layout margins, dp
   int is_branch; // true for when/if wrapper nodes
   // Trace pick: a branch entry the applied trace picked (the step's
   // branch). Trace and scenario picks were independent flags; with
@@ -150,6 +180,17 @@ typedef struct {
   // whether or not every step matched.
   int trace_applied;
   long trace_step_count;
+  // String resources defined in values/strings.xml (arena-owned
+  // names, in file order), recorded at assembly; and string names
+  // referenced anywhere the core can see them: component labels
+  // ("@string/name", collected at assembly) plus R.string.name
+  // uses in Kotlin (collected by the real-code load). The unused
+  // check (CCB-P1013) is defined minus used. The LSP never loads
+  // real code, so its used set is labels only.
+  char **defined_strings;
+  size_t ndefined_strings;
+  char **used_strings;
+  size_t nused_strings;
 } an_analysis;
 
 // ---------- Facade (src/ccb_analyze.c) ----------
@@ -298,9 +339,12 @@ long an_project_diagnose(an_analysis *p);
 
 // Assemble an analysis from pre-parsed inputs: attach pending
 // onClick edges, reconcile declared-beats-derived edges, resolve
-// @string resources, adopt the diag list, and run the layout
-// checks. Parse diagnostics for flow files are the caller's job
-// (pushed before this call, in file order). an_project_load is
+// @string resources, adopt the diag list, and record the
+// defined/used string sets for the checks. The checks themselves
+// run separately via ccb_analyze_run_checks (the load path calls
+// it right after assembly, the LSP server likewise), never here —
+// one runner, no double emission. Parse diagnostics for flow files
+// are the caller's job (pushed before this call, in file order). an_project_load is
 // this function over freshly parsed inputs; the LSP server calls
 // it over cached per-file parses, so both paths share one assembly
 // definition and one output shape. The analysis shell (arena) is
@@ -368,7 +412,7 @@ ccb_status an_real_load(const ccb_config *cfg, ccb_arena *arena,
   size_t ngraph, char **onclick_methods, char **onclick_labels,
   size_t nonclick, an_screen ***screens_io, size_t *nscreens_io,
   an_pending_edge ***pending_io, size_t *npending_io,
-  char **launcher_io);
+  char **launcher_io, an_analysis *p);
 // Normalize an Android class name for comparison: strip a leading
 // '.', strip the project package prefix + '.', then take the
 // simple name (after the last '.'). So ".DetailActivity",
@@ -406,8 +450,22 @@ void an_manifest_activities(ccb_arena *arena, const char *manifest_path,
 // its box. Zero-sized boxes are skipped, so trees with no geometry
 // (flow/real parses, before any layout) never warn spuriously.
 // Each code is capped at 10 diagnostics per screen, as before.
+// The unused-string check (P1013) runs on the analysis's
+// defined/used string sets (see an_analysis); it is capped at 10
+// diagnostics per project. ccb_analyze_run_checks runs all of
+// them; the load path calls it after assembly, so checks run once.
 void an_check_screen_boxes(const an_analysis *a, an_screen *screen,
   ccb_diag_list *diags);
+void an_check_unused_strings(const an_analysis *a,
+  ccb_diag_list *diags);
+// Rendered width of a leaf box's painted text in cells (the clip
+// model's measure, shared with the real-layout geometry pass so
+// wrap_content sizes and clip widths never drift apart), or -1
+// when the box paints no text.
+long an_box_rendered_width(const an_box *box);
+// Display width of a string in cells (2 for wide CJK/emoji
+// ranges, 1 otherwise), shared with the geometry pass.
+long an_text_display_width(const char *s);
 
 // ---------- JSON (ccb_analyze_json.c) ----------
 // JSON form of the analysis: one object, no trailing newline,

@@ -1,14 +1,15 @@
 // ccb_analyze_checks: the layout diagnostics pass, extracted from
-// the deleted CSS engine (ccb_preview_css.c). The checks run on
-// laid-out boxes and nothing else: overlap (CCB-P1003) between
-// non-ancestor-related boxes, off-screen (CCB-P1004) past the root
-// box's bounds, clip (CCB-P1009) when a rendered label is wider
-// than its box. Zero-sized boxes are skipped, so trees with no
-// geometry (flow/real parses, before any layout) never warn
-// spuriously — Phase B wires these checks to real-layout boxes.
-// Each code is capped at 10 diagnostics per screen, as before.
-// A check reads the analysis and appends diagnostics; it never
-// prints, runs builds, or writes files.
+// the deleted CSS engine (ccb_preview_css.c), plus the unused-string
+// check (CCB-P1013). The layout checks run on laid-out boxes and
+// nothing else: overlap (CCB-P1003) between non-ancestor-related
+// boxes, off-screen (CCB-P1004) past the root box's bounds, clip
+// (CCB-P1009) when a rendered label is wider than its box.
+// Zero-sized boxes are skipped, so trees with no geometry
+// (flow/real parses, before any layout) never warn spuriously —
+// Phase B wires these checks to real-layout boxes. Each code is
+// capped at 10 diagnostics per screen, as before. A check reads
+// the analysis and appends diagnostics; it never prints, runs
+// builds, or writes files.
 #include "ccb_common.h"
 #include "ccb_analyze.h"
 #include "ccb_alloc.h"
@@ -124,7 +125,7 @@ static int text_char_width(long cp) {
   return 1;
 }
 
-static long text_display_width(const char *s) {
+long an_text_display_width(const char *s) {
   long w = 0;
   size_t len = 0;
   size_t i = 0;
@@ -184,18 +185,18 @@ static int box_is_container(const an_box *box) {
 // so the widest row decides; bare lists paint "• item" (6 cells).
 // No font-size scaling anymore: with no CSS rules the painted width
 // is the raw display width, as the renderer painted it at base size.
-static long clip_rendered_len(const an_box *box) {
+long an_box_rendered_width(const an_box *box) {
   if (box == NULL || box_is_container(box) || box_is_branch(box)) {
     return -1;
   }
   if (box_type_eq(box, "text")) {
-    return box->label != NULL ? text_display_width(box->label) : -1;
+    return box->label != NULL ? an_text_display_width(box->label) : -1;
   }
   if (box_type_eq(box, "button")) {
-    return box->label != NULL ? text_display_width(box->label) + 4 : 3;
+    return box->label != NULL ? an_text_display_width(box->label) + 4 : 3;
   }
   if (box_type_eq(box, "textfield")) {
-    return box->label != NULL ? text_display_width(box->label) + 2 : 2;
+    return box->label != NULL ? an_text_display_width(box->label) + 2 : 2;
   }
   if (box_type_eq(box, "list")) {
     size_t k = 0;
@@ -204,7 +205,7 @@ static long clip_rendered_len(const an_box *box) {
       an_box *child = box->children[k];
       long row = 0;
       if (child != NULL && child->label != NULL) {
-        row = 2 + text_display_width(child->label);
+        row = 2 + an_text_display_width(child->label);
       } else {
         row = 6;
       }
@@ -221,7 +222,7 @@ static long clip_rendered_len(const an_box *box) {
     return -1;
   }
   // Generic/unknown leaf: "[Type]".
-  return box->type != NULL ? text_display_width(box->type) + 2 : -1;
+  return box->type != NULL ? an_text_display_width(box->type) + 2 : -1;
 }
 
 // ---------- traversal + emission ----------
@@ -363,7 +364,7 @@ static void check_clip(ccb_diag_list *diags, check_caps *caps,
     if (b->w <= 0 || b->h <= 0) {
       continue;
     }
-    rendered = clip_rendered_len(b);
+    rendered = an_box_rendered_width(b);
     if (rendered < 0) {
       continue;
     }
@@ -401,4 +402,50 @@ void an_check_screen_boxes(const an_analysis *a, an_screen *screen,
   check_offscreen(diags, &caps, &all, root->w, root->h);
   check_clip(diags, &caps, &all);
   free(all.items);
+}
+
+// Unused string resources (CCB-P1013): a defined string no label
+// and no Kotlin code references. The used set is the analysis's
+// (labels collected at assembly, R.string uses collected by the
+// real-code load); the LSP never loads real code, so its used set
+// is labels only. Capped at 10 diagnostics per project, like the
+// layout checks per screen. Strings only: layouts and drawables
+// are Phase G.
+void an_check_unused_strings(const an_analysis *a,
+    ccb_diag_list *diags) {
+  size_t i = 0;
+  size_t u = 0;
+  long emitted = 0;
+  if (a == NULL || diags == NULL) {
+    return;
+  }
+  for (i = 0; i < a->ndefined_strings; i++) {
+    const char *name = a->defined_strings[i];
+    int used = 0;
+    ccb_diag d;
+    ccb_str msg;
+    if (name == NULL) {
+      continue;
+    }
+    for (u = 0; u < a->nused_strings; u++) {
+      if (a->used_strings[u] != NULL &&
+          strcmp(a->used_strings[u], name) == 0) {
+        used = 1;
+        break;
+      }
+    }
+    if (used || emitted >= 10) {
+      continue;
+    }
+    emitted++;
+    ccb_str_init(&msg);
+    ccb_str_append(&msg, "unused string resource '");
+    ccb_str_append(&msg, name);
+    ccb_str_append(&msg, "'");
+    ccb_diag_init(&d);
+    ccb_diag_set_full(&d, "CCB-P1013", "analyze",
+      msg.buf != NULL ? msg.buf : "", NULL, -1, -1, NULL, NULL, NULL);
+    ccb_diag_list_push(diags, &d);
+    ccb_str_free(&msg);
+  }
 }

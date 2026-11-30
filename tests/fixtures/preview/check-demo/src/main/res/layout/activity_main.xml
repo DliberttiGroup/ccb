@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One warning of each layout kind, by construction:
+     the 3dp "hello" clips (P1009), the 500dp view runs past the
+     390dp viewport (P1004), and the two 100x20 texts share the
+     FrameLayout origin (P1003). The siblings only touch at edges,
+     so no pair warns twice. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+  android:layout_width="match_parent"
+  android:layout_height="match_parent"
+  android:orientation="vertical">
+  <TextView android:layout_width="3dp"
+    android:layout_height="wrap_content"
+    android:text="hello" />
+  <TextView android:layout_width="500dp"
+    android:layout_height="wrap_content"
+    android:text="wide" />
+  <FrameLayout android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+    <TextView android:layout_width="100dp"
+      android:layout_height="20dp"
+      android:text="aaa" />
+    <TextView android:layout_width="100dp"
+      android:layout_height="20dp"
+      android:text="bbb" />
+  </FrameLayout>
+  <Button android:id="@+id/open_detail"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:text="Open detail" />
+</LinearLayout>

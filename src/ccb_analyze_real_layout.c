@@ -375,6 +375,59 @@ static void an_wire_skip_junk(an_wire_cursor *c) {
   }
 }
 
+// One dimension spec from a layout_width/height value: a literal
+// "Ndp"/"Ndip"/"Npx"/"N" is N, match_parent/fill_parent is
+// AN_SPEC_MATCH, wrap_content (or an absent value) is AN_SPEC_WRAP,
+// and anything else — a resource reference, 0dp, an unknown unit —
+// is AN_SPEC_ZERO (no geometry: the checks skip zero-sized boxes,
+// so an unresolvable size never warns spuriously).
+static long an_dim_spec(char *value) {
+  long n = 0;
+  char *end = NULL;
+  if (value == NULL) {
+    return AN_SPEC_WRAP;
+  }
+  if (strcmp(value, "match_parent") == 0 ||
+      strcmp(value, "fill_parent") == 0) {
+    return AN_SPEC_MATCH;
+  }
+  if (strcmp(value, "wrap_content") == 0) {
+    return AN_SPEC_WRAP;
+  }
+  n = strtol(value, &end, 10);
+  if (end == value) {
+    return AN_SPEC_ZERO;
+  }
+  if (*end == '\0' || strcmp(end, "dp") == 0 ||
+      strcmp(end, "dip") == 0 || strcmp(end, "px") == 0) {
+    if (n <= 0) {
+      return AN_SPEC_ZERO;
+    }
+    return n;
+  }
+  return AN_SPEC_ZERO;
+}
+
+// One margin value in dp; absent or unparseable is 0. Negative
+// margins are real (Android allows them) and are kept: they can
+// push a box off-screen, which is exactly what P1004 reports.
+static long an_margin_value(char *value) {
+  long n = 0;
+  char *end = NULL;
+  if (value == NULL) {
+    return 0;
+  }
+  n = strtol(value, &end, 10);
+  if (end == value) {
+    return 0;
+  }
+  if (*end == '\0' || strcmp(end, "dp") == 0 ||
+      strcmp(end, "dip") == 0 || strcmp(end, "px") == 0) {
+    return n;
+  }
+  return 0;
+}
+
 // Parse one element at the cursor (which must be at '<').
 // Returns the box, or NULL on malformed input. On return the
 // cursor is past the element's close tag (or at len). A mismatched
@@ -450,6 +503,60 @@ static an_box *an_wire_element(an_wire_cursor *c, int depth) {
   box = an_box_new(c->arena, ccb_arena_strdup(c->arena, type),
     label != NULL ? ccb_arena_strdup(c->arena, label) : NULL);
   free(label);
+  // Geometry spec for the layout pass: literal sizes, match_parent,
+  // wrap_content, and margins. layout_margin sets all four sides;
+  // a side-specific margin overrides it (Left beats Start: RTL is
+  // not modelled, the LTR side wins when both are present).
+  {
+    char *w = an_xml_attr(c->text, ns, gt, "android:layout_width");
+    char *h = an_xml_attr(c->text, ns, gt, "android:layout_height");
+    char *m = an_xml_attr(c->text, ns, gt, "android:layout_margin");
+    char *ml = an_xml_attr(c->text, ns, gt,
+      "android:layout_marginLeft");
+    char *ms = an_xml_attr(c->text, ns, gt,
+      "android:layout_marginStart");
+    char *mr = an_xml_attr(c->text, ns, gt,
+      "android:layout_marginRight");
+    char *me = an_xml_attr(c->text, ns, gt,
+      "android:layout_marginEnd");
+    char *mt = an_xml_attr(c->text, ns, gt,
+      "android:layout_marginTop");
+    char *mb = an_xml_attr(c->text, ns, gt,
+      "android:layout_marginBottom");
+    box->spec_w = an_dim_spec(w);
+    box->spec_h = an_dim_spec(h);
+    box->m_left = an_margin_value(m);
+    box->m_top = an_margin_value(m);
+    box->m_right = an_margin_value(m);
+    box->m_bottom = an_margin_value(m);
+    if (ml != NULL) {
+      box->m_left = an_margin_value(ml);
+    }
+    if (ms != NULL && ml == NULL) {
+      box->m_left = an_margin_value(ms);
+    }
+    if (mr != NULL) {
+      box->m_right = an_margin_value(mr);
+    }
+    if (me != NULL && mr == NULL) {
+      box->m_right = an_margin_value(me);
+    }
+    if (mt != NULL) {
+      box->m_top = an_margin_value(mt);
+    }
+    if (mb != NULL) {
+      box->m_bottom = an_margin_value(mb);
+    }
+    free(w);
+    free(h);
+    free(m);
+    free(ml);
+    free(ms);
+    free(mr);
+    free(me);
+    free(mt);
+    free(mb);
+  }
   c->pos = gt + 1;
   if (self_close || depth >= AN_WIRE_MAX_DEPTH) {
     return box;
@@ -511,6 +618,211 @@ an_box *an_layout_wireframe(ccb_arena *arena,
     return NULL;
   }
   root = an_box_new(arena, ccb_arena_strdup(arena, "screen"), NULL);
+  root->spec_w = AN_SPEC_MATCH;
+  root->spec_h = AN_SPEC_MATCH;
   an_box_add_child(arena, root, child);
   return root;
+}
+
+// ---------- layout geometry (Phase B) ----------
+
+// A static approximation of Android layout, in dp units against a
+// fixed phone viewport — not a real layout engine, and documented
+// as such in docs/check.md. What it models: literal dp sizes,
+// match_parent, wrap_content (sized from painted text via the clip
+// model's measure), margins, and vertical/horizontal stacking for
+// LinearLayout. What it does not model: ConstraintLayout
+// constraints, RelativeLayout rules, weights, 0dp, resource
+// dimensions (@dimen/...), and gravity — children of any other
+// container start at the container's origin (FrameLayout
+// semantics), so genuinely overlapping siblings there warn P1003,
+// and a fixed size past the viewport warns P1004. A box whose
+// size cannot be resolved stays zero-sized and is skipped by the
+// checks, never warned on spuriously.
+
+static int an_geo_is_leaf_type(const an_box *box) {
+  if (box == NULL || box->type == NULL) {
+    return 0;
+  }
+  return strcmp(box->type, "text") == 0 ||
+    strcmp(box->type, "button") == 0 ||
+    strcmp(box->type, "textfield") == 0 ||
+    strcmp(box->type, "list") == 0 ||
+    strcmp(box->type, "image") == 0 ||
+    strcmp(box->type, "spacer") == 0;
+}
+
+static int an_geo_is_container(const an_box *box) {
+  if (box == NULL) {
+    return 0;
+  }
+  if (an_geo_is_leaf_type(box)) {
+    return 0;
+  }
+  if (box->type != NULL && (strcmp(box->type, "screen") == 0 ||
+      strcmp(box->type, "column") == 0 ||
+      strcmp(box->type, "row") == 0 ||
+      strcmp(box->type, "branch") == 0 ||
+      strcmp(box->type, "branch-entry") == 0)) {
+    return 1;
+  }
+  if (box->is_branch) {
+    return 1;
+  }
+  return box->nchildren > 0;
+}
+
+// Resolve one dimension: a literal size stands, match_parent
+// takes the available size (0 when unknown), a zero/unparseable
+// spec stays 0, and wrap_content takes the intrinsic size.
+static long an_geo_resolve(long spec, long avail, long intrinsic) {
+  if (spec > 0) {
+    return spec;
+  }
+  if (spec == AN_SPEC_MATCH) {
+    return avail > 0 ? avail : 0;
+  }
+  if (spec == AN_SPEC_ZERO) {
+    return 0;
+  }
+  return intrinsic;
+}
+
+// Available size for one child of a resolved container: the
+// container size less the child's own margins (0 when the margins
+// already exceed it), or -1 when the container itself is wrapping
+// (its size is not known yet, so a match_parent child resolves
+// to 0).
+static long an_geo_child_avail(long container_spec, long container_size,
+    long m_before, long m_after) {
+  long avail = 0;
+  if (container_spec == AN_SPEC_WRAP) {
+    return -1;
+  }
+  avail = container_size - m_before - m_after;
+  return avail < 0 ? 0 : avail;
+}
+
+// Measure a subtree: resolve w/h for every box. A wrap_content
+// container aggregates its children (column sums heights, row sums
+// widths, any other container takes the max in both axes); a
+// fixed/match container measures its children against its own
+// resolved size.
+static void an_geo_measure(an_box *box, long avail_w, long avail_h) {
+  size_t i = 0;
+  int is_col = 0;
+  int is_row = 0;
+  long agg_w = 0;
+  long agg_h = 0;
+  if (box == NULL) {
+    return;
+  }
+  if (!an_geo_is_container(box)) {
+    long rendered = an_box_rendered_width(box);
+    box->w = an_geo_resolve(box->spec_w, avail_w,
+      rendered >= 0 ? rendered : 0);
+    box->h = an_geo_resolve(box->spec_h, avail_h, 1);
+    return;
+  }
+  is_col = box->type != NULL && strcmp(box->type, "column") == 0;
+  is_row = box->type != NULL && strcmp(box->type, "row") == 0;
+  if (box->spec_w != AN_SPEC_WRAP) {
+    box->w = an_geo_resolve(box->spec_w, avail_w, 0);
+  }
+  if (box->spec_h != AN_SPEC_WRAP) {
+    box->h = an_geo_resolve(box->spec_h, avail_h, 0);
+  }
+  for (i = 0; i < box->nchildren; i++) {
+    an_box *child = box->children[i];
+    long cav_w = an_geo_child_avail(box->spec_w, box->w,
+      child->m_left, child->m_right);
+    long cav_h = an_geo_child_avail(box->spec_h, box->h,
+      child->m_top, child->m_bottom);
+    long total_w = 0;
+    long total_h = 0;
+    an_geo_measure(child, cav_w, cav_h);
+    total_w = child->m_left + child->w + child->m_right;
+    total_h = child->m_top + child->h + child->m_bottom;
+    if (is_row) {
+      agg_w += total_w;
+      if (total_h > agg_h) {
+        agg_h = total_h;
+      }
+    } else if (is_col) {
+      agg_h += total_h;
+      if (total_w > agg_w) {
+        agg_w = total_w;
+      }
+    } else {
+      if (total_w > agg_w) {
+        agg_w = total_w;
+      }
+      if (total_h > agg_h) {
+        agg_h = total_h;
+      }
+    }
+  }
+  if (box->spec_w == AN_SPEC_WRAP) {
+    box->w = agg_w;
+  }
+  if (box->spec_h == AN_SPEC_WRAP) {
+    box->h = agg_h;
+  }
+}
+
+// Position a measured subtree: column stacks children vertically,
+// row stacks them horizontally, any other container puts every
+// child at its origin (plus margins).
+static void an_geo_layout(an_box *box, long x, long y) {
+  size_t i = 0;
+  long cursor = 0;
+  int is_col = 0;
+  int is_row = 0;
+  if (box == NULL) {
+    return;
+  }
+  box->x = x;
+  box->y = y;
+  if (!an_geo_is_container(box)) {
+    return;
+  }
+  is_col = box->type != NULL && strcmp(box->type, "column") == 0;
+  is_row = box->type != NULL && strcmp(box->type, "row") == 0;
+  if (is_col) {
+    cursor = y;
+    for (i = 0; i < box->nchildren; i++) {
+      an_box *child = box->children[i];
+      an_geo_layout(child, x + child->m_left, cursor + child->m_top);
+      cursor += child->m_top + child->h + child->m_bottom;
+    }
+    return;
+  }
+  if (is_row) {
+    cursor = x;
+    for (i = 0; i < box->nchildren; i++) {
+      an_box *child = box->children[i];
+      an_geo_layout(child, cursor + child->m_left, y + child->m_top);
+      cursor += child->m_left + child->w + child->m_right;
+    }
+    return;
+  }
+  for (i = 0; i < box->nchildren; i++) {
+    an_box *child = box->children[i];
+    an_geo_layout(child, x + child->m_left, y + child->m_top);
+  }
+}
+
+void an_layout_apply_geometry(an_box *root, long viewport_w,
+    long viewport_h) {
+  if (root == NULL) {
+    return;
+  }
+  if (viewport_w <= 0) {
+    viewport_w = 390;
+  }
+  if (viewport_h <= 0) {
+    viewport_h = 844;
+  }
+  an_geo_measure(root, viewport_w, viewport_h);
+  an_geo_layout(root, 0, 0);
 }

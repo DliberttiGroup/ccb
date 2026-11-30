@@ -294,7 +294,10 @@ void an_project_assemble(an_analysis *p, an_screen **screens,
   // Declared-beats-derived reconciliation, after all flow files.
   an_reconcile_derived(p, diags);
   // @string resolution, after flow parsing: labels resolve before
-  // the clip check reads them.
+  // the clip check reads them. Label references are collected
+  // before resolution replaces them, and defined names are
+  // recorded on the analysis; the unused check runs later via
+  // ccb_analyze_run_checks, over those two sets.
   if (resources_dir != NULL) {
     an_res_table strings;
     char *spath = NULL;
@@ -305,23 +308,33 @@ void an_project_assemble(an_analysis *p, an_screen **screens,
     free(spath);
     for (si = 0; si < p->nscreens; si++) {
       if (p->screens[si]->root != NULL) {
+        an_res_collect_refs(arena, p->screens[si]->root, p);
+      }
+    }
+    if (strings.count > 0) {
+      p->defined_strings = ccb_arena_alloc(arena,
+        strings.count * sizeof(*p->defined_strings));
+      for (si = 0; si < strings.count; si++) {
+        p->defined_strings[si] =
+          ccb_arena_strdup(arena, strings.items[si].name);
+      }
+      p->ndefined_strings = strings.count;
+    }
+    for (si = 0; si < p->nscreens; si++) {
+      if (p->screens[si]->root != NULL) {
         an_res_resolve_labels(arena, p->screens[si]->root, &strings, diags);
       }
     }
     free(strings.items);
   }
-  // Adopt the diag list BEFORE the checks: an_check_screen_boxes
-  // pushes its diagnostics directly into p->diags, so the analysis
-  // must own the list by then (adopting it after the checks would
-  // discard them).
+  // Adopt the diag list: the checks run after assembly (see
+  // ccb_analyze_run_checks), so the analysis must own the list by
+  // then.
   if (diags != NULL) {
     p->diags = *diags;
     memset(diags, 0, sizeof(*diags));
   } else {
     ccb_diag_list_init(&p->diags);
-  }
-  for (i = 0; i < p->nscreens; i++) {
-    an_check_screen_boxes(p, p->screens[i], &p->diags);
   }
   // The analysis's screen array lives in the arena; the diag list
   // owns malloc'd strings and is freed by an_project_free.

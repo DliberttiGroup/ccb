@@ -95,6 +95,10 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # kotlinc/d8 subprocesses.
     add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 900)
+  elseif(test_name STREQUAL "test_check_cli")
+    # Runs `ccb check` (human + JSON) on three fixture projects;
+    # needs the toolchain, so it skips when the SDK is missing.
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
   else()
     add_test(NAME ${test_name} COMMAND ${test_name})
   endif()
@@ -116,10 +120,10 @@ add_test(NAME fuzz_analyze_flow
 # Test labels: speed (fast/slow) + area. Every test gets exactly one of
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
-# fast counts: config 2, setup 2, pipeline 9, analyze 16, tui 1,
-# misc 6, graph 2 (= 38).
+# fast counts: config 2, setup 2, pipeline 9, analyze 17, tui 1,
+# misc 6, graph 2 (= 39).
 # slow counts: pipeline 5, dexcheck 1, daemon 1, maven 1, modules 1,
-# library 1, native 1 (= 11).
+# library 1, native 1, analyze 1 (= 12).
 set_tests_properties(test_config test_toml
   PROPERTIES LABELS "fast;config")
 set_tests_properties(test_sdk_tools test_setup
@@ -128,7 +132,8 @@ set_tests_properties(test_bundle test_cache test_cache_meta test_d8_heap
   test_manifest_merge test_pipeline_shared test_probes test_resns
   test_resolved
   PROPERTIES LABELS "fast;pipeline")
-set_tests_properties(test_analyze_checks test_analyze_correctness_a
+set_tests_properties(test_analyze_checks test_analyze_check
+  test_analyze_correctness_a
   test_analyze_correctness_b test_analyze_correctness_c test_analyze_diff
   test_analyze_flow test_analyze_handlers test_analyze_lsp
   test_analyze_phase2 test_analyze_project test_analyze_resources
@@ -148,3 +153,4 @@ set_tests_properties(test_maven PROPERTIES LABELS "slow;maven")
 set_tests_properties(test_modules PROPERTIES LABELS "slow;modules")
 set_tests_properties(test_library PROPERTIES LABELS "slow;library")
 set_tests_properties(test_native PROPERTIES LABELS "slow;native")
+set_tests_properties(test_check_cli PROPERTIES LABELS "slow;analyze")

@@ -24,6 +24,7 @@ Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
 | Doc | What it is |
 | --- | --- |
 | [diagnostics.md](diagnostics.md) | Every `CCB-E` / `CCB-P` code and exit code |
+| [check.md](check.md) | `ccb check`: config + toolchain validation and project warnings |
 | [json-protocol.md](json-protocol.md) | `--json` output, `--explain`, `--dry-run` |
 | [modules.md](modules.md) | Library modules in `ccb.toml` |
 | [library.md](library.md) | Standalone library projects: `[library]`, path/Maven consumption, resource namespacing, `check` report |
@@ -103,6 +104,7 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-maven-limits*` | maven.md | Limitations |
 | `*ccb-maven-troubleshooting*` | maven-troubleshooting.md | Troubleshooting |
 | `*ccb-diagnostics*` | diagnostics.md | Diagnostic codes |
+| `*ccb-check*` | check.md | `ccb check` and project warnings |
 | `*ccb-diagnostics-config*` | diagnostics.md | Config |
 | `*ccb-diagnostics-toolchain*` | diagnostics.md | Toolchain |
 | `*ccb-diagnostics-build*` | diagnostics.md | Build |

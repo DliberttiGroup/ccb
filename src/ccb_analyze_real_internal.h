@@ -110,6 +110,8 @@ void an_scan_layout_file(const char *text, size_t len,
     an_strings *strings);
 an_box *an_layout_wireframe(ccb_arena *arena,
     const char *layout_path);
+void an_layout_apply_geometry(an_box *root, long viewport_w,
+    long viewport_h);
 char *an_strip_suffix(const char *name);
 char *an_transform_body(const char *body, size_t len);
 int an_body_has_nav_direct(an_activity *a, size_t start,
