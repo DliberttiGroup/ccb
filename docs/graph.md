@@ -458,13 +458,20 @@ The graph-driven build is proven equivalent to the old driver by:
 2. A real `examples/hello` build before and after the change:
    identical `--explain` run/skip lines and byte-identical APKs
    (reproducible builds: fixed timestamps, deterministic order).
-   Baseline (pre-change binary): APK
-   `9736bbae9c5bfdad383418d96ba8dddf6a10a96a68e7e3ffa809031e42ff5c3f`;
-   the graph-driven build reproduces the same hash.
+   Baseline (pre-change binary, recorded on the VM at
+   `/home/hatch/workspace/ccb`): APK
+   `9736bbae9c5bfdad383418d96ba8dddf6a10a96a68e7e3ffa809031e42ff5c3f`.
+   The hash is environment-dependent — the toolchain embeds
+   absolute paths in intermediates, so a checkout elsewhere
+   hashes differently (CI: two jobs, two different sequential
+   hashes) — and cross-machine byte-identical output is
+   explicitly not guaranteed (docs/reproducibility.md, "Not
+   guaranteed"). It is recorded here, not pinned by a test; the
+   test pins the environment-independent property instead (item 3).
 3. Sequential-vs-parallel equivalence (stage 6): the same clean
    multi-module tree built with `CCB_PARALLEL_MODULES=1` produces
    byte-identical APKs and AARs, and the single-module hello
-   project reproduces its baseline hash under both executors
+   project builds byte-identically under both executors
    (`tests/test_modules.c`).
 
 ## What the graph deliberately does not do

@@ -872,11 +872,16 @@ int main(int argc, char **argv) {
   CHECK(ccb_sha256_file(SINGLE_APK, h2) == CCB_OK);
   CHECK_STR_EQ(h1, h2);
 
-  // Hello baseline (docs/graph.md, Equivalence proof): this
-  // scaffold is byte-identical to examples/hello, so the
-  // sequential clean build reproduces its recorded APK hash.
-  CHECK_STR_EQ(h1,
-    "9736bbae9c5bfdad383418d96ba8dddf6a10a96a68e7e3ffa809031e42ff5c3f");
+  // No absolute baseline pin here: the recorded hello hash
+  // (docs/graph.md, Equivalence proof) was produced on the VM
+  // (/home/hatch/workspace/ccb), and the toolchain embeds
+  // absolute paths in intermediates, so a checkout elsewhere
+  // hashes differently — CI proved it twice over (two jobs, two
+  // different sequential hashes, same assertion). Cross-machine
+  // byte-identical output is explicitly not guaranteed
+  // (docs/reproducibility.md, "Not guaranteed"); the property
+  // this test pins is the environment-independent one: the same
+  // tree builds byte-identically, sequentially and in parallel.
   // Sequential-vs-parallel equivalence (stage 6 (f)) for the
   // single-module project: no module tasks overlap, but the
   // parallel executor (1 worker) must still produce the identical
