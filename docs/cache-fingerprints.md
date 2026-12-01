@@ -444,19 +444,6 @@ fields are not config keys and are not listed.)
 | has_cmake | [cmake] (presence) | none: gate; selects cmake instead of clang for the native task |
 | cmake_lists | [cmake] lists | native |
 | cmake_args | [cmake] args | native |
-| has_preview | [preview] (presence) | none: preview-only, never a build input |
-| preview_styles | [preview] styles | none: preview-only |
-| preview_flow | [preview] flow | none: preview-only |
-| preview_resources | [preview] resources | none: preview-only |
-| preview_layout | [preview] layout | none: preview-only |
-| preview_nav_graph | [preview] nav_graph | none: preview-only |
-| preview_phone_width | [preview] phone_width | none: preview-only |
-| preview_phone_height | [preview] phone_height | none: preview-only |
-| preview_strict | [preview] strict | none: preview-only |
-| preview_gate | [preview] gate | none: the opt-in preview gate can fail a build, but it does not change build outputs |
-| preview_binding_keys | [preview.bindings] | none: preview-only |
-| preview_binding_values | [preview.bindings] | none: preview-only |
-| preview_scenarios | [preview.scenario.<name>] | none: preview-only |
 | modules | [modules.<name>] | indirect: each module's inputs are fingerprinted under module-<name>; the list selects which module tasks run |
 | is_library | [library] (presence) | none: gate; library projects run stages 0–2 only |
 | libraries | [deps.library.<name>] | indirect: each library's inputs are fingerprinted under library-<name>; the list selects which library tasks run |

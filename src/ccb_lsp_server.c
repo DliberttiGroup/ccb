@@ -162,11 +162,14 @@ static int lsp_scan_extra(ccb_lsp_server *s) {
     lsp_extra_add_inputs(&paths, &npaths, &cappaths, layout);
     free(nav);
     free(layout);
-    if (s->cfg->preview_resources != NULL) {
-      char *sp = ccb_path_join(s->cfg->preview_resources,
-        "strings.xml");
-      lsp_str_array_add(&paths, &npaths, &cappaths, sp);
-      free(sp);
+    {
+      char *values = an_values_dir(s->cfg);
+      if (values != NULL) {
+        char *sp = ccb_path_join(values, "strings.xml");
+        lsp_str_array_add(&paths, &npaths, &cappaths, sp);
+        free(sp);
+        free(values);
+      }
     }
     // Real Kotlin inputs: every .kt file under the real source
     // dir, so an added, removed, or modified Activity rebuilds
@@ -302,17 +305,21 @@ int ccb_lsp_scan_disk(ccb_lsp_server *s) {
   // The main set: snapshot + path-level diff. (The watch context's
   // wait is only the run loop's wakeup; this diff is authoritative
   // for which files changed.)
-  if (ccb_watch_snapshot_take(s->config_dir,
-      s->cfg->preview_flow, s->toml_path, &fresh) == CCB_OK) {
-    ccb_watch_snapshot_diff(s->watch_snap, fresh, &changed, &nchanged);
-    for (i = 0; i < nchanged; i++) {
-      if (lsp_mark_changed(s, changed[i])) {
-        dirty = 1;
+  {
+    char *flow = s->cfg != NULL ? an_flow_dir(s->cfg) : NULL;
+    if (ccb_watch_snapshot_take(s->config_dir,
+        flow, s->toml_path, &fresh) == CCB_OK) {
+      ccb_watch_snapshot_diff(s->watch_snap, fresh, &changed, &nchanged);
+      for (i = 0; i < nchanged; i++) {
+        if (lsp_mark_changed(s, changed[i])) {
+          dirty = 1;
+        }
       }
+      ccb_watch_snapshot_free(s->watch_snap);
+      s->watch_snap = fresh;
+      ccb_free_str_array(changed, nchanged);
     }
-    ccb_watch_snapshot_free(s->watch_snap);
-    s->watch_snap = fresh;
-    ccb_free_str_array(changed, nchanged);
+    free(flow);
   }
   if (lsp_scan_extra(s)) {
     dirty = 1;
@@ -400,11 +407,15 @@ ccb_lsp_server *ccb_lsp_open(const char *toml_path,
     }
     free(terr);
   }
-  ccb_watch_begin(s->config_dir,
-    s->cfg->preview_flow, s->toml_path, &s->watch_ctx, &used);
-  CCB_UNUSED(used);
-  ccb_watch_snapshot_take(s->config_dir,
-    s->cfg->preview_flow, s->toml_path, &s->watch_snap);
+  {
+    char *flow = an_flow_dir(s->cfg);
+    ccb_watch_begin(s->config_dir,
+      flow, s->toml_path, &s->watch_ctx, &used);
+    CCB_UNUSED(used);
+    ccb_watch_snapshot_take(s->config_dir,
+      flow, s->toml_path, &s->watch_snap);
+    free(flow);
+  }
   memset(&s->deb, 0, sizeof(s->deb));
   if (ccb_lsp_rebuild(s) < 0) {
     // Unreachable in practice (the first build never reloads the

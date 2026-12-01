@@ -85,15 +85,11 @@ void an_preview_scan_xml(const ccb_config *cfg, ccb_arena *arena,
           break;
         }
       }
-      label = lay_ids[pi] != NULL ?
-        an_binding_lookup(cfg, lay_ids[pi]) : NULL;
-      // Phase 2 fallback: the layout's own android:text names the
-      // button (kept raw here — an "@string/..." reference resolves
-      // with the other component labels later in the load). Only a
-      // button with neither a binding nor a text warns P1019.
-      if (label == NULL) {
-        label = lay_texts[pi];
-      }
+      // The layout's own android:text names the button (kept raw
+      // here — an "@string/..." reference resolves with the other
+      // component labels later in the load). A button with no text
+      // warns P1019.
+      label = lay_texts[pi];
       if (label == NULL) {
         ccb_str msg;
         if (!warned) {
@@ -116,7 +112,7 @@ void an_preview_scan_xml(const ccb_config *cfg, ccb_arena *arena,
           ccb_str_append(&msg, "' (android:onClick '");
           ccb_str_append(&msg, lay_methods[pi]);
           ccb_str_append(&msg,
-            "') has no [preview.bindings] entry; no edge recorded");
+            "') has no label (no android:text); no edge recorded");
           an_diag(diags, "CCB-P1019", msg.buf != NULL ? msg.buf : "",
             NULL, -1);
           ccb_str_free(&msg);
@@ -459,15 +455,18 @@ void an_project_assemble(an_analysis *p, an_screen **screens,
   p->capscreens = p->nscreens;
 }
 
-// Analysis applies to a config with a [preview] section and at
-// least one of flow or real Kotlin sources. A [preview] section
-// with neither is "analysis not applicable".
+// Analysis applies to a config with flow sketches (a flow/
+// directory) or real Kotlin sources. A config with neither is
+// "analysis not applicable".
 int an_preview_applicable(const ccb_config *cfg) {
+  char *flow = NULL;
   char *kdir = NULL;
-  if (cfg == NULL || !cfg->has_preview) {
+  if (cfg == NULL) {
     return 0;
   }
-  if (cfg->preview_flow != NULL) {
+  flow = an_flow_dir(cfg);
+  if (flow != NULL) {
+    free(flow);
     return 1;
   }
   kdir = an_real_kotlin_dir(cfg);

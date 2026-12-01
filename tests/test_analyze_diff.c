@@ -84,18 +84,6 @@ static char *sample_dir(void) {
   return ccb_xstrdup("examples/preview-sample/");
 }
 
-static char *nopreview_dir(void) {
-  static const char *suffixes[] = {
-    "/fixtures/preview/no-preview/",
-    "/../tests/fixtures/preview/no-preview/",
-  };
-  char *out = find_dir(suffixes, 2, "ccb.toml");
-  if (out != NULL) {
-    return out;
-  }
-  return ccb_xstrdup("tests/fixtures/preview/no-preview/");
-}
-
 static char *join2(const char *a, const char *b) {
   ccb_str s;
   char *out = NULL;
@@ -601,11 +589,45 @@ int main(void) {
     free(proj);
   }
 
-  // --- Preview-not-applicable project -> exit 2, not exit 0.
+  // --- Project with no flow sketches and no Kotlin sources ->
+  // exit 2, not exit 0. (The no-preview fixture now has a flow/
+  // dir, so it is applicable; build this one from scratch.)
   {
-    char *ndir = nopreview_dir();
+    char *ndir = join2(scratch, "noflow");
     char *snap = join2(scratch, "snap3");
-    ccb_config *cfg3 = load_cfg(ndir);
+    char *ntoml = join2(ndir, "ccb.toml");
+    char *sdir = join2(ndir, "src");
+    char *mdir = join2(ndir, "src/main");
+    char *man = join2(mdir, "AndroidManifest.xml");
+    const char *toml_text =
+      "ccb_version = 1\n"
+      "\n"
+      "[project]\n"
+      "name = \"no-flow\"\n"
+      "package = \"com.example.no_flow\"\n"
+      "version = \"1.0\"\n"
+      "version_code = 1\n"
+      "min_sdk = 26\n"
+      "target_sdk = 35\n"
+      "compile_sdk = 35\n"
+      "\n"
+      "[paths]\n"
+      "manifest = \"src/main/AndroidManifest.xml\"\n";
+    const char *man_text =
+      "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+      "<manifest xmlns:android="
+      "\"http://schemas.android.com/apk/res/android\"\n"
+      "  package=\"com.example.no_flow\">\n"
+      "  <application android:label=\"no_flow\">\n"
+      "  </application>\n"
+      "</manifest>\n";
+    ccb_config *cfg3 = NULL;
+    mkdir(ndir, 0777);
+    mkdir(sdir, 0777);
+    mkdir(mdir, 0777);
+    CHECK(write_all(ntoml, toml_text, strlen(toml_text)) == 0);
+    CHECK(write_all(man, man_text, strlen(man_text)) == 0);
+    cfg3 = load_cfg(ndir);
     mkdir(snap, 0777);
     CHECK(cfg3 != NULL);
     if (cfg3 != NULL) {
@@ -623,6 +645,10 @@ int main(void) {
     }
     free(snap);
     free(ndir);
+    free(ntoml);
+    free(sdir);
+    free(mdir);
+    free(man);
   }
 
   free(sdir);

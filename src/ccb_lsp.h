@@ -69,7 +69,7 @@ typedef struct ccb_lsp_server ccb_lsp_server;
 // ccb.toml). trace_path selects the trace overlay for the session
 // (NULL for none); an unreadable/malformed trace file fails the
 // open. Builds the initial project. Returns NULL with *err set
-// (malloc'd, caller frees) on failure: no [preview] section,
+// (malloc'd, caller frees) on failure: analysis not applicable,
 // config load failure, trace failure.
 ccb_lsp_server *ccb_lsp_open(const char *toml_path,
   const char *trace_path, char **err);

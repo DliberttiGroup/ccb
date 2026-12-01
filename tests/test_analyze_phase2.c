@@ -173,10 +173,34 @@ static an_edge *find_edge(an_screen *screen, const char *from) {
   return NULL;
 }
 
+// True when the screen has an edge from `from` to `target` whose
+// branch annotation is exactly `branch` (NULL matches an
+// unconditional edge).
+static int has_edge_branch(an_screen *s, const char *from,
+    const char *target, const char *branch) {
+  size_t i = 0;
+  if (s == NULL) {
+    return 0;
+  }
+  for (i = 0; i < s->nedges; i++) {
+    an_edge *e = &s->edges[i];
+    int same_target = (target == NULL && e->target == NULL) ||
+      (target != NULL && e->target != NULL &&
+       strcmp(e->target, target) == 0);
+    int same_branch = (branch == NULL && e->branch == NULL) ||
+      (branch != NULL && e->branch != NULL &&
+       strcmp(e->branch, branch) == 0);
+    if (strcmp(e->from, from) == 0 && same_target && same_branch) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 // Build a scratch real-code project: manifest with MainActivity as
-// the launcher, [paths] kotlin + res, [preview] layout/nav_graph/
-// resources (flow/ too when has_flow). Returns the project dir;
-// tests write the .kt/.xml/flow files into it themselves.
+// the launcher, [paths] kotlin + res (flow/ too when has_flow).
+// Returns the project dir; tests write the .kt/.xml/flow files into
+// it themselves.
 static char *mk_real_proj(int has_flow) {
   char scratch[64];
   ccb_test_tmpdir(scratch, sizeof scratch, "p2");
@@ -257,16 +281,7 @@ static char *mk_real_proj(int has_flow) {
     "[paths]\n"
     "manifest = \"src/main/AndroidManifest.xml\"\n"
     "res = \"src/main/res\"\n"
-    "kotlin = \"src/main/kotlin\"\n"
-    "[preview]\n"
-    "layout = \"src/main/res/layout\"\n"
-    "nav_graph = \"src/main/res/navigation\"\n"
-    "resources = \"src/main/res/values\"\n"
-    "phone_width = 390\n"
-    "phone_height = 844\n");
-  if (has_flow) {
-    ccb_str_append(&s, "flow = \"flow\"\n");
-  }
+    "kotlin = \"src/main/kotlin\"\n");
   write_all(toml, s.buf != NULL ? s.buf : "");
   ccb_str_free(&s);
   free(src);
@@ -618,8 +633,8 @@ int main(void) {
       e = find_edge(main_screen, "Settings");
       CHECK(e != NULL);
       if (e != NULL) {
-        // android:onClick, bound by the layout's own text: no
-        // [preview.bindings] entry was configured.
+        // android:onClick, bound by the layout's own text: flow
+        // sketches carry no bindings of their own.
         CHECK_STR_EQ(e->target, "Settings");
       }
       detail = find_screen(p, "Detail");
@@ -1478,6 +1493,154 @@ int main(void) {
     }
     free(kd);
     free(ld);
+    free(toml);
+    free(proj);
+  }
+  // Bound real listeners keep branch-annotated edges and graph
+  // navigation: a conditional nav and a when nav in findViewById
+  // listeners, plus a navigate(R.id.x) through the nav graph with
+  // a literal argument. Sketch inline onClick lambdas cannot
+  // produce these any more (the declared scan is flat); see
+  // test_analyze_slices23.c.
+  {
+    char *proj = mk_real_proj(0);
+    char *kd = kt_dir(proj);
+    char *ld = layout_dir(proj);
+    char *nd = nav_dir(proj);
+    char *toml = join2(proj, "ccb.toml");
+    an_analysis *p = NULL;
+    an_screen *main_screen = NULL;
+    an_edge *e = NULL;
+    CHECK(proj != NULL);
+    write_joined(kd, "MainActivity.kt",
+      "package com.example.app\n"
+      "\n"
+      "import android.app.Activity\n"
+      "import android.os.Bundle\n"
+      "import android.widget.Button\n"
+      "\n"
+      "class MainActivity : Activity() {\n"
+      "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+      "    super.onCreate(savedInstanceState)\n"
+      "    setContentView(R.layout.activity_main)\n"
+      "    findViewById<Button>(R.id.cond).setOnClickListener {\n"
+      "      if (ready) { nav(\"Detail\") } else { nav(\"Form\") }\n"
+      "    }\n"
+      "    findViewById<Button>(R.id.when_btn).setOnClickListener {\n"
+      "      when (state) { is Loaded -> nav(\"Detail\") else -> nav(\"Form\") }\n"
+      "    }\n"
+      "    findViewById<Button>(R.id.nav_btn).setOnClickListener {\n"
+      "      navController.navigate(R.id.detail, \"note-42\")\n"
+      "    }\n"
+      "  }\n"
+      "}\n");
+    write_joined(kd, "DetailActivity.kt",
+      "package com.example.app\n"
+      "\n"
+      "import android.app.Activity\n"
+      "import android.os.Bundle\n"
+      "\n"
+      "class DetailActivity : Activity() {\n"
+      "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+      "    super.onCreate(savedInstanceState)\n"
+      "    setContentView(R.layout.activity_detail)\n"
+      "  }\n"
+      "}\n");
+    write_joined(kd, "FormActivity.kt",
+      "package com.example.app\n"
+      "\n"
+      "import android.app.Activity\n"
+      "import android.os.Bundle\n"
+      "\n"
+      "class FormActivity : Activity() {\n"
+      "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+      "    super.onCreate(savedInstanceState)\n"
+      "    setContentView(R.layout.activity_form)\n"
+      "  }\n"
+      "}\n");
+    write_joined(kd, "SettingsActivity.kt",
+      "package com.example.app\n"
+      "\n"
+      "import android.app.Activity\n"
+      "import android.os.Bundle\n"
+      "\n"
+      "class SettingsActivity : Activity() {\n"
+      "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+      "    super.onCreate(savedInstanceState)\n"
+      "    setContentView(R.layout.activity_settings)\n"
+      "  }\n"
+      "}\n");
+    write_joined(ld, "activity_main.xml",
+      "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+      "<LinearLayout xmlns:android="
+      "\"http://schemas.android.com/apk/res/android\"\n"
+      "  android:orientation=\"vertical\">\n"
+      "  <Button android:id=\"@+id/cond\" "
+      "android:text=\"Cond\" />\n"
+      "  <Button android:id=\"@+id/when_btn\" "
+      "android:text=\"When\" />\n"
+      "  <Button android:id=\"@+id/nav_btn\" "
+      "android:text=\"Nav\" />\n"
+      "</LinearLayout>\n");
+    write_joined(ld, "activity_detail.xml",
+      "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+      "<LinearLayout xmlns:android="
+      "\"http://schemas.android.com/apk/res/android\"\n"
+      "  android:orientation=\"vertical\">\n"
+      "</LinearLayout>\n");
+    write_joined(ld, "activity_form.xml",
+      "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+      "<LinearLayout xmlns:android="
+      "\"http://schemas.android.com/apk/res/android\"\n"
+      "  android:orientation=\"vertical\">\n"
+      "</LinearLayout>\n");
+    write_joined(ld, "activity_settings.xml",
+      "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+      "<LinearLayout xmlns:android="
+      "\"http://schemas.android.com/apk/res/android\"\n"
+      "  android:orientation=\"vertical\">\n"
+      "</LinearLayout>\n");
+    CHECK(write_joined(nd, "nav_graph.xml",
+      "<navigation "
+      "xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
+      "  <fragment android:id=\"@+id/detail\" "
+      "android:name=\"com.example.DetailActivity\" />\n"
+      "  <fragment android:id=\"@+id/form\" "
+      "android:name=\"com.example.FormActivity\" />\n"
+      "</navigation>\n") == 0);
+    p = load_project(toml);
+    CHECK(p != NULL);
+    if (p != NULL) {
+      (void)an_project_diagnose(p);
+      CHECK(p->nscreens == 4);
+      main_screen = find_screen(p, "Main");
+      CHECK(main_screen != NULL);
+      if (main_screen != NULL) {
+        CHECK(has_edge_branch(main_screen, "Cond", "Detail",
+          "if ready: then"));
+        CHECK(has_edge_branch(main_screen, "Cond", "Form",
+          "if ready: else"));
+        CHECK(has_edge_branch(main_screen, "When", "Detail",
+          "when state: is Loaded"));
+        CHECK(has_edge_branch(main_screen, "When", "Form",
+          "when state: else"));
+        e = find_edge(main_screen, "Nav");
+        CHECK(e != NULL);
+        if (e != NULL) {
+          CHECK(e->target != NULL &&
+            strcmp(e->target, "DetailActivity") == 0);
+          CHECK(e->nargs == 1);
+          CHECK(e->args != NULL && e->args[0] != NULL &&
+            strcmp(e->args[0], "note-42") == 0);
+        }
+      }
+      CHECK(diag_count(p, "CCB-P1019") == 0);
+      CHECK(diag_count(p, "CCB-P1025") == 0);
+      an_project_free(p);
+    }
+    free(kd);
+    free(ld);
+    free(nd);
     free(toml);
     free(proj);
   }

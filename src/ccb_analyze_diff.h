@@ -9,11 +9,12 @@
 //   0 = snapshot identical to the current dump
 //   1 = differences found (different, missing, or stale files)
 //   2 = usage/config error: unreadable snapshot directory, a project
-//       with no usable [preview] section (a diff needs something to
-//       compare against, so not-applicable is exit 2 here), or an
-//       unknown --screen name. Diagnostics for exit 2 go to err_out;
-//       warnings about individual unreadable snapshot files go to
-//       err_out too but keep the result at 1, never a crash.
+//       with no flow sketches and no Kotlin sources (a diff needs
+//       something to compare against, so not-applicable is exit 2
+//       here), or an unknown --screen name. Diagnostics for exit 2 go
+//       to err_out; warnings about individual unreadable snapshot
+//       files go to err_out too but keep the result at 1, never a
+//       crash.
 // Ownership: out and err_out are caller-initialized ccb_str values
 // (fresh/empty); this function appends to them and never frees them.
 // out carries the report: the human report, or, when json is nonzero,

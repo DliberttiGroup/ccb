@@ -414,7 +414,7 @@ static void an_warn_unbound(an_parser *p, const char *receiver) {
   ccb_str_init(&msg);
   ccb_str_append(&msg, "handler found, button not bound: click handler for '");
   ccb_str_append(&msg, receiver);
-  ccb_str_append(&msg, "' has no [preview.bindings] entry; no edge recorded");
+  ccb_str_append(&msg, "' is not bound to any button; no edge recorded");
   an_flow_diag(p, "CCB-P1019", msg.buf != NULL ? msg.buf : "", an_cur_line(p));
   ccb_str_free(&msg);
 }

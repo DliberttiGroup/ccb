@@ -102,6 +102,59 @@ int main(void) {
     ccb_diag_list_free(&diags);
   }
 
+  // The removed [preview] section is rejected: the table itself and
+  // any subtable fail with CCB-E1017 naming the table. The same
+  // config without it loads fine.
+  {
+    const char *base =
+      "ccb_version = 1\n"
+      "[project]\n"
+      "name = \"x\"\n"
+      "package = \"com.x\"\n"
+      "version = \"1.0\"\n"
+      "min_sdk = 26\n"
+      "target_sdk = 35\n"
+      "compile_sdk = 35\n"
+      "[paths]\n"
+      "manifest = \"src/main/AndroidManifest.xml\"\n";
+    const char *tables[3] = {
+      "[preview]\nflow = \"flow\"\n",
+      "[preview.bindings]\nopenButton = \"Open note\"\n",
+      "[preview.scenario.loaded]\nbranches = \"x\"\n",
+    };
+    const char *names[3] = {
+      "'[preview]'", "'[preview.bindings]'", "'[preview.scenario.loaded]'",
+    };
+    CHECK(ccb_mkdir_p(B("noprev/src/main")) == CCB_OK);
+    CHECK(ccb_write_file(B("noprev/src/main/AndroidManifest.xml"), "<manifest/>", 11) == CCB_OK);
+    for (size_t i = 0; i < 3; i++) {
+      ccb_str toml;
+      ccb_str_init(&toml);
+      ccb_str_append(&toml, base);
+      ccb_str_append(&toml, tables[i]);
+      CHECK(ccb_write_file(B("noprev/ccb.toml"), toml.buf, toml.len) == CCB_OK);
+      ccb_str_free(&toml);
+      ccb_diag_list diags;
+      ccb_diag_list_init(&diags);
+      ccb_config *c = NULL;
+      CHECK(ccb_config_load(B("noprev/ccb.toml"), NULL, &c, &diags) == CCB_ERR_CONFIG);
+      CHECK(c == NULL);
+      CHECK(has_code(&diags, "CCB-E1017"));
+      CHECK(diags.count == 1);
+      CHECK(strstr(diags.items[0].message, names[i]) != NULL);
+      ccb_diag_list_free(&diags);
+    }
+    CHECK(ccb_write_file(B("noprev/ccb.toml"), base, strlen(base)) == CCB_OK);
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    ccb_config *c = NULL;
+    CHECK(ccb_config_load(B("noprev/ccb.toml"), NULL, &c, &diags) == CCB_OK);
+    CHECK(c != NULL);
+    CHECK(diags.count == 0);
+    ccb_config_free(c);
+    ccb_diag_list_free(&diags);
+  }
+
   // Release section requires all four fields; minify requires release.
   {
     const char *rel =

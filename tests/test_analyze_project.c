@@ -64,7 +64,7 @@ static char *read_sample_toml(void) {
 }
 
 // The sample toml path itself (for ccb_config_load, which resolves
-// preview dirs relative to the toml's directory).
+// relative paths against the toml's directory).
 static char *sample_toml_path(void) {
   static const char *suffixes[] = {
     "/../examples/preview-sample/",
@@ -265,7 +265,8 @@ int main(void) {
     CHECK(text != NULL);
     free(text);
   }
-  // --- No usable [preview] section is a config error from load.
+  // --- A project without a [preview] section loads fine: the flow
+  // sketch at <project>/flow is found by convention.
   {
     char *toml = fixture_toml_path("no-preview");
     ccb_diag_list diags;
@@ -275,8 +276,10 @@ int main(void) {
     CHECK(ccb_config_load(toml, NULL, &cfg, &diags) == CCB_OK);
     ccb_diag_list_free(&diags);
     if (cfg != NULL) {
-      CHECK(an_project_load(cfg, NULL, &p) == CCB_ERR_CONFIG);
-      CHECK(p == NULL);
+      CHECK(an_project_load(cfg, NULL, &p) == CCB_OK);
+      CHECK(p != NULL);
+      CHECK(ccb_analyze_find_screen(p, "Home") != NULL);
+      an_project_free(p);
       ccb_config_free(cfg);
     }
     free(toml);

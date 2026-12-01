@@ -7,9 +7,6 @@ Form
 Home (entry)
   -> unknown via "Dynamic"
   -> Detail via "Go"
-  -> Detail via "Helper nav"
-  -> Form via "Cross file"
-  -> Form via "Var ref"
   -> Detail via "Open detail"
   -> Settings via "Share"
 Settings

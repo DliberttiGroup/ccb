@@ -11,28 +11,10 @@
 #include "ccb_analyze.h"
 #include "ccb_str.h"
 #include <stdio.h>
-#include <dirent.h>
-#include <fcntl.h>
-#include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 // ---------- helpers ----------
-
-static char *test_dir(void) {
-  const char *f = __FILE__;
-  const char *slash = strrchr(f, '/');
-  size_t n = 0;
-  char *out = NULL;
-  if (slash == NULL) {
-    return ccb_xstrdup(".");
-  }
-  n = (size_t)(slash - f);
-  out = ccb_xmalloc(n + 1);
-  memcpy(out, f, n);
-  out[n] = '\0';
-  return out;
-}
 
 static char *join2(const char *a, const char *b) {
   ccb_str s;
@@ -75,50 +57,6 @@ static void mkdir_joined(const char *dir, const char *name) {
   mkdir_one(path);
   free(path);
 }
-
-// Recursively copy a directory tree, skipping build/ output dirs.
-static int copy_tree(const char *src, const char *dst) {
-  DIR *d = opendir(src);
-  struct dirent *e = NULL;
-  if (d == NULL) {
-    return -1;
-  }
-  mkdir_one(dst);
-  while ((e = readdir(d)) != NULL) {
-    char *sp = NULL;
-    char *dp = NULL;
-    struct stat st;
-    int rc = 0;
-    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0 ||
-        strcmp(e->d_name, "build") == 0) {
-      continue;
-    }
-    sp = join2(src, e->d_name);
-    dp = join2(dst, e->d_name);
-    if (stat(sp, &st) != 0) {
-      free(sp);
-      free(dp);
-      closedir(d);
-      return -1;
-    }
-    if (S_ISDIR(st.st_mode)) {
-      rc = copy_tree(sp, dp);
-    } else {
-      char *text = ccb_test_try_read(sp);
-      rc = text == NULL ? -1 : write_all(dp, text);
-      free(text);
-    }
-    free(sp);
-    free(dp);
-    if (rc != 0) {
-      closedir(d);
-      return -1;
-    }
-  }
-  closedir(d);
-  return 0;
-}
-
 
 static an_analysis *load_project(const char *toml_path) {
   ccb_diag_list diags;
@@ -196,53 +134,6 @@ static an_edge *find_edge(an_screen *screen, const char *from) {
   return NULL;
 }
 
-// Strip the explicit layout = / nav_graph = lines from a ccb.toml,
-// leaving every other line untouched.
-static int strip_layout_nav_keys(const char *toml_path) {
-  char *text = ccb_test_try_read(toml_path);
-  ccb_str out;
-  const char *cur = NULL;
-  if (text == NULL) {
-    return -1;
-  }
-  ccb_str_init(&out);
-  cur = text;
-  while (*cur != '\0') {
-    const char *nl = strchr(cur, '\n');
-    size_t len = nl != NULL ? (size_t)(nl - cur) + 1 : strlen(cur);
-    if (strncmp(cur, "layout =", 8) != 0 &&
-        strncmp(cur, "nav_graph =", 12) != 0) {
-      ccb_str_append_n(&out, cur, len);
-    }
-    cur += len;
-  }
-  free(text);
-  if (write_all(toml_path, out.buf != NULL ? out.buf : "") != 0) {
-    ccb_str_free(&out);
-    return -1;
-  }
-  ccb_str_free(&out);
-  return 0;
-}
-
-static char *p1_dir(void) {
-  char *td = test_dir();
-  char *cand = join2(td, "../examples/real-world/p1-notes");
-  struct stat st;
-  if (stat(cand, &st) == 0 && S_ISDIR(st.st_mode)) {
-    free(td);
-    return cand;
-  }
-  free(cand);
-  free(td);
-  cand = ccb_xstrdup("examples/real-world/p1-notes");
-  if (stat(cand, &st) == 0 && S_ISDIR(st.st_mode)) {
-    return cand;
-  }
-  free(cand);
-  return NULL;
-}
-
 int main(void) {
   // (1) Fallback existence checks on the path functions directly.
   {
@@ -252,7 +143,6 @@ int main(void) {
     char *layout = NULL;
     char *nav = NULL;
     char *values = NULL;
-    char *res_layout = NULL;
     ccb_config cfg;
     char *p = NULL;
     res = join2(dir, "res");
@@ -263,51 +153,57 @@ int main(void) {
     mkdir_one(layout);
     mkdir_one(nav);
     mkdir_one(values);
-    // Values-dir resources + set res: res wins.
+    // Res set: layout and nav found under it, values derived.
     memset(&cfg, 0, sizeof(cfg));
     cfg.res = res;
-    cfg.preview_resources = values;
     p = an_preview_layout_path(&cfg);
     CHECK(p != NULL && strcmp(p, layout) == 0);
     free(p);
     p = an_preview_nav_path(&cfg);
     CHECK(p != NULL && strcmp(p, nav) == 0);
     free(p);
-    // Resources as the res root, res unset: resources wins.
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.preview_resources = res;
-    p = an_preview_layout_path(&cfg);
-    CHECK(p != NULL && strcmp(p, layout) == 0);
+    p = an_values_dir(&cfg);
+    CHECK(p != NULL && strcmp(p, values) == 0);
     free(p);
-    p = an_preview_nav_path(&cfg);
-    CHECK(p != NULL && strcmp(p, nav) == 0);
-    free(p);
-    // Res root present but layout missing there: fall through to
-    // the resources layout dir (here: a second res root).
-    res_layout = join2(values, "layout");
-    mkdir_one(res_layout);
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.res = res;
-    cfg.preview_resources = values;
-    p = an_preview_layout_path(&cfg);
-    CHECK(p != NULL && strcmp(p, layout) == 0);
-    free(p);
-    // Explicit key is strict: returned as-is, even nonexistent.
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.preview_layout = "no/such/layout";
-    cfg.res = res;
-    p = an_preview_layout_path(&cfg);
-    CHECK(p != NULL && strcmp(p, "no/such/layout") == 0);
-    free(p);
+    // Layout missing: layout NULL, nav still found.
+    {
+      char *res2 = join2(dir, "res2");
+      char *nav2 = join2(res2, "navigation");
+      mkdir_one(res2);
+      mkdir_one(nav2);
+      memset(&cfg, 0, sizeof(cfg));
+      cfg.res = res2;
+      CHECK(an_preview_layout_path(&cfg) == NULL);
+      p = an_preview_nav_path(&cfg);
+      CHECK(p != NULL && strcmp(p, nav2) == 0);
+      free(p);
+      free(res2);
+      free(nav2);
+    }
+    // Navigation missing: nav NULL, layout still found.
+    {
+      char *res3 = join2(dir, "res3");
+      char *layout3 = join2(res3, "layout");
+      mkdir_one(res3);
+      mkdir_one(layout3);
+      memset(&cfg, 0, sizeof(cfg));
+      cfg.res = res3;
+      p = an_preview_layout_path(&cfg);
+      CHECK(p != NULL && strcmp(p, layout3) == 0);
+      free(p);
+      CHECK(an_preview_nav_path(&cfg) == NULL);
+      free(res3);
+      free(layout3);
+    }
     // Nothing configured: NULL.
     memset(&cfg, 0, sizeof(cfg));
     CHECK(an_preview_layout_path(&cfg) == NULL);
     CHECK(an_preview_nav_path(&cfg) == NULL);
+    CHECK(an_values_dir(&cfg) == NULL);
     free(res);
     free(layout);
     free(nav);
     free(values);
-    free(res_layout);
   }
 
   // (2) Package-aware normalization and suffix-aware matching.
@@ -342,33 +238,40 @@ int main(void) {
   }
 
   // (3) Graph nodes, fully qualified destinations, manifest
-  // exemption, and P1005 still firing for a true unknown.
+  // exemption, and P1005 still firing for a true unknown — as a
+  // real-code project: navigate() only resolves through bound
+  // real listeners now.
   {
     char scratch[64];
     ccb_test_tmpdir(scratch, sizeof scratch, "ca");
     char *proj = NULL;
     char *toml = NULL;
-    char *flowdir = NULL;
-    char *stylesdir = NULL;
+    char *layoutdir = NULL;
     char *navdir = NULL;
     char *srcdir = NULL;
+    char *ktdir = NULL;
+    char *pkgdir = NULL;
     an_analysis *p = NULL;
-    an_screen *home = NULL;
+    an_screen *main_screen = NULL;
     an_screen *extra = NULL;
     an_edge *e = NULL;
     long errors = 0;
     proj = join2(scratch, "proj");
-    flowdir = join2(proj, "flow");
-    stylesdir = join2(proj, "styles");
+    layoutdir = join2(proj, "res/layout");
     navdir = join2(proj, "res/navigation");
     srcdir = join2(proj, "src/main");
+    ktdir = join2(proj, "src/main/kotlin");
+    pkgdir = join2(ktdir, "com/example/app");
     mkdir_one(proj);
-    mkdir_one(flowdir);
-    mkdir_one(stylesdir);
     mkdir_joined(proj, "res");
+    mkdir_one(layoutdir);
     mkdir_one(navdir);
     mkdir_joined(proj, "src");
     mkdir_one(srcdir);
+    mkdir_one(ktdir);
+    mkdir_joined(ktdir, "com");
+    mkdir_joined(ktdir, "com/example");
+    mkdir_one(pkgdir);
     toml = join2(proj, "ccb.toml");
     CHECK(write_all(toml,
       "ccb_version = 1\n"
@@ -380,36 +283,55 @@ int main(void) {
       "min_sdk = 26\n"
       "target_sdk = 35\n"
       "compile_sdk = 35\n"
-      "[preview]\n"
-      "styles = \"styles\"\n"
-      "flow = \"flow\"\n"
-      "nav_graph = \"res/navigation\"\n"
-      "phone_width = 390\n"
-      "phone_height = 844\n"
-      "[preview.bindings]\n"
-      "bButton = \"Go extra\"\n"
-      "cButton = \"Go fq\"\n"
       "[paths]\n"
+      "res = \"res\"\n"
+      "kotlin = \"src/main/kotlin\"\n"
       "manifest = \"src/main/AndroidManifest.xml\"\n") == 0);
-    CHECK(write_joined(flowdir, "Home.kt",
-      "fun Home() {\n"
-      "  Column {\n"
-      "    Button(\"Open\", onClick = { nav(\"DetailActivity\") })\n"
-      "    Button(\"Main\", onClick = { nav(\"MainActivity\") })\n"
-      "    Button(\"Bad\", onClick = { nav(\"Nope\") })\n"
-      "    Button(\"Go extra\")\n"
-      "    Button(\"Go fq\")\n"
+    CHECK(write_joined(pkgdir, "MainActivity.kt",
+      "package com.example.app\n"
+      "import android.app.Activity\n"
+      "import android.os.Bundle\n"
+      "import android.widget.Button\n"
+      "class MainActivity : Activity() {\n"
+      "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+      "    super.onCreate(savedInstanceState)\n"
+      "    setContentView(R.layout.activity_main)\n"
+      "    findViewById<Button>(R.id.open_button).setOnClickListener { nav(\"DetailActivity\") }\n"
+      "    findViewById<Button>(R.id.main_button).setOnClickListener { nav(\"MainActivity\") }\n"
+      "    findViewById<Button>(R.id.bad_button).setOnClickListener { nav(\"Nope\") }\n"
+      "    findViewById<Button>(R.id.extra_button).setOnClickListener { navController.navigate(R.id.extra) }\n"
+      "    findViewById<Button>(R.id.fq_button).setOnClickListener { navController.navigate(R.id.fq) }\n"
       "  }\n"
-      "  bButton.setOnClickListener {\n"
-      "    navController.navigate(R.id.extra)\n"
-      "  }\n"
-      "  cButton.setOnClickListener {\n"
-      "    navController.navigate(R.id.fq)\n"
-      "  }\n"
-      "}\n"
-      "fun Detail() {\n"
-      "  Column { Text(\"Detail\") }\n"
       "}\n") == 0);
+    CHECK(write_joined(pkgdir, "DetailActivity.kt",
+      "package com.example.app\n"
+      "import android.app.Activity\n"
+      "import android.os.Bundle\n"
+      "class DetailActivity : Activity() {\n"
+      "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+      "    super.onCreate(savedInstanceState)\n"
+      "    setContentView(R.layout.activity_detail)\n"
+      "  }\n"
+      "}\n") == 0);
+    CHECK(write_joined(layoutdir, "activity_main.xml",
+      "<LinearLayout "
+      "xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
+      "  <Button android:id=\"@+id/open_button\" "
+      "android:text=\"Open\" />\n"
+      "  <Button android:id=\"@+id/main_button\" "
+      "android:text=\"Main\" />\n"
+      "  <Button android:id=\"@+id/bad_button\" "
+      "android:text=\"Bad\" />\n"
+      "  <Button android:id=\"@+id/extra_button\" "
+      "android:text=\"Go extra\" />\n"
+      "  <Button android:id=\"@+id/fq_button\" "
+      "android:text=\"Go fq\" />\n"
+      "</LinearLayout>\n") == 0);
+    CHECK(write_joined(layoutdir, "activity_detail.xml",
+      "<LinearLayout "
+      "xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
+      "  <TextView android:text=\"Detail\" />\n"
+      "</LinearLayout>\n") == 0);
     CHECK(write_joined(navdir, "nav_graph.xml",
       "<navigation "
       "xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
@@ -423,19 +345,22 @@ int main(void) {
       "xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
       "  package=\"com.example.app\">\n"
       "  <application>\n"
-      "    <activity android:name=\".MainActivity\" />\n"
+      "    <activity android:name=\".MainActivity\">\n"
+      "      <intent-filter>\n"
+      "        <action android:name=\"android.intent.action.MAIN\" />\n"
+      "        <category android:name=\"android.intent.category.LAUNCHER\" />\n"
+      "      </intent-filter>\n"
+      "    </activity>\n"
       "    <activity android:name=\".DetailActivity\" />\n"
       "  </application>\n"
       "</manifest>\n") == 0);
-    CHECK(write_joined(stylesdir, "common.css",
-      "screen { padding: 0px; }\n") == 0);
     p = load_project(toml);
     CHECK(p != NULL);
     if (p != NULL) {
       ccb_str tree;
       ccb_str json;
       errors = an_project_diagnose(p);
-      // Home + Detail + one node for Extra; the fq destination
+      // Main + Detail + one node for Extra; the fq destination
       // matches the Detail screen and adds no node, and the
       // manifest MainActivity adds no node either.
       CHECK(p->nscreens == 3);
@@ -453,15 +378,15 @@ int main(void) {
       // unreachable warning: every screen is reachable.
       CHECK(diag_count(p, "CCB-P1007") == 0);
       CHECK(diag_count(p, "CCB-P1006") == 0);
-      home = find_screen(p, "Home");
-      CHECK(home != NULL);
-      e = find_edge(home, "Open");
+      main_screen = find_screen(p, "Main");
+      CHECK(main_screen != NULL);
+      e = find_edge(main_screen, "Open");
       CHECK(e != NULL && e->target != NULL &&
         strcmp(e->target, "DetailActivity") == 0);
-      e = find_edge(home, "Go extra");
+      e = find_edge(main_screen, "Go extra");
       CHECK(e != NULL && e->target != NULL &&
         strcmp(e->target, "Extra") == 0);
-      e = find_edge(home, "Go fq");
+      e = find_edge(main_screen, "Go fq");
       CHECK(e != NULL && e->target != NULL &&
         strcmp(e->target, "DetailActivity") == 0);
       ccb_str_init(&tree);
@@ -477,14 +402,14 @@ int main(void) {
     }
     free(proj);
     free(toml);
-    free(flowdir);
-    free(stylesdir);
+    free(layoutdir);
     free(navdir);
     free(srcdir);
+    free(ktdir);
+    free(pkgdir);
   }
 
-  // (4) Fallback discovery end-to-end: values-dir resources plus
-  // a set res root, with no layout/nav_graph keys, must still
+  // (4) Fallback discovery end-to-end: a set res root must still
   // find the layout onClick and the nav-graph destination.
   {
     char scratch[64];
@@ -528,26 +453,15 @@ int main(void) {
       "min_sdk = 26\n"
       "target_sdk = 35\n"
       "compile_sdk = 35\n"
-      "[preview]\n"
-      "styles = \"styles\"\n"
-      "flow = \"flow\"\n"
-      "resources = \"res/values\"\n"
-      "phone_width = 390\n"
-      "phone_height = 844\n"
-      "[preview.bindings]\n"
-      "detailButton = \"Open detail\"\n"
-      "gButton = \"Graph\"\n"
       "[paths]\n"
       "res = \"res\"\n"
       "manifest = \"src/main/AndroidManifest.xml\"\n") == 0);
     CHECK(write_joined(flowdir, "Home.kt",
       "fun Home() {\n"
       "  Column { Button(\"Open detail\") Button(\"Graph\") }\n"
-      "  gButton.setOnClickListener {\n"
-      "    navController.navigate(R.id.detail)\n"
-      "  }\n"
       "}\n"
       "fun openDetail(v: View) { nav(\"Detail\") }\n"
+      "fun openGraph(v: View) { navController.navigate(R.id.detail) }\n"
       "fun Detail() {\n"
       "  Column { Text(\"Detail\") }\n"
       "}\n") == 0);
@@ -555,7 +469,9 @@ int main(void) {
       "<LinearLayout "
       "xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
       "  <Button android:id=\"@+id/detailButton\" "
-      "android:onClick=\"openDetail\" />\n"
+      "android:onClick=\"openDetail\" android:text=\"Open detail\" />\n"
+      "  <Button android:id=\"@+id/gButton\" "
+      "android:onClick=\"openGraph\" android:text=\"Graph\" />\n"
       "</LinearLayout>\n") == 0);
     CHECK(write_joined(navdir, "nav_graph.xml",
       "<navigation "
@@ -597,68 +513,6 @@ int main(void) {
     free(navdir);
     free(valuesdir);
     free(srcdir);
-  }
-
-  // (5) P1 repro, as a test: the pristine project and the same
-  // project with only the layout + nav_graph keys stripped must
-  // produce the same tree, with no P1005 and no errors.
-  {
-    char *p1 = p1_dir();
-    char *p1_toml = NULL;
-    char scratch[64];
-    ccb_test_tmpdir(scratch, sizeof scratch, "ca");
-    char *copy = NULL;
-    char *copy_toml = NULL;
-    an_analysis *pa = NULL;
-    an_analysis *pb = NULL;
-    ccb_str json_a;
-    ccb_str json_b;
-    long errors_a = 0;
-    long errors_b = 0;
-    CHECK(p1 != NULL);
-    if (p1 != NULL) {
-      p1_toml = join2(p1, "ccb.toml");
-      copy = join2(scratch, "p1");
-      copy_toml = join2(copy, "ccb.toml");
-      CHECK(copy_tree(p1, copy) == 0);
-      pa = load_project(p1_toml);
-      CHECK(pa != NULL);
-      if (pa != NULL) {
-        errors_a = an_project_diagnose(pa);
-        CHECK(pa->nscreens == 4);
-        CHECK(errors_a == 0);
-        CHECK(diag_count(pa, "CCB-P1005") == 0);
-        ccb_str_init(&json_a);
-        an_project_json(&json_a, pa);
-      } else {
-        ccb_str_init(&json_a);
-      }
-      CHECK(strip_layout_nav_keys(copy_toml) == 0);
-      pb = load_project(copy_toml);
-      CHECK(pb != NULL);
-      if (pb != NULL) {
-        errors_b = an_project_diagnose(pb);
-        CHECK(pb->nscreens == 4);
-        CHECK(errors_b == 0);
-        CHECK(diag_count(pb, "CCB-P1005") == 0);
-        ccb_str_init(&json_b);
-        an_project_json(&json_b, pb);
-      } else {
-        ccb_str_init(&json_b);
-      }
-      if (pa != NULL && pb != NULL) {
-        CHECK(json_a.buf != NULL && json_b.buf != NULL &&
-          strcmp(json_a.buf, json_b.buf) == 0);
-        an_project_free(pa);
-        an_project_free(pb);
-      }
-      ccb_str_free(&json_a);
-      ccb_str_free(&json_b);
-      free(p1_toml);
-      free(copy);
-      free(copy_toml);
-    }
-    free(p1);
   }
 
   TEST_MAIN_END();

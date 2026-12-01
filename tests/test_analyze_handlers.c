@@ -1,11 +1,12 @@
-// Tests for Slice 1 click-handler edges (docs/preview.md): listener
-// lambdas (trailing and parenthesized), onClick assignments, named
-// handlers via direct :: references, and startActivity class
-// literals, bound through [preview.bindings]. Each unknown case
-// asserts an unknown edge or the unbound warning, never a guessed
-// destination. The checked-in fixture lives under
+// Tests for Slice 1 click-handler edges (docs/preview.md): inline
+// onClick lambdas, named handlers via a helper call, and
+// startActivity class literals. Identifier receivers
+// (setOnClickListener / onClick assignment) have no binding table
+// any more, so they warn CCB-P1019 and record no edge. Each unknown
+// case asserts an unknown edge or the unbound warning, never a
+// guessed destination. The checked-in fixture lives under
 // tests/fixtures/preview/handlers/; the remaining cases use scratch
-// projects (mkdtemp) so every binding variation is self-contained.
+// projects (mkdtemp) so every handler variation is self-contained.
 // All paths derive from __FILE__ for the fixture; scratch tests
 // never depend on the working dir.
 #include "ccb_common.h"
@@ -191,10 +192,9 @@ static int has_edge_from(an_screen *s, const char *from) {
   return 0;
 }
 
-// Build a scratch project: flow text plus an optional
-// [preview.bindings] body (NULL means no bindings table). Returns
-// the malloc'd project dir, or NULL.
-static char *make_scratch(const char *flow, const char *bindings) {
+// Build a scratch project: flow text only. Returns the malloc'd
+// project dir, or NULL.
+static char *make_scratch(const char *flow) {
   char buf[64];
   ccb_test_tmpdir(buf, sizeof buf, "hand");
   char *sub = NULL;
@@ -224,16 +224,6 @@ static char *make_scratch(const char *flow, const char *bindings) {
     "min_sdk = 26\n"
     "target_sdk = 35\n"
     "compile_sdk = 35\n"
-    "[preview]\n"
-    "styles = \"styles\"\n"
-    "flow = \"flow\"\n"
-    "phone_width = 390\n"
-    "phone_height = 844\n");
-  if (bindings != NULL) {
-    ccb_str_append(&toml, "[preview.bindings]\n");
-    ccb_str_append(&toml, bindings);
-  }
-  ccb_str_append(&toml,
     "[paths]\n"
     "manifest = \"src/main/AndroidManifest.xml\"\n");
   path = join2(dir, "ccb.toml");
@@ -279,9 +269,10 @@ static const char *k_targets =
   "fun Form() { Column { Text(\"Form\") } }\n";
 
 int main(void) {
-  // --- Checked-in fixture: trailing lambda, onClick assignment,
-  // named handler, startActivity class literal, unbound handler.
-  // The named handler fun is NOT a screen.
+  // --- Checked-in fixture: inline onClick lambdas for the
+  // declared edges, identifier handlers (unbound now: no binding
+  // table) for the named handler, the startActivity literal, and
+  // the stray receiver. The named handler fun is NOT a screen.
   {
     char *toml = fixture_toml_path();
     an_analysis *p = load_project(toml);
@@ -298,15 +289,15 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       if (home != NULL) {
-        CHECK(home->nedges == 4);
+        CHECK(home->nedges == 2);
         CHECK(has_edge(home, "Open note", "Detail"));
         CHECK(has_edge(home, "Detail button", "Form"));
-        CHECK(has_edge(home, "Named button", "Form"));
-        CHECK(has_edge(home, "Activity button", "DetailActivity"));
         CHECK(!has_edge_from(home, "strayButton"));
       }
-      // One unbound-handler warning, naming the receiver.
-      CHECK(diag_count(p, "CCB-P1019") == 1);
+      // Three unbound-handler warnings, one per receiver.
+      CHECK(diag_count(p, "CCB-P1019") == 3);
+      CHECK(diag_message_contains(p, "CCB-P1019", "namedButton"));
+      CHECK(diag_message_contains(p, "CCB-P1019", "activityButton"));
       CHECK(diag_message_contains(p, "CCB-P1019", "strayButton"));
       // Derived edges render exactly like declared ones: the tree
       // line and the JSON edge carry no derived marker.
@@ -323,8 +314,7 @@ int main(void) {
     }
     free(toml);
   }
-  // --- CCB-P1019 stays a warning, never an error (strict mode
-  // is gone with the renderer; the code is a warning always).
+  // --- CCB-P1019 stays a warning, never an error.
   {
     char *toml = fixture_toml_path();
     an_analysis *p = load_project(toml);
@@ -333,7 +323,7 @@ int main(void) {
     if (p != NULL) {
       errors = an_project_diagnose(p);
       CHECK(errors == 0);
-      CHECK(diag_count(p, "CCB-P1019") == 1);
+      CHECK(diag_count(p, "CCB-P1019") == 3);
       CHECK(an_diag_is_error("CCB-P1019") == 0);
       CHECK(an_diag_is_error("CCB-P1020") == 0);
       an_project_free(p);
@@ -342,16 +332,15 @@ int main(void) {
   }
   // --- (b) Parenthesized listener form, plus a chained receiver
   // (binding.views.openButton resolves to the last identifier).
+  // No binding table exists any more, so both attachments are
+  // unbound: one P1019, deduped by (screen, receiver), no edges.
   {
     char *dir = make_scratch(
       "fun Home() {\n"
       "  Column { Button(\"Open note\") Button(\"Chained\") }\n"
       "  openButton.setOnClickListener({ nav(\"Detail\") })\n"
       "  views.openButton.setOnClickListener { nav(\"Form\") }\n"
-      "}\n",
-      "openButton = \"Open note\"\n");
-    // The chained attachment reuses the same receiver key, so both
-    // edges share the bound label; add the target screens.
+      "}\n");
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -371,10 +360,10 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       if (home != NULL) {
-        CHECK(has_edge(home, "Open note", "Detail"));
-        CHECK(has_edge(home, "Open note", "Form"));
+        CHECK(home->nedges == 0);
       }
-      CHECK(diag_count(p, "CCB-P1019") == 0);
+      CHECK(diag_count(p, "CCB-P1019") == 1);
+      CHECK(diag_message_contains(p, "CCB-P1019", "openButton"));
       an_project_free(p);
     }
     free(dir);
@@ -383,10 +372,8 @@ int main(void) {
   {
     char *dir = make_scratch(
       "fun Home() {\n"
-      "  Column { Button(\"Open note\") }\n"
-      "  openButton.setOnClickListener { nav(target) }\n"
-      "}\n",
-      "openButton = \"Open note\"\n");
+      "  Column { Button(\"Open note\", onClick = { nav(target) }) }\n"
+      "}\n");
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -413,16 +400,128 @@ int main(void) {
     }
     free(dir);
   }
-  // --- (g) Nav nested in a lambda/callback inside the handler:
-  // no edge at all, not even an unknown edge.
+  // --- (g) Nav nested in a lambda/callback inside an inline
+  // onClick lambda: the declared scan is flat, so the nav is still
+  // found (unconditional). Only the handler-body scan suppresses
+  // nested navs, and that needs a bound receiver.
   {
     char *dir = make_scratch(
       "fun Home() {\n"
-      "  Column { Button(\"A\") Button(\"B\") }\n"
-      "  aButton.setOnClickListener { launch { nav(\"Detail\") } }\n"
-      "  bButton.setOnClickListener { fetch { r -> nav(\"Detail\") } }\n"
-      "}\n",
-      "aButton = \"A\"\nbButton = \"B\"\n");
+      "  Column { Button(\"A\", onClick = { launch { nav(\"Detail\") } }) Button(\"B\", onClick = { fetch { r -> nav(\"Detail\") } }) }\n"
+      "}\n");
+    an_analysis *p = NULL;
+    an_screen *home = NULL;
+    CHECK(dir != NULL);
+    {
+      char *path = join2(dir, "flow/Home.kt");
+      FILE *f = fopen(path, "ab");
+      if (f != NULL) {
+        fwrite(k_targets, 1, strlen(k_targets), f);
+        fclose(f);
+      }
+      free(path);
+    }
+    p = load_scratch(dir);
+    CHECK(p != NULL);
+    if (p != NULL) {
+      home = find_screen(p, "Home");
+      CHECK(home != NULL);
+      if (home != NULL) {
+        CHECK(home->nedges == 2);
+        CHECK(has_edge(home, "A", "Detail"));
+        CHECK(has_edge(home, "B", "Detail"));
+      }
+      an_project_free(p);
+    }
+    free(dir);
+  }
+  // --- (h) Conditional nav inside an inline onClick lambda
+  // (braced if, braceless if, when block): the declared scan is
+  // flat, so each nav becomes an unconditional edge. Branch
+  // annotation needs a bound handler; see the real-mode branch
+  // case in test_analyze_phase2.c.
+  {
+    char *dir = make_scratch(
+      "fun Home() {\n"
+      "  Column { Button(\"A\", onClick = { if (ready) { nav(\"Detail\") } }) Button(\"B\", onClick = { if (ready) nav(\"Detail\") }) Button(\"C\", onClick = { when (state) { is Loaded -> nav(\"Detail\") } }) }\n"
+      "}\n");
+    an_analysis *p = NULL;
+    an_screen *home = NULL;
+    CHECK(dir != NULL);
+    {
+      char *path = join2(dir, "flow/Home.kt");
+      FILE *f = fopen(path, "ab");
+      if (f != NULL) {
+        fwrite(k_targets, 1, strlen(k_targets), f);
+        fclose(f);
+      }
+      free(path);
+    }
+    p = load_scratch(dir);
+    CHECK(p != NULL);
+    if (p != NULL) {
+      home = find_screen(p, "Home");
+      CHECK(home != NULL);
+      if (home != NULL) {
+        CHECK(home->nedges == 3);
+        CHECK(has_edge_branch(home, "A", "Detail", NULL));
+        CHECK(has_edge_branch(home, "B", "Detail", NULL));
+        CHECK(has_edge_branch(home, "C", "Detail", NULL));
+      }
+      an_project_free(p);
+    }
+    free(dir);
+  }
+  // --- (i) Chunk B: a helper call inside an inline onClick
+  // lambda is NOT followed by the declared scan: no edge. Chunk
+  // C: the helper fun is still referenced from the lambda, so it
+  // is a handler, not a screen. Helper-follow edges need a bound
+  // handler; see the real-mode cases in test_analyze_phase2.c.
+  {
+    char *dir = make_scratch(
+      "fun Home() {\n"
+      "  Column { Button(\"Open note\", onClick = { openDetail() }) }\n"
+      "}\n"
+      "fun openDetail() { nav(\"Detail\") }\n");
+    an_analysis *p = NULL;
+    an_screen *home = NULL;
+    CHECK(dir != NULL);
+    {
+      char *path = join2(dir, "flow/Home.kt");
+      FILE *f = fopen(path, "ab");
+      if (f != NULL) {
+        fwrite(k_targets, 1, strlen(k_targets), f);
+        fclose(f);
+      }
+      free(path);
+    }
+    p = load_scratch(dir);
+    CHECK(p != NULL);
+    if (p != NULL) {
+      home = find_screen(p, "Home");
+      CHECK(home != NULL);
+      if (home != NULL) {
+        CHECK(home->nedges == 0);
+        CHECK(!has_edge_from(home, "Open note"));
+      }
+      CHECK(find_screen(p, "openDetail") == NULL);
+      an_project_free(p);
+    }
+    free(dir);
+  }
+  // --- (j) Chunk B: variable-held method reference: the plain
+  // `val handler = ::onOpenClick` shape resolves, but with no
+  // binding table the attachment is unbound: P1019, no edge.
+  // Chunk C: the fun is referenced via `::` in the screen body,
+  // so it is a handler, not a screen.
+  {
+    char *dir = make_scratch(
+      "fun Home() {\n"
+      "  Column { Button(\"Open note\") }\n"
+      "  val handler = ::onOpenClick\n"
+      "  openButton.setOnClickListener(handler)\n"
+      "}\n"
+      "fun onOpenClick(v: View) { nav(\"Detail\") }\n");
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -443,122 +542,8 @@ int main(void) {
       if (home != NULL) {
         CHECK(home->nedges == 0);
       }
-      an_project_free(p);
-    }
-    free(dir);
-  }
-  // --- (h) Conditional nav inside a handler (braced if, braceless
-  // if, when block): Slice 2 extends Slice 1 here — each becomes a
-  // branch-annotated edge (condition labeled, never evaluated).
-  // This is the ONE intentional Slice 1 behavior change in Slices
-  // 2/3; every other case in this file is unchanged.
-  {
-    char *dir = make_scratch(
-      "fun Home() {\n"
-      "  Column { Button(\"A\") Button(\"B\") Button(\"C\") }\n"
-      "  aButton.setOnClickListener { if (ready) { nav(\"Detail\") } }\n"
-      "  bButton.setOnClickListener { if (ready) nav(\"Detail\") }\n"
-      "  cButton.setOnClickListener { when (state) { is Loaded -> nav(\"Detail\") } }\n"
-      "}\n",
-      "aButton = \"A\"\nbButton = \"B\"\ncButton = \"C\"\n");
-    an_analysis *p = NULL;
-    an_screen *home = NULL;
-    CHECK(dir != NULL);
-    {
-      char *path = join2(dir, "flow/Home.kt");
-      FILE *f = fopen(path, "ab");
-      if (f != NULL) {
-        fwrite(k_targets, 1, strlen(k_targets), f);
-        fclose(f);
-      }
-      free(path);
-    }
-    p = load_scratch(dir);
-    CHECK(p != NULL);
-    if (p != NULL) {
-      home = find_screen(p, "Home");
-      CHECK(home != NULL);
-      if (home != NULL) {
-        CHECK(home->nedges == 3);
-        CHECK(has_edge_branch(home, "A", "Detail", "if ready: then"));
-        CHECK(has_edge_branch(home, "B", "Detail", "if ready: then"));
-        CHECK(has_edge_branch(home, "C", "Detail",
-          "when state: is Loaded"));
-      }
-      an_project_free(p);
-    }
-    free(dir);
-  }
-  // --- (i) Chunk B: handler that calls a shared helper: the
-  // helper's nav IS attributed to the button (one level deep).
-  // Chunk C: the helper fun is referenced from a listener lambda,
-  // so it is a handler, not a screen.
-  {
-    char *dir = make_scratch(
-      "fun Home() {\n"
-      "  Column { Button(\"Open note\") }\n"
-      "  openButton.setOnClickListener { openDetail() }\n"
-      "}\n"
-      "fun openDetail() { nav(\"Detail\") }\n",
-      "openButton = \"Open note\"\n");
-    an_analysis *p = NULL;
-    an_screen *home = NULL;
-    CHECK(dir != NULL);
-    {
-      char *path = join2(dir, "flow/Home.kt");
-      FILE *f = fopen(path, "ab");
-      if (f != NULL) {
-        fwrite(k_targets, 1, strlen(k_targets), f);
-        fclose(f);
-      }
-      free(path);
-    }
-    p = load_scratch(dir);
-    CHECK(p != NULL);
-    if (p != NULL) {
-      home = find_screen(p, "Home");
-      CHECK(home != NULL);
-      if (home != NULL) {
-        CHECK(has_edge_from(home, "Open note"));
-      }
-      CHECK(find_screen(p, "openDetail") == NULL);
-      an_project_free(p);
-    }
-    free(dir);
-  }
-  // --- (j) Chunk B: variable-held method reference: the plain
-  // `val handler = ::onOpenClick` shape resolves, so the edge IS
-  // attributed to the button. Chunk C: the fun is referenced via
-  // `::` in the screen body, so it is a handler, not a screen.
-  {
-    char *dir = make_scratch(
-      "fun Home() {\n"
-      "  Column { Button(\"Open note\") }\n"
-      "  val handler = ::onOpenClick\n"
-      "  openButton.setOnClickListener(handler)\n"
-      "}\n"
-      "fun onOpenClick(v: View) { nav(\"Detail\") }\n",
-      "openButton = \"Open note\"\n");
-    an_analysis *p = NULL;
-    an_screen *home = NULL;
-    CHECK(dir != NULL);
-    {
-      char *path = join2(dir, "flow/Home.kt");
-      FILE *f = fopen(path, "ab");
-      if (f != NULL) {
-        fwrite(k_targets, 1, strlen(k_targets), f);
-        fclose(f);
-      }
-      free(path);
-    }
-    p = load_scratch(dir);
-    CHECK(p != NULL);
-    if (p != NULL) {
-      home = find_screen(p, "Home");
-      CHECK(home != NULL);
-      if (home != NULL) {
-        CHECK(has_edge_from(home, "Open note"));
-      }
+      CHECK(diag_count(p, "CCB-P1019") == 1);
+      CHECK(diag_message_contains(p, "CCB-P1019", "openButton"));
       CHECK(find_screen(p, "onOpenClick") == NULL);
       an_project_free(p);
     }
@@ -571,8 +556,7 @@ int main(void) {
       "  Column { Button(\"Named\") }\n"
       "  namedButton.setOnClickListener(::onOpenClick)\n"
       "}\n"
-      "fun onOpenClick(v: View) { nav(\"Detail\") }\n",
-      NULL);
+      "fun onOpenClick(v: View) { nav(\"Detail\") }\n");
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -600,15 +584,15 @@ int main(void) {
     }
     free(dir);
   }
-  // --- (l) Declared beats derived, same destination: dedup, no
-  // warning, exactly one edge.
+  // --- (l) Declared edge plus an unbound identifier handler for
+  // the same destination: exactly one edge, P1019 for the
+  // unbound handler, no P1020 (nothing derived to disagree with).
   {
     char *dir = make_scratch(
       "fun Home() {\n"
       "  Column { Button(\"Open note\", onClick = { nav(\"Detail\") }) }\n"
       "  openButton.setOnClickListener { nav(\"Detail\") }\n"
-      "}\n",
-      "openButton = \"Open note\"\n");
+      "}\n");
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -630,21 +614,21 @@ int main(void) {
         CHECK(home->nedges == 1);
         CHECK(has_edge(home, "Open note", "Detail"));
       }
+      CHECK(diag_count(p, "CCB-P1019") == 1);
       CHECK(diag_count(p, "CCB-P1020") == 0);
       an_project_free(p);
     }
     free(dir);
   }
-  // --- (m) Declared vs derived disagreement: CCB-P1020 naming the
-  // button and both destinations, declared edge stands, derived
-  // edge dropped. The warning is a warning even under strict.
+  // --- (m) Declared edge plus an unbound identifier handler for a
+  // different destination: declared edge stands, no P1020 (the
+  // derived handler is unbound, so there is no derived edge).
   {
     char *dir = make_scratch(
       "fun Home() {\n"
       "  Column { Button(\"Open note\", onClick = { nav(\"Form\") }) }\n"
       "  openButton.setOnClickListener { nav(\"Detail\") }\n"
-      "}\n",
-      "openButton = \"Open note\"\n");
+      "}\n");
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -667,39 +651,10 @@ int main(void) {
         CHECK(has_edge(home, "Open note", "Form"));
         CHECK(!has_edge(home, "Open note", "Detail"));
       }
-      CHECK(diag_count(p, "CCB-P1020") == 1);
-      CHECK(diag_message_contains(p, "CCB-P1020", "Open note"));
-      CHECK(diag_message_contains(p, "CCB-P1020", "Form"));
-      CHECK(diag_message_contains(p, "CCB-P1020", "Detail"));
-      CHECK(an_diag_is_error("CCB-P1020") == 0);
+      CHECK(diag_count(p, "CCB-P1019") == 1);
+      CHECK(diag_count(p, "CCB-P1020") == 0);
       an_project_free(p);
     }
-    free(dir);
-  }
-  // --- (n) Bindings-table parsing: a non-string value is the
-  // existing wrong-type error (CCB-E1007) and config load fails.
-  {
-    char *dir = make_scratch(
-      "fun Home() { Column { Text(\"Hi\") } }\n",
-      "openButton = 42\n");
-    ccb_diag_list diags;
-    ccb_config *cfg = NULL;
-    char *toml = NULL;
-    int found = 0;
-    size_t i = 0;
-    CHECK(dir != NULL);
-    toml = join2(dir, "ccb.toml");
-    ccb_diag_list_init(&diags);
-    CHECK(ccb_config_load(toml, NULL, &cfg, &diags) != CCB_OK);
-    CHECK(cfg == NULL);
-    for (i = 0; i < diags.count; i++) {
-      if (strcmp(diags.items[i].code, "CCB-E1007") == 0) {
-        found = 1;
-      }
-    }
-    CHECK(found == 1);
-    ccb_diag_list_free(&diags);
-    free(toml);
     free(dir);
   }
   TEST_MAIN_END();

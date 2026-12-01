@@ -1,12 +1,10 @@
 fun Home() {
   Column {
-    Button("Open note")
-    Button("Detail button")
+    Button("Open note", onClick = { nav("Detail") })
+    Button("Detail button", onClick = { nav("Form") })
     Button("Named button")
     Button("Activity button")
   }
-  openButton.setOnClickListener { nav("Detail") }
-  detailButton.onClick = { nav("Form") }
   namedButton.setOnClickListener(::onOpenClick)
   activityButton.setOnClickListener { startActivity(Intent(this, DetailActivity::class.java)) }
   strayButton.setOnClickListener { nav("Form") }

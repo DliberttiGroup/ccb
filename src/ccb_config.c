@@ -547,20 +547,12 @@ void ccb_config_free(ccb_config *c) {
     &c->debug_store, &c->debug_alias,
     &c->release_store, &c->release_alias, &c->release_store_pw_env,
     &c->release_key_pw_env, &c->variant, &c->jvm_target, &c->proguard_rules,
-    &c->build_dir, &c->preview_styles, &c->preview_flow,
-    &c->preview_resources, &c->preview_layout, &c->preview_nav_graph,
-    &c->cmake_lists,
+    &c->build_dir, &c->cmake_lists,
   };
   for (size_t i = 0; i < sizeof(strings) / sizeof(*strings); i++) {
     free(*strings[i]);
   }
   ccb_free_str_array(c->java_extra_dirs, c->java_extra_dirs_count);
-  for (size_t i = 0; i < c->preview_binding_count; i++) {
-    free(c->preview_binding_keys[i]);
-    free(c->preview_binding_values[i]);
-  }
-  free(c->preview_binding_keys);
-  free(c->preview_binding_values);
   ccb_free_str_array(c->jars, c->jars_count);
   ccb_free_str_array(c->aars, c->aars_count);
   ccb_free_str_array(c->maven, c->maven_count);
@@ -602,45 +594,7 @@ void ccb_config_free(ccb_config *c) {
     free(m->version);
   }
   free(c->libraries);
-  for (size_t i = 0; i < c->preview_scenario_count; i++) {
-    ccb_scenario *sc = &c->preview_scenarios[i];
-    free(sc->name);
-    for (size_t j = 0; j < sc->nbranches; j++) {
-      free(sc->branches[j].screen);
-      free(sc->branches[j].entry);
-    }
-    free(sc->branches);
-    for (size_t j = 0; j < sc->nlists; j++) {
-      free(sc->lists[j].label);
-      ccb_free_str_array(sc->lists[j].rows, sc->lists[j].nrows);
-    }
-    free(sc->lists);
-    for (size_t j = 0; j < sc->nfields; j++) {
-      free(sc->fields[j].label);
-      free(sc->fields[j].text);
-    }
-    free(sc->fields);
-    for (size_t j = 0; j < sc->nargs; j++) {
-      free(sc->args[j].label);
-      ccb_free_str_array(sc->args[j].values, sc->args[j].nvalues);
-    }
-    free(sc->args);
-  }
-  free(c->preview_scenarios);
   free(c);
-}
-
-const ccb_scenario *ccb_config_scenario(const ccb_config *c,
-    const char *name) {
-  if (c == NULL || name == NULL) {
-    return NULL;
-  }
-  for (size_t i = 0; i < c->preview_scenario_count; i++) {
-    if (strcmp(c->preview_scenarios[i].name, name) == 0) {
-      return &c->preview_scenarios[i];
-    }
-  }
-  return NULL;
 }
 
 // ---------- library modules ----------
@@ -841,7 +795,6 @@ static void ccb_load_unknown_keys(ccb_validator *v) {
   static const char *deps_keys[] = { "jars", "aars", "maven", "maven_central", "maven_exclude", "maven_repos", "maven_profiles" };
   static const char *ndk_keys[] = { "abis", "c_sources", "cflags" };
   static const char *cmake_keys[] = { "lists", "args" };
-  static const char *preview_keys[] = { "styles", "flow", "phone_width", "phone_height", "strict", "gate", "resources", "layout", "nav_graph" };
   static const struct {
     const char *table;
     const char *const *keys;
@@ -857,7 +810,6 @@ static void ccb_load_unknown_keys(ccb_validator *v) {
     { "deps", deps_keys, sizeof(deps_keys) / sizeof(*deps_keys) },
     { "ndk", ndk_keys, sizeof(ndk_keys) / sizeof(*ndk_keys) },
     { "cmake", cmake_keys, sizeof(cmake_keys) / sizeof(*cmake_keys) },
-    { "preview", preview_keys, sizeof(preview_keys) / sizeof(*preview_keys) },
     { "library", NULL, 0 },
   };
   for (size_t i = 0; i < sizeof(tables) / sizeof(*tables); i++) {
@@ -1214,240 +1166,20 @@ static void ccb_load_cmake(ccb_validator *v, const ccb_toml_doc *doc,
   }
 }
 
-// [preview.bindings]: code identifier -> component label, both
-// strings. A non-string value is the existing wrong-type error
-// (CCB-E1007); the table itself needs no unknown-key check
-// because any identifier may be a key.
-static void ccb_preview_bindings(ccb_validator *v, const ccb_toml_doc *doc,
-    ccb_config *c) {
-  const ccb_toml_table *bt = ccb_toml_find_table(doc, "preview.bindings");
-  if (bt == NULL) {
-    return;
-  }
-  for (size_t i = 0; i < bt->count; i++) {
-    if (bt->kvs[i].value.type != CCB_TOML_STRING) {
-      ccb_vdiagf(v, "CCB-E1007",
-        "key '%s' must be a string", bt->kvs[i].key, "");
+// [preview] was removed: flow sketches now live in <project>/flow
+// and resources come from [paths] res. Any [preview] table (or
+// [preview.*] subtable) is CCB-E1017, naming the table.
+static void ccb_reject_preview(ccb_validator *v,
+    const ccb_toml_doc *doc) {
+  for (size_t i = 0; i < doc->count; i++) {
+    const char *tname = doc->tables[i].name;
+    if (strcmp(tname, "preview") != 0 &&
+        strncmp(tname, "preview.", 8) != 0) {
       continue;
     }
-    size_t n = c->preview_binding_count;
-    c->preview_binding_keys = ccb_xrealloc(
-      c->preview_binding_keys, (n + 1) * sizeof(*c->preview_binding_keys));
-    c->preview_binding_values = ccb_xrealloc(
-      c->preview_binding_values,
-      (n + 1) * sizeof(*c->preview_binding_values));
-    c->preview_binding_keys[n] = ccb_xstrdup(bt->kvs[i].key);
-    c->preview_binding_values[n] =
-      ccb_xstrdup(bt->kvs[i].value.str);
-    c->preview_binding_count = n + 1;
-  }
-}
-
-// [preview]
-static void ccb_load_preview(ccb_validator *v, const ccb_toml_doc *doc,
-    ccb_config *c) {
-  if (ccb_toml_find_table(doc, "preview") == NULL) {
-    return;
-  }
-  c->has_preview = 1;
-  load_str_field(v, c->project_root, "preview", "styles",
-    &c->preview_styles, STR_RESOLVED);
-  load_str_field(v, c->project_root, "preview", "flow",
-    &c->preview_flow, STR_RESOLVED);
-  load_str_field(v, c->project_root, "preview", "resources",
-    &c->preview_resources, STR_RESOLVED);
-  load_str_field(v, c->project_root, "preview", "layout",
-    &c->preview_layout, STR_RESOLVED);
-  load_str_field(v, c->project_root, "preview", "nav_graph",
-    &c->preview_nav_graph, STR_RESOLVED);
-  load_int_field(v, "preview", "phone_width", &c->preview_phone_width);
-  load_int_field(v, "preview", "phone_height", &c->preview_phone_height);
-  load_bool_field(v, "preview", "strict", &c->preview_strict);
-  load_bool_field(v, "preview", "gate", &c->preview_gate);
-  ccb_preview_bindings(v, doc, c);
-}
-
-// ---------- [preview.scenario.*] ----------
-
-// Find a scenario by name, or NULL.
-static ccb_scenario *ccb_find_scenario(ccb_config *c, const char *name) {
-  for (size_t i = 0; i < c->preview_scenario_count; i++) {
-    if (strcmp(c->preview_scenarios[i].name, name) == 0) {
-      return &c->preview_scenarios[i];
-    }
-  }
-  return NULL;
-}
-
-// Find the scenario a section table belongs to: the scenario whose
-// name is the table's first segment. Names never contain '.', so a
-// prefix match on the first segment is an exact match.
-static ccb_scenario *ccb_find_scenario_for_table(ccb_config *c,
-    const char *rest) {
-  for (size_t i = 0; i < c->preview_scenario_count; i++) {
-    size_t nlen = strlen(c->preview_scenarios[i].name);
-    if (strlen(rest) > nlen &&
-        strncmp(rest, c->preview_scenarios[i].name, nlen) == 0 &&
-        rest[nlen] == '.') {
-      return &c->preview_scenarios[i];
-    }
-  }
-  return NULL;
-}
-
-// A scenario name is a single path-safe segment.
-static int ccb_scenario_name_ok(const char *name) {
-  return name[0] != '\0' && strcmp(name, ".") != 0 &&
-    strcmp(name, "..") != 0 && strchr(name, '/') == NULL &&
-    strchr(name, '\\') == NULL;
-}
-
-// Append a new empty scenario, taking ownership of name. The
-// returned pointer is valid until the next scenario is created
-// (appending may move the array).
-static ccb_scenario *ccb_scenario_new(ccb_config *c, char *name) {
-  ccb_scenario *sc = append_slot((void **)&c->preview_scenarios,
-    &c->preview_scenario_count, sizeof(*sc));
-  sc->name = name;
-  return sc;
-}
-
-// A bare [preview.scenario.<name>] table carries no data: it
-// registers the name (an empty scenario is a valid no-op), and keys
-// under it are CCB-E1001, like any unknown key.
-static void ccb_scenario_bare_table(ccb_validator *v,
-    const ccb_toml_doc *doc, ccb_config *c, const char *tname,
-    const char *rest) {
-  if (ccb_find_scenario(c, rest) == NULL) {
-    if (!ccb_scenario_name_ok(rest)) {
-      ccb_vdiagf(v, "CCB-E1005", "invalid scenario name '%s'", rest, "");
-      return;
-    }
-    ccb_scenario_new(c, ccb_xstrdup(rest));
-  }
-  const ccb_toml_table *t = ccb_toml_find_table(doc, tname);
-  for (size_t i = 0; i < t->count; i++) {
-    ccb_vdiagf(v, "CCB-E1001",
-      "unknown key '%s' in table [%s]",
-      t->kvs[i].key, tname);
-  }
-}
-
-// One section of a scenario: branches and fields hold strings,
-// lists and args hold string arrays.
-static void ccb_scenario_section(ccb_validator *v, const ccb_toml_doc *doc,
-    ccb_scenario *sc, const char *tname, const char *section) {
-  const ccb_toml_table *t = ccb_toml_find_table(doc, tname);
-  if (strcmp(section, "branches") == 0) {
-    for (size_t i = 0; i < t->count; i++) {
-      char *entry = NULL;
-      if (!ccb_get_str(v, tname, t->kvs[i].key, &entry)) {
-        continue;
-      }
-      ccb_scenario_branch *b = append_slot((void **)&sc->branches,
-        &sc->nbranches, sizeof(*b));
-      b->screen = ccb_xstrdup(t->kvs[i].key);
-      b->entry = entry;
-    }
-    return;
-  }
-  if (strcmp(section, "fields") == 0) {
-    for (size_t i = 0; i < t->count; i++) {
-      char *text = NULL;
-      if (!ccb_get_str(v, tname, t->kvs[i].key, &text)) {
-        continue;
-      }
-      ccb_scenario_field *f = append_slot((void **)&sc->fields,
-        &sc->nfields, sizeof(*f));
-      f->label = ccb_xstrdup(t->kvs[i].key);
-      f->text = text;
-    }
-    return;
-  }
-  if (strcmp(section, "lists") == 0) {
-    for (size_t i = 0; i < t->count; i++) {
-      char **rows = NULL;
-      size_t nrows = 0;
-      if (!ccb_get_str_array(v, tname, t->kvs[i].key, &rows, &nrows)) {
-        continue;
-      }
-      ccb_scenario_list *l = append_slot((void **)&sc->lists,
-        &sc->nlists, sizeof(*l));
-      l->label = ccb_xstrdup(t->kvs[i].key);
-      l->rows = rows;
-      l->nrows = nrows;
-    }
-    return;
-  }
-  if (strcmp(section, "args") == 0) {
-    for (size_t i = 0; i < t->count; i++) {
-      char **values = NULL;
-      size_t nvalues = 0;
-      if (!ccb_get_str_array(v, tname, t->kvs[i].key, &values, &nvalues)) {
-        continue;
-      }
-      ccb_scenario_args *a = append_slot((void **)&sc->args,
-        &sc->nargs, sizeof(*a));
-      a->label = ccb_xstrdup(t->kvs[i].key);
-      a->values = values;
-      a->nvalues = nvalues;
-    }
-    return;
-  }
-  ccb_vdiagf(v, "CCB-E1001",
-    "unknown scenario section '%s' in [preview.scenario.%s]",
-    section, sc->name);
-}
-
-// One [preview.scenario.*] table: a bare table or one section of a
-// scenario. The scenario is found or created by its single-segment
-// name; an invalid name is CCB-E1005 and the table is skipped.
-static void ccb_scenario_table(ccb_validator *v, const ccb_toml_doc *doc,
-    ccb_config *c, const char *tname) {
-  static const char prefix[] = "preview.scenario.";
-  size_t plen = strlen(prefix);
-  const char *rest = tname + plen;
-  const char *dot = strchr(rest, '.');
-  if (dot == NULL) {
-    ccb_scenario_bare_table(v, doc, c, tname, rest);
-    return;
-  }
-  ccb_scenario *sc = ccb_find_scenario_for_table(c, rest);
-  if (sc == NULL) {
-    size_t nlen = (size_t)(dot - rest);
-    char *name = ccb_xmalloc(nlen + 1);
-    memcpy(name, rest, nlen);
-    name[nlen] = '\0';
-    if (!ccb_scenario_name_ok(name)) {
-      ccb_vdiagf(v, "CCB-E1005", "invalid scenario name '%s'", name, "");
-      free(name);
-      return;
-    }
-    sc = ccb_scenario_new(c, name);
-  }
-  ccb_scenario_section(v, doc, sc, tname, dot + 1);
-}
-
-// [preview.scenario.<name>.<section>] tables, sub-table spelling:
-// branches maps screen -> entry label (strings), lists maps list
-// label -> row strings, fields maps textfield label -> text
-// (strings), args maps button label -> values (string arrays). The
-// TOML subset has no inline tables, so the plan's `branches = {...}`
-// example is written as a section table instead; the data model is
-// identical. A bare [preview.scenario.<name>] table carries no data:
-// keys under it are CCB-E1001, like any unknown key. Wrong value
-// types are CCB-E1007 via the shared getters. Parsed regardless of
-// whether [preview] exists: the preview-applicability gate, not the
-// config, decides whether scenarios ever run.
-static void ccb_load_scenarios(ccb_validator *v, const ccb_toml_doc *doc,
-    ccb_config *c) {
-  static const char prefix[] = "preview.scenario.";
-  size_t plen = strlen(prefix);
-  for (size_t ti = 0; ti < doc->count; ti++) {
-    if (strncmp(doc->tables[ti].name, prefix, plen) != 0) {
-      continue;
-    }
-    ccb_scenario_table(v, doc, c, doc->tables[ti].name);
+    ccb_vdiagf(v, "CCB-E1017",
+      "removed section '[%s]' in ccb.toml: delete it; flow sketches now live in <project>/flow and resources come from [paths] res",
+      tname, "");
   }
 }
 
@@ -1987,11 +1719,6 @@ static void ccb_check_paths(ccb_validator *v, ccb_config *c) {
     { &c->proguard_rules, NEED_FILE, "proguard rules" },
     { &c->debug_store, NEED_FILE, "debug keystore" },
     { &c->release_store, NEED_FILE, "release keystore" },
-    { &c->preview_styles, NEED_DIR, "preview styles directory" },
-    { &c->preview_flow, NEED_DIR, "preview flow directory" },
-    { &c->preview_resources, NEED_DIR, "preview resources directory" },
-    { &c->preview_layout, NEED_PATH, "preview layout path" },
-    { &c->preview_nav_graph, NEED_PATH, "preview nav_graph path" },
   };
   for (size_t i = 0; i < sizeof(singles) / sizeof(*singles); i++) {
     if (*singles[i].slot != NULL) {
@@ -2055,8 +1782,6 @@ ccb_status ccb_config_load(const char *path, const char *variant_override, ccb_c
   c->jvm_target = ccb_xstrdup("17");
   c->kotlinc_daemon_idle_seconds = CCB_DAEMON_IDLE_DEFAULT_S;
   c->build_dir = ccb_path_join(c->project_root, "build");
-  c->preview_phone_width = 390;
-  c->preview_phone_height = 844;
 
   ccb_load_unknown_keys(&v);
   ccb_load_root(&v, doc, c);
@@ -2068,8 +1793,7 @@ ccb_status ccb_config_load(const char *path, const char *variant_override, ccb_c
   ccb_load_deps(&v, c);
   ccb_load_ndk(&v, doc, c);
   ccb_load_cmake(&v, doc, c);
-  ccb_load_preview(&v, doc, c);
-  ccb_load_scenarios(&v, doc, c);
+  ccb_reject_preview(&v, doc);
   ccb_load_modules(&v, doc, c);
   ccb_load_library_table(&v, doc, c);
   ccb_load_dep_libraries(&v, doc, c);

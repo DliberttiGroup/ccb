@@ -1,9 +1,11 @@
 fun Home() {
-  Column { Button("A") Button("B") Button("C") Button("D") Button("E") }
-  aButton.setOnClickListener { navController.navigate(R.id.detail) }
-  bButton.setOnClickListener { findNavController().navigate(R.id.form) }
-  cButton.setOnClickListener { navController.navigate(R.id.missing) }
-  dButton.setOnClickListener { navController.navigate("Detail") }
+  Column {
+    Button("A", onClick = { navController.navigate(R.id.detail) })
+    Button("B", onClick = { findNavController().navigate(R.id.form) })
+    Button("C", onClick = { navController.navigate(R.id.missing) })
+    Button("D", onClick = { navController.navigate("Detail") })
+    Button("E")
+  }
   navController.navigate(R.id.settings)
 }
 fun Detail() {

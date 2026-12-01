@@ -250,8 +250,8 @@ ccb_status an_flow_parse(ccb_arena *arena, const char *text,
   const char *file, ccb_diag_list *diags, an_screen ***screens_io,
   size_t *nscreens_io);
 // Slice 1 variant of an_flow_parse: bind_keys/bind_vals are parallel
-// arrays (borrowed from the caller, e.g. the config's
-// [preview.bindings] table) mapping code identifiers to component
+// arrays (borrowed from the caller, e.g. the layout-derived bindings
+// in the real-code load) mapping code identifiers to component
 // labels. A NULL/empty binding set means every handler receiver is
 // unbound (CCB-P1019). an_flow_parse is this function with no
 // bindings.
@@ -325,15 +325,16 @@ void an_render_logic_tree(ccb_str *out, an_analysis *p);
 
 // ---------- Orchestration (ccb_analyze_project.c) ----------
 
-// Load a project: read every *.kt under cfg->preview_flow (sorted,
-// deterministic) plus the real Kotlin Activities, merge, and
-// diagnose the nav graph. Flow parsing uses cfg's
-// [preview.bindings] table, and after all flow files are parsed
-// the declared-beats-derived reconciliation drops derived edges
-// that a declared edge for the same button duplicates or disagrees
-// with (CCB-P1020 on disagreement). Returns CCB_ERR_CONFIG when
-// the config has no usable [preview] section; that case is the
-// caller's "analysis not applicable" path, not a failure. When
+// Load a project: read every *.kt under the project's flow/
+// directory (sorted, deterministic) plus the real Kotlin
+// Activities, merge, and diagnose the nav graph. Flow sketches
+// carry no bindings, so identifier handlers there are unbound
+// (CCB-P1019); after all flow files are parsed the
+// declared-beats-derived reconciliation drops derived edges that a
+// declared edge for the same button duplicates or disagrees with
+// (CCB-P1020 on disagreement). Returns CCB_ERR_CONFIG when the
+// config has no flow sketches and no Kotlin sources; that case is
+// the caller's "analysis not applicable" path, not a failure. When
 // diags is non-NULL, load parses into it and, on success,
 // ownership of its contents transfers to the analysis (the caller's
 // list is left empty and must not be freed again); on
@@ -388,7 +389,7 @@ void an_project_assemble(an_analysis *p, an_screen **screens,
 
 // Scan the nav-graph and layout XML inputs for a config: the graph
 // id -> screen name map and the onClick method -> bound label map
-// (resolved through [preview.bindings]). The returned arrays are
+// (resolved through the layout's own android:text). The returned arrays are
 // arena-grown; the scan's temporary string arrays are freed before
 // return. A layout button with no binding warns (CCB-P1019) into
 // diags, exactly as in an_project_load, which calls this before
@@ -400,25 +401,26 @@ void an_preview_scan_xml(const ccb_config *cfg, ccb_arena *arena,
   char ***onclick_methods_io, char ***onclick_labels_io,
   size_t *nonclick_io, ccb_diag_list *diags);
 
-// Location of the layout/nav-graph inputs: [preview] layout /
-// nav_graph when set, else the first EXISTING directory among
-// <paths res>/layout or navigation and <resources>/layout or
-// navigation, else NULL. [paths] res is preferred: the build
-// already knows the res root, and [preview] resources is
-// documented as the values directory, whose /layout never exists —
-// so a values-dir resources must fall through to res instead of
-// shadowing it with an empty input set. Malloc'd, caller frees.
-// Shared with the LSP server, which watches the same inputs.
+// Location of the layout/nav-graph inputs: the first EXISTING
+// directory among <paths res>/layout or navigation, else NULL.
+// Malloc'd, caller frees. Shared with the LSP server, which
+// watches the same inputs.
 char *an_preview_layout_path(const ccb_config *cfg);
 char *an_preview_nav_path(const ccb_config *cfg);
+// Location of the flow sketches: <project_root>/flow when that
+// directory exists, else NULL. Location of the values directory
+// holding strings.xml: <paths res>/values, else NULL. Malloc'd,
+// caller frees.
+char *an_flow_dir(const ccb_config *cfg);
+char *an_values_dir(const ccb_config *cfg);
 // The Kotlin source dir for a config: [paths] kotlin, else [paths]
 // java, else the kotlin/java dir next to the manifest. Malloc'd,
 // or NULL when no candidate exists on disk.
 char *an_real_kotlin_dir(const ccb_config *cfg);
-// True when analysis applies to a config: a [preview] section with
-// flow or real Kotlin sources to read. A [preview] section with
-// neither is "analysis not applicable". The single definition
-// shared by the loader and the LSP server.
+// True when analysis applies to a config: flow sketches or real
+// Kotlin sources to read. A config with neither is "analysis not
+// applicable". The single definition shared by the loader and the
+// LSP server.
 int an_preview_applicable(const ccb_config *cfg);
 // Parse the app's own Activities into screens, appended to
 // *screens_io (pending android:onClick edges appended to

@@ -223,10 +223,10 @@ void an_layout_tag(void *ctx_v, const char *text, size_t tag_start,
     return;
   }
   id = an_xml_attr(text, tag_start, tag_end, "android:id");
-  // Phase 2: the layout's own android:text is the label fallback
-  // when no [preview.bindings] entry names the button — the layout
-  // declares the label, so an onClick button whose text is right
-  // there in the XML is bound without a config table.
+  // Phase 2: the layout's own android:text is the label for the
+  // button — the layout declares the label, so an onClick button
+  // whose text is right there in the XML is bound without a
+  // config table.
   label_text = an_xml_attr(text, tag_start, tag_end, "android:text");
   n = *ctx->n_io;
   // xrealloc preserves the existing entries; only the new slot is
@@ -353,27 +353,11 @@ void an_xml_inputs(const char *path, char ***files_io,
   *nfiles_io = 1;
 }
 
-// Location of the layout inputs: [preview] layout when set
-// (strict: the config layer requires the path), else the first
-// EXISTING directory among <paths res>/layout and
-// <resources>/layout, else none. [paths] res is preferred: the
-// build already knows the res root, and [preview] resources is
-// documented as the values directory, whose /layout never exists
-// — so a values-dir resources must fall through to res instead of
-// shadowing it with an empty input set.
+// Location of the layout inputs: the first EXISTING directory
+// among <paths res>/layout, else none. Malloc'd, caller frees.
 char *an_preview_layout_path(const ccb_config *cfg) {
-  if (cfg->preview_layout != NULL) {
-    return ccb_xstrdup(cfg->preview_layout);
-  }
   if (cfg->res != NULL) {
     char *cand = ccb_path_join(cfg->res, "layout");
-    if (ccb_path_exists(cand)) {
-      return cand;
-    }
-    free(cand);
-  }
-  if (cfg->preview_resources != NULL) {
-    char *cand = ccb_path_join(cfg->preview_resources, "layout");
     if (ccb_path_exists(cand)) {
       return cand;
     }
@@ -382,13 +366,9 @@ char *an_preview_layout_path(const ccb_config *cfg) {
   return NULL;
 }
 
-// Location of the nav-graph inputs: [preview] nav_graph when set
-// (strict, as above), else the first EXISTING directory among
-// <paths res>/navigation and <resources>/navigation, else none.
+// Location of the nav-graph inputs: the first EXISTING directory
+// among <paths res>/navigation, else none. Malloc'd, caller frees.
 char *an_preview_nav_path(const ccb_config *cfg) {
-  if (cfg->preview_nav_graph != NULL) {
-    return ccb_xstrdup(cfg->preview_nav_graph);
-  }
   if (cfg->res != NULL) {
     char *cand = ccb_path_join(cfg->res, "navigation");
     if (ccb_path_exists(cand)) {
@@ -396,14 +376,33 @@ char *an_preview_nav_path(const ccb_config *cfg) {
     }
     free(cand);
   }
-  if (cfg->preview_resources != NULL) {
-    char *cand = ccb_path_join(cfg->preview_resources, "navigation");
-    if (ccb_path_exists(cand)) {
-      return cand;
-    }
-    free(cand);
-  }
   return NULL;
+}
+
+// Location of the flow sketches: <project_root>/flow when that
+// directory exists, else NULL. Flow sketches are a project
+// convention now, not a config key: the [preview] section is gone.
+// Malloc'd, caller frees.
+char *an_flow_dir(const ccb_config *cfg) {
+  char *cand = NULL;
+  if (cfg == NULL || cfg->project_root == NULL) {
+    return NULL;
+  }
+  cand = ccb_path_join(cfg->project_root, "flow");
+  if (ccb_path_is_dir(cand)) {
+    return cand;
+  }
+  free(cand);
+  return NULL;
+}
+
+// Location of the values directory holding strings.xml:
+// <paths res>/values, else NULL. Malloc'd, caller frees.
+char *an_values_dir(const ccb_config *cfg) {
+  if (cfg == NULL || cfg->res == NULL) {
+    return NULL;
+  }
+  return ccb_path_join(cfg->res, "values");
 }
 
 // Append an edge to a screen, with the same dedup key as the flow
@@ -484,20 +483,6 @@ int an_tree_has_label(an_box *box, const char *label) {
     }
   }
   return 0;
-}
-
-const char *an_binding_lookup(const ccb_config *cfg,
-    const char *key) {
-  size_t i = 0;
-  if (cfg == NULL || key == NULL) {
-    return NULL;
-  }
-  for (i = 0; i < cfg->preview_binding_count; i++) {
-    if (strcmp(cfg->preview_binding_keys[i], key) == 0) {
-      return cfg->preview_binding_values[i];
-    }
-  }
-  return NULL;
 }
 
 // Slice 1 reconciliation (the declared-beats-derived post-pass).

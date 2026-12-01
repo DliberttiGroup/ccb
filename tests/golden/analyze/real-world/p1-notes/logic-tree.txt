@@ -9,8 +9,6 @@ Form
 Home (entry)
   -> Detail("note-42") via "Open note"
   -> Form via "New note"
-  -> Form("note-42") via "Edit note"
-  -> Detail via "Quick open"
   -> Detail("note-1") via "Note 1: Buy milk"
   -> Detail("note-2") via "Note 2: Call Ana"
   -> Detail("note-3") via "Note 3: Ideas"

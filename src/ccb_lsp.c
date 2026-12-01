@@ -55,75 +55,53 @@ static int lsp_path_under(const char *path, const char *dir) {
 }
 
 // Input kinds for a path, for didOpen/didChange/didClose and disk
-// diffs. IGNORE covers everything that is not a preview input.
-
-// True when path is an .xml under a navigation/layout fallback dir
-// (resources or [paths] res, subdirs navigation/layout).
-static int lsp_under_fallback_xml(const ccb_config *cfg,
-    const char *path) {
-  const char *roots[2];
-  const char *subs[2];
-  size_t r = 0;
-  roots[0] = cfg->preview_resources;
-  roots[1] = cfg->res;
-  subs[0] = "navigation";
-  subs[1] = "layout";
-  // navigation lives under resources/res; layout too. Check both
-  // subdirs under both roots (cheap string compares).
-  for (r = 0; r < 2; r++) {
-    size_t k = 0;
-    if (roots[r] == NULL) {
-      continue;
-    }
-    for (k = 0; k < 2; k++) {
-      char *dir = ccb_path_join(roots[r], subs[k]);
-      int hit = lsp_path_under(path, dir) &&
-        lsp_has_suffix(path, ".xml");
-      free(dir);
-      if (hit) {
-        return 1;
-      }
-    }
-  }
-  return 0;
-}
+// diffs. IGNORE covers everything that is not an analysis input.
 
 ccb_lsp_kind lsp_classify(ccb_lsp_server *s, const char *path) {
+  ccb_lsp_kind kind = CCB_LSP_IGNORE;
+  char *flow = NULL;
+  char *values = NULL;
+  char *nav = NULL;
+  char *layout = NULL;
   if (path == NULL) {
     return CCB_LSP_IGNORE;
   }
   if (strcmp(path, s->toml_path) == 0) {
     return CCB_LSP_TOML;
   }
-  if (s->cfg != NULL && s->cfg->preview_flow != NULL &&
-      lsp_path_under(path, s->cfg->preview_flow) &&
-      lsp_has_suffix(path, ".kt")) {
-    return CCB_LSP_FLOW;
+  if (s->cfg == NULL) {
+    return CCB_LSP_IGNORE;
   }
-  if (s->cfg != NULL && lsp_has_suffix(path, ".kt")) {
+  flow = an_flow_dir(s->cfg);
+  values = an_values_dir(s->cfg);
+  nav = an_preview_nav_path(s->cfg);
+  layout = an_preview_layout_path(s->cfg);
+  if (flow != NULL && lsp_path_under(path, flow) &&
+      lsp_has_suffix(path, ".kt")) {
+    kind = CCB_LSP_FLOW;
+  } else if (s->cfg != NULL && lsp_has_suffix(path, ".kt")) {
     // Real Kotlin: a .kt file under the real source dir (never a
     // flow file: FLOW matched above). Read from disk on rebuild.
     char *kdir = an_real_kotlin_dir(s->cfg);
     int hit = kdir != NULL && lsp_path_under(path, kdir);
     free(kdir);
     if (hit) {
-      return CCB_LSP_REAL;
+      kind = CCB_LSP_REAL;
     }
   }
-  if (s->cfg != NULL && s->cfg->preview_resources != NULL) {
-    char *sp = ccb_path_join(s->cfg->preview_resources, "strings.xml");
-    int hit = strcmp(path, sp) == 0;
+  if (kind == CCB_LSP_IGNORE && values != NULL) {
+    char *sp = ccb_path_join(values, "strings.xml");
+    if (strcmp(path, sp) == 0) {
+      kind = CCB_LSP_RESOURCES;
+    }
     free(sp);
-    if (hit) {
-      return CCB_LSP_RESOURCES;
-    }
   }
-  if (s->cfg != NULL) {
+  if (kind == CCB_LSP_IGNORE) {
     // Nav/layout inputs: a file, or any .xml under a directory.
     const char *dirs[2];
     size_t d = 0;
-    dirs[0] = s->cfg->preview_nav_graph;
-    dirs[1] = s->cfg->preview_layout;
+    dirs[0] = nav;
+    dirs[1] = layout;
     for (d = 0; d < 2; d++) {
       const char *base = dirs[d];
       if (base == NULL) {
@@ -134,20 +112,20 @@ ccb_lsp_kind lsp_classify(ccb_lsp_server *s, const char *path) {
       // includes it unconditionally); under a directory only .xml
       // files are inputs, matching the enumeration filter.
       if (strcmp(path, base) == 0) {
-        return CCB_LSP_XML;
+        kind = CCB_LSP_XML;
+        break;
       }
       if (lsp_path_under(path, base) && lsp_has_suffix(path, ".xml")) {
-        return CCB_LSP_XML;
+        kind = CCB_LSP_XML;
+        break;
       }
     }
-    // Fallbacks from an_nav_path/an_layout_path: resources or [paths]
-    // res subdirectories. These mirror load's resolution so an XML
-    // change under a fallback dir is classified, not ignored.
-    if (lsp_under_fallback_xml(s->cfg, path)) {
-      return CCB_LSP_XML;
-    }
   }
-  return CCB_LSP_IGNORE;
+  free(flow);
+  free(values);
+  free(nav);
+  free(layout);
+  return kind;
 }
 
 // ---------- open documents ----------

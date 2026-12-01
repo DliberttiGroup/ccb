@@ -201,11 +201,9 @@ abis = ["arm64-v8a"]
 cpp_flags = ["-O2"]
 c_sources = ["app/src/main/cpp/native.c"]
 
-[preview]
-styles = "app/src/main/styles"
-flow = "app/src/main/flow"
-strict = false
-gate = false
+# The [preview] section is removed: a config containing it fails
+# with CCB-E1017. Flow sketches live in <project>/flow by
+# convention; resources come from [paths] res.
 ```
 
 ### 4.2 Configuration rules
@@ -313,8 +311,7 @@ Every key CCB accepts. Unknown keys are CCB-E1001.
 | `[cmake]` | `lists`, `args` |
 | `[modules.<name>]` | `dir`, `depends` |
 | `[library]` | (empty table; any key is CCB-E1001) |
-| `[preview]` | `styles`, `flow`, `resources`, `layout`, `nav_graph`, `phone_width`, `phone_height`, `strict`, `gate` |
-| `[preview.bindings]` | `<identifier> = "<component label>"` (code identifier → component label) |
+| `[preview]` | Removed: any `[preview]` or `[preview.*]` table fails config load with CCB-E1017 |
 
 Environment variables CCB reads: `ANDROID_HOME`, `ANDROID_SDK_ROOT`,
 `KOTLIN_HOME`, `CCB_AAPT2`, `CCB_ZIPALIGN`, `CCB_MAVEN_CACHE`,

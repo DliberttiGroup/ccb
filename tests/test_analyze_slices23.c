@@ -251,18 +251,12 @@ static int edge_args_is(an_screen *s, const char *from,
   return 0;
 }
 
-// Scratch flags for make_scratch2.
-#define SCR_LAYOUT_KEY 1
-#define SCR_GRAPH_KEY 2
-#define SCR_RESOURCES 4
-
-// Build a scratch project: flow text, an optional [preview.bindings]
-// body, an optional layout XML file, and an optional nav-graph XML
-// file. Flags select whether the layout/graph are pointed at by an
-// explicit [preview] key or found via [preview] resources = "res".
-// Returns the malloc'd project dir, or NULL.
-static char *make_scratch2(const char *flow, const char *bindings,
-    const char *layout, const char *graph, int flags) {
+// Build a scratch project: flow text, an optional layout XML file,
+// and an optional nav-graph XML file. Layout and graph live under
+// res/ and are found via [paths] res. Returns the malloc'd project
+// dir, or NULL.
+static char *make_scratch2(const char *flow,
+    const char *layout, const char *graph) {
   char buf[64];
   ccb_test_tmpdir(buf, sizeof buf, "s23");
   char *sub = NULL;
@@ -301,27 +295,9 @@ static char *make_scratch2(const char *flow, const char *bindings,
     "min_sdk = 26\n"
     "target_sdk = 35\n"
     "compile_sdk = 35\n"
-    "[preview]\n"
-    "styles = \"styles\"\n"
-    "flow = \"flow\"\n"
-    "phone_width = 390\n"
-    "phone_height = 844\n");
-  if ((flags & SCR_LAYOUT_KEY) != 0) {
-    ccb_str_append(&toml, "layout = \"res/layout\"\n");
-  }
-  if ((flags & SCR_GRAPH_KEY) != 0) {
-    ccb_str_append(&toml, "nav_graph = \"res/navigation\"\n");
-  }
-  if ((flags & SCR_RESOURCES) != 0) {
-    ccb_str_append(&toml, "resources = \"res\"\n");
-  }
-  if (bindings != NULL) {
-    ccb_str_append(&toml, "[preview.bindings]\n");
-    ccb_str_append(&toml, bindings);
-  }
-  ccb_str_append(&toml,
     "[paths]\n"
-    "manifest = \"src/main/AndroidManifest.xml\"\n");
+    "manifest = \"src/main/AndroidManifest.xml\"\n"
+    "res = \"res\"\n");
   path = join2(dir, "ccb.toml");
   if (write_all(path, toml.buf) != 0) {
     free(path);
@@ -399,7 +375,11 @@ static const char *k_graph =
 int main(void) {
   // --- Fixture: conditional branches (if/else, when, else-if
   // chain, startActivity in a branch, named handler with a branch).
-  // A nav inside a nested lambda in a branch is still no edge.
+  // The declared scan is flat: every direct nav() inside an
+  // inline onClick lambda becomes an unconditional edge, so the
+  // conditions are not annotated here; the startActivity and the
+  // helper call produce no edge. Branch annotation lives in the
+  // real-mode case in test_analyze_phase2.c.
   {
     char *toml = fixture_toml_path("branches");
     an_analysis *p = load_project(toml);
@@ -414,31 +394,28 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       if (home != NULL) {
-        CHECK(home->nedges == 9);
-        CHECK(has_edge_branch(home, "Cond", "Detail", "if ready: then"));
-        CHECK(has_edge_branch(home, "Cond", "Form", "if ready: else"));
-        CHECK(has_edge_branch(home, "When", "Detail",
-          "when state: is Loaded"));
-        CHECK(has_edge_branch(home, "When", "Form", "when state: else"));
-        CHECK(has_edge_branch(home, "Chain", "Detail", "if a: then"));
-        CHECK(has_edge_branch(home, "Chain", "Form", "else if b: then"));
-        CHECK(has_edge_branch(home, "Chain", "Detail", "else if b: else"));
-        CHECK(has_edge_branch(home, "Act", "DetailActivity",
-          "if ready: then"));
-        CHECK(has_edge_branch(home, "Named", "Form", "if ready: then"));
-        CHECK(!has_edge_from(home, "Nested"));
+        CHECK(home->nedges == 7);
+        CHECK(has_edge_branch(home, "Cond", "Detail", NULL));
+        CHECK(has_edge_branch(home, "Cond", "Form", NULL));
+        CHECK(has_edge_branch(home, "When", "Detail", NULL));
+        CHECK(has_edge_branch(home, "When", "Form", NULL));
+        CHECK(has_edge_branch(home, "Chain", "Detail", NULL));
+        CHECK(has_edge_branch(home, "Chain", "Form", NULL));
+        CHECK(has_edge_branch(home, "Nested", "Detail", NULL));
+        CHECK(!has_edge_from(home, "Act"));
+        CHECK(!has_edge_from(home, "Named"));
       }
       ccb_str_init(&tree);
       an_render_logic_tree(&tree, p);
       CHECK(ccb_test_contains(tree.buf,
-        "-> Detail via \"Cond\" [if ready: then]"));
+        "-> Detail via \"Cond\""));
       CHECK(ccb_test_contains(tree.buf,
-        "-> Form via \"When\" [when state: else]"));
+        "-> Form via \"When\""));
       ccb_str_free(&tree);
       ccb_str_init(&json);
       an_project_json(&json, p);
-      CHECK(ccb_test_contains(json.buf, "\"branch\":\"if ready: then\""));
-      CHECK(ccb_test_contains(json.buf, "\"branch\":\"when state: else\""));
+      CHECK(ccb_test_contains(json.buf, "\"from\":\"Cond\",\"target\":\"Detail\""));
+      CHECK(ccb_test_contains(json.buf, "\"from\":\"When\",\"target\":\"Form\""));
       ccb_str_free(&json);
       an_project_free(p);
     }
@@ -517,10 +494,12 @@ int main(void) {
     }
     free(toml);
   }
-  // --- Fixture: NavController navigate() through a nav graph
-  // (R.id.x, chained findNavController(), string form, unknown id,
-  // action ids are not destinations, navigate() outside a handler
-  // is not an edge).
+  // --- Fixture: NavController navigate() through a nav graph.
+  // The declared scan only handles nav()/navigateTo(), so
+  // navigate() inside inline onClick lambdas records no edge;
+  // the graph is exercised through bound real-mode handlers
+  // (see the real-mode case in test_analyze_phase2.c). The
+  // navigate() outside a handler is still not an edge.
   {
     char *toml = fixture_toml_path("navgraph");
     an_analysis *p = load_project(toml);
@@ -532,12 +511,11 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       if (home != NULL) {
-        CHECK(home->nedges == 4);
-        CHECK(has_edge(home, "A", "Detail"));
-        CHECK(has_edge(home, "B", "Form"));
-        CHECK(has_edge(home, "C", NULL));
-        CHECK(edge_unknown_is(home, "C", NULL, 1));
-        CHECK(has_edge(home, "D", "Detail"));
+        CHECK(home->nedges == 0);
+        CHECK(!has_edge_from(home, "A"));
+        CHECK(!has_edge_from(home, "B"));
+        CHECK(!has_edge_from(home, "C"));
+        CHECK(!has_edge_from(home, "D"));
         CHECK(!has_edge_from(home, "E"));
         CHECK(!has_edge_from(home, "Home"));
       }
@@ -545,15 +523,17 @@ int main(void) {
     }
     free(toml);
   }
-  // --- Scratch: navigate() with no graph file at all -> unknown
-  // edge, never a guess, no crash.
+  // --- Scratch: navigate() inside an inline onClick lambda is
+  // not a declared nav (the declared scan only handles nav() /
+  // navigateTo()): no edge, never a guess, no crash — with or
+  // without a graph file. Graph navigation needs a bound handler;
+  // see the real-mode case in test_analyze_phase2.c.
   {
     char *dir = make_scratch2(
       "fun Home() {\n"
-      "  Column { Button(\"A\") }\n"
-      "  aButton.setOnClickListener { navController.navigate(R.id.detail) }\n"
+      "  Column { Button(\"A\", onClick = { navController.navigate(R.id.detail) }) }\n"
       "}\n",
-      "aButton = \"A\"\n", NULL, NULL, 0);
+      NULL, NULL);
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -564,53 +544,21 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       if (home != NULL) {
-        CHECK(home->nedges == 1);
-        CHECK(has_edge(home, "A", NULL));
-        CHECK(home->edges[0].unknown == 1);
+        CHECK(home->nedges == 0);
       }
       an_project_free(p);
     }
     free(dir);
   }
   // --- Scratch: navigate() with a non-literal destination, and
-  // navigate() with literal arguments through an explicit graph.
+  // navigate() with literal arguments, through a graph file: still
+  // no declared edge.
   {
     char *dir = make_scratch2(
       "fun Home() {\n"
-      "  Column { Button(\"A\") Button(\"B\") }\n"
-      "  aButton.setOnClickListener { navController.navigate(destId) }\n"
-      "  bButton.setOnClickListener { navController.navigate(R.id.detail, \"note-42\") }\n"
+      "  Column { Button(\"A\", onClick = { navController.navigate(destId) }) Button(\"B\", onClick = { navController.navigate(R.id.detail, \"note-42\") }) }\n"
       "}\n",
-      "aButton = \"A\"\nbButton = \"B\"\n", NULL, k_graph, SCR_GRAPH_KEY);
-    an_analysis *p = NULL;
-    an_screen *home = NULL;
-    const char *b_args[] = { "note-42" };
-    CHECK(dir != NULL);
-    append_targets(dir);
-    p = load_scratch(dir);
-    CHECK(p != NULL);
-    if (p != NULL) {
-      home = find_screen(p, "Home");
-      CHECK(home != NULL);
-      if (home != NULL) {
-        CHECK(home->nedges == 2);
-        CHECK(has_edge(home, "A", NULL));
-        CHECK(has_edge(home, "B", "Detail"));
-        CHECK(edge_args_is(home, "B", "Detail", b_args, 1));
-      }
-      an_project_free(p);
-    }
-    free(dir);
-  }
-  // --- Scratch: nav graph found via [preview] resources fallback
-  // (no nav_graph key), and nav_graph as a single file.
-  {
-    char *dir = make_scratch2(
-      "fun Home() {\n"
-      "  Column { Button(\"A\") }\n"
-      "  aButton.setOnClickListener { navController.navigate(R.id.form) }\n"
-      "}\n",
-      "aButton = \"A\"\n", NULL, k_graph, SCR_RESOURCES);
+      NULL, k_graph);
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -621,25 +569,20 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       if (home != NULL) {
-        CHECK(has_edge(home, "A", "Form"));
+        CHECK(home->nedges == 0);
       }
       an_project_free(p);
     }
     free(dir);
   }
-  // --- Scratch: nested conditionals compound their labels; a
-  // braceless else and a braceless when-free else chain both yield
-  // branch edges; a nav inside a callback in a branch is no edge.
+  // --- Scratch: nav graph present under [paths] res, navigate()
+  // still not a declared edge.
   {
     char *dir = make_scratch2(
       "fun Home() {\n"
-      "  Column { Button(\"A\") Button(\"B\") Button(\"C\") }\n"
-      "  aButton.setOnClickListener { if (x) { if (y) { nav(\"Detail\") } } }\n"
-      "  bButton.setOnClickListener { if (x) nav(\"Detail\") else nav(\"Form\") }\n"
-      "  cButton.setOnClickListener { when (s) { is Ready -> run { nav(\"Detail\") } } }\n"
+      "  Column { Button(\"A\", onClick = { navController.navigate(R.id.form) }) }\n"
       "}\n",
-      "aButton = \"A\"\nbButton = \"B\"\ncButton = \"C\"\n",
-      NULL, NULL, 0);
+      NULL, k_graph);
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -650,20 +593,46 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       if (home != NULL) {
-        CHECK(home->nedges == 3);
-        CHECK(has_edge_branch(home, "A", "Detail",
-          "if x: then, if y: then"));
-        CHECK(has_edge_branch(home, "B", "Detail", "if x: then"));
-        CHECK(has_edge_branch(home, "B", "Form", "if x: else"));
-        CHECK(!has_edge_from(home, "C"));
+        CHECK(home->nedges == 0);
       }
       an_project_free(p);
     }
     free(dir);
   }
-  // --- Scratch: declared beats derived for branch edges too —
-  // same destination dedups silently, disagreement warns P1020 and
-  // the declared edge stands.
+  // --- Scratch: nested conditionals in inline onClick lambdas:
+  // the declared scan is flat, so each direct nav() becomes an
+  // unconditional edge (labels compound only in the handler-body
+  // scan; see the real-mode case in test_analyze_phase2.c).
+  {
+    char *dir = make_scratch2(
+      "fun Home() {\n"
+      "  Column { Button(\"A\", onClick = { if (x) { if (y) { nav(\"Detail\") } } }) Button(\"B\", onClick = { if (x) nav(\"Detail\") else nav(\"Form\") }) Button(\"C\", onClick = { when (s) { is Ready -> run { nav(\"Detail\") } } }) }\n"
+      "}\n",
+      NULL, NULL);
+    an_analysis *p = NULL;
+    an_screen *home = NULL;
+    CHECK(dir != NULL);
+    append_targets(dir);
+    p = load_scratch(dir);
+    CHECK(p != NULL);
+    if (p != NULL) {
+      home = find_screen(p, "Home");
+      CHECK(home != NULL);
+      if (home != NULL) {
+        CHECK(home->nedges == 4);
+        CHECK(has_edge_branch(home, "A", "Detail", NULL));
+        CHECK(has_edge_branch(home, "B", "Detail", NULL));
+        CHECK(has_edge_branch(home, "B", "Form", NULL));
+        CHECK(has_edge_branch(home, "C", "Detail", NULL));
+      }
+      an_project_free(p);
+    }
+    free(dir);
+  }
+  // --- Scratch: declared edges plus unbound identifier handlers
+  // for branch edges: the declared edges stand, no P1020 (the
+  // derived handlers are unbound, so there are no derived edges),
+  // one P1019 per unbound receiver.
   {
     char *dir = make_scratch2(
       "fun Home() {\n"
@@ -671,8 +640,7 @@ int main(void) {
       "  sameButton.setOnClickListener { if (ready) { nav(\"Detail\") } }\n"
       "  diffButton.setOnClickListener { if (ready) { nav(\"Detail\") } }\n"
       "}\n",
-      "sameButton = \"Same\"\ndiffButton = \"Diff\"\n",
-      NULL, NULL, 0);
+      NULL, NULL);
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);
@@ -688,8 +656,8 @@ int main(void) {
         CHECK(has_edge(home, "Diff", "Form"));
         CHECK(!has_edge(home, "Diff", "Detail"));
       }
-      CHECK(diag_count(p, "CCB-P1020") == 1);
-      CHECK(diag_message_contains(p, "CCB-P1020", "Diff"));
+      CHECK(diag_count(p, "CCB-P1019") == 2);
+      CHECK(diag_count(p, "CCB-P1020") == 0);
       an_project_free(p);
     }
     free(dir);
@@ -704,13 +672,12 @@ int main(void) {
       "fun onOpenClick(v: View) { nav(\"Detail\") }\n"
       "fun onQuietClick(v: View) { }\n"
       "fun onCommentClick(v: View) { nav(\"Form\") }\n",
-      "open_button = \"Open note\"\nquiet_button = \"Quiet\"\ncomment_button = \"Open note\"\n",
       "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
       "  <!-- <Button android:id=\"@+id/comment_button\" android:onClick=\"onCommentClick\" /> -->\n"
-      "  <Button android:id=\"@+id/open_button\" android:onClick=\"onOpenClick\" />\n"
-      "  <Button android:id=\"@+id/quiet_button\" android:onClick=\"onQuietClick\" />\n"
+      "  <Button android:id=\"@+id/open_button\" android:onClick=\"onOpenClick\" android:text=\"Open note\" />\n"
+      "  <Button android:id=\"@+id/quiet_button\" android:onClick=\"onQuietClick\" android:text=\"Quiet\" />\n"
       "</LinearLayout>\n",
-      NULL, SCR_LAYOUT_KEY);
+      NULL);
     an_analysis *p = NULL;
     an_screen *home = NULL;
     CHECK(dir != NULL);

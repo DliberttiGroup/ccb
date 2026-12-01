@@ -13,9 +13,3 @@ compile_sdk = 35
 manifest = "src/main/AndroidManifest.xml"
 res = "src/main/res"
 kotlin = "src/main/kotlin"
-
-[preview]
-styles = "styles"
-flow = "flow"
-phone_width = 390
-phone_height = 844

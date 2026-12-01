@@ -67,7 +67,7 @@ int main(void) {
   p = ccb_path_join(sub, "Helper.kt");
   write_text(p, "fun Helper() {}");
   free(p);
-  write_text(toml, "[preview]\n");
+  write_text(toml, "ccb_version = 1\n");
 
   // ---------- debounce: fake clock, no sleeping ----------
   memset(&d, 0, sizeof(d));
@@ -198,7 +198,7 @@ int main(void) {
   next = NULL;
 
   // ccb.toml itself is watched: modifying it flips the diff.
-  write_text(toml, "[preview]\nstrict = true\n");
+  write_text(toml, "ccb_version = 1\n# comment\n");
   next = take_ok(root, flow, toml);
   CHECK(ccb_watch_snapshot_changed(snap, next) == 1);
   ccb_watch_snapshot_free(snap);

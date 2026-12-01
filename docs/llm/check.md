@@ -23,7 +23,7 @@
 ## 输出
 
 - 人类可读模式：工具链报告在 stdout，诊断在 stderr，带 `error[CODE]` 前缀（包括告警——按代码和退出码判断通过/失败，不要按此前缀；见[诊断](diagnostics.md)）。
-- `--json`：一个 `check` 对象。存在分析错误时 `"ok"` 为 false；带 `--warnings-as-errors` 且存在任何告警时也为 false；分析适用时 `"diagnostics"` 包含分析诊断（`code`、`phase`、`message`、`file`、`line`）。没有可用 `[preview]` 小节的项目根本没有 `"diagnostics"` 键：分析不适用，不是失败。
+- `--json`：一个 `check` 对象。存在分析错误时 `"ok"` 为 false；带 `--warnings-as-errors` 且存在任何告警时也为 false；分析适用时 `"diagnostics"` 包含分析诊断（`code`、`phase`、`message`、`file`、`line`）。没有 flow 草图也没有 Kotlin 源码的项目根本没有 `"diagnostics"` 键：分析不适用，不是失败。
 
 ## 告警
 
@@ -46,7 +46,7 @@
 
 ## 布局几何：静态近似
 
-P1003/P1004/P1009 只在真实布局的方框上运行。仅有 flow 的屏幕没有几何，因此永远不会误报。几何根据布局 XML、对照手机视口（`[preview]` 的 `phone_width`/`phone_height`，默认 390×844）以 dp 为单位计算。规则：
+P1003/P1004/P1009 只在真实布局的方框上运行。仅有 flow 的屏幕没有几何，因此永远不会误报。几何根据布局 XML、对照手机视口（默认 390×844）以 dp 为单位计算。规则：
 
 - `layout_width` / `layout_height`：字面量 `Ndp` 就是 N，`match_parent` 填满父容器，`wrap_content` 按绘制文本定宽（与裁剪检查用同一度量）。其他值——`0dp`、`@dimen/...`、未知单位——不带几何，该方框会被跳过，永远不告警。
 - `layout_margin`（以及各边的 margin）会偏移方框；margin 可以把方框推出屏幕（P1004）。
@@ -80,7 +80,7 @@ post-preview 计划把四个新检查编号为 P1010–P1013。但 P1010–P1012
 
 ## 演示 fixture
 
-`tests/fixtures/preview/check-demo/` 是一个纯真实代码项目，每种告警各有一条：P1003、P1004、P1009、P1006、P1016，以及 P1013 三条（未使用的字符串、布局、drawable）。在那里运行 `ccb check` 的退出码为 0（告警只是建议）；`ccb check --warnings-as-errors` 的退出码为 1。`examples/hello` 没有 `[preview]` 小节，分析不适用，`ccb check` 不多报告任何内容。
+`tests/fixtures/preview/check-demo/` 是一个纯真实代码项目，每种告警各有一条：P1003、P1004、P1009、P1006、P1016，以及 P1013 三条（未使用的字符串、布局、drawable）。在那里运行 `ccb check` 的退出码为 0（告警只是建议）；`ccb check --warnings-as-errors` 的退出码为 1。`examples/hello` 有 Kotlin 源码，分析适用且干净，`ccb check` 不多报告任何内容。
 
 ## 已知限制
 

@@ -197,7 +197,8 @@ int ccb_cmd_check(ccb_args *a) {
   // SDK resolution — warnings print even when the toolchain is
   // missing. Errors fail (exit 1); warnings do not, unless
   // --warnings-as-errors is set (strict CI: any warning fails).
-  // A project with no usable [preview] section is not applicable,
+  // A project with no flow sketches and no Kotlin sources is not
+  // applicable,
   // not a failure, and stays silent.
   an_analysis *analysis = NULL;
   long analysis_errors = 0;

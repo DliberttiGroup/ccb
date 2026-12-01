@@ -45,8 +45,7 @@ static void lsp_parse_flow(ccb_lsp_server *s, ccb_lsp_flow_entry *e) {
   ccb_diag_list_free(&e->diags);
   ccb_diag_list_init(&e->diags);
   an_flow_parse_full(e->arena, text, e->path, &e->diags,
-    &e->screens, &e->nscreens, s->cfg->preview_binding_keys,
-    s->cfg->preview_binding_values, s->cfg->preview_binding_count,
+    &e->screens, &e->nscreens, NULL, NULL, 0,
     s->onclick_methods, s->onclick_labels, s->nonclick,
     s->graph_keys, s->graph_vals, s->ngraph,
     &e->pending, &e->npending);
@@ -112,16 +111,18 @@ static void lsp_resync_flow(ccb_lsp_server *s) {
   size_t ncand = 0;
   size_t capcand = 0;
   size_t i = 0;
-  if (s->cfg != NULL && s->cfg->preview_flow != NULL) {
+  char *flow = s->cfg != NULL ? an_flow_dir(s->cfg) : NULL;
+  if (flow != NULL) {
     char **files = NULL;
     size_t nfiles = 0;
-    if (ccb_collect_files(s->cfg->preview_flow, ".kt", &files,
+    if (ccb_collect_files(flow, ".kt", &files,
         &nfiles) == CCB_OK) {
       for (i = 0; i < nfiles; i++) {
         lsp_str_array_add(&cand, &ncand, &capcand, files[i]);
       }
       ccb_free_str_array(files, nfiles);
     }
+    free(flow);
   }
   for (i = 0; i < s->ndocs; i++) {
     if (lsp_classify(s, s->docs[i].path) == CCB_LSP_FLOW) {
@@ -152,37 +153,15 @@ static int lsp_str_eq(const char *a, const char *b) {
   return strcmp(a, b) == 0;
 }
 
-static int lsp_bindings_equal(const ccb_config *a, const ccb_config *b) {
-  size_t i = 0;
-  if (a == NULL || b == NULL) {
-    return a == b;
-  }
-  if (a->preview_binding_count != b->preview_binding_count) {
-    return 0;
-  }
-  for (i = 0; i < a->preview_binding_count; i++) {
-    if (!lsp_str_eq(a->preview_binding_keys[i],
-        b->preview_binding_keys[i])) {
-      return 0;
-    }
-    if (!lsp_str_eq(a->preview_binding_values[i],
-        b->preview_binding_values[i])) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
 // Reload the config after a ccb.toml change. Returns 0 on success
 // (s->cfg replaced; sets the flow-invalidate and watch-rebuild
-// consequences), -1 when the new config is unloadable or has no
-// usable [preview] section — the old config is kept and the caller
+// consequences), -1 when the new config is unloadable or analysis
+// does not apply to it — the old config is kept and the caller
 // keeps the last good project, like watch mode keeps the last good
 // render on a broken save.
 static int lsp_reload_config(ccb_lsp_server *s) {
   ccb_config *ncfg = NULL;
   ccb_diag_list dl;
-  int bindings_changed = 0;
   int dirs_changed = 0;
   int xml_paths_changed = 0;
   ccb_diag_list_init(&dl);
@@ -195,17 +174,36 @@ static int lsp_reload_config(ccb_lsp_server *s) {
     return -1;
   }
   ccb_diag_list_free(&dl);
-  bindings_changed = !lsp_bindings_equal(s->cfg, ncfg);
-  dirs_changed = !lsp_str_eq(s->cfg->preview_flow, ncfg->preview_flow);
-  xml_paths_changed = !lsp_str_eq(s->cfg->preview_nav_graph,
-      ncfg->preview_nav_graph) ||
-    !lsp_str_eq(s->cfg->preview_layout, ncfg->preview_layout) ||
-    !lsp_str_eq(s->cfg->preview_resources, ncfg->preview_resources);
+  {
+    // Derived input dirs, old vs new: the flow dir, nav-graph,
+    // layout, and values dirs all derive from the config, so a
+    // path change in the TOML shows up here.
+    char *old_flow = an_flow_dir(s->cfg);
+    char *new_flow = an_flow_dir(ncfg);
+    char *old_nav = an_preview_nav_path(s->cfg);
+    char *new_nav = an_preview_nav_path(ncfg);
+    char *old_layout = an_preview_layout_path(s->cfg);
+    char *new_layout = an_preview_layout_path(ncfg);
+    char *old_values = an_values_dir(s->cfg);
+    char *new_values = an_values_dir(ncfg);
+    dirs_changed = !lsp_str_eq(old_flow, new_flow);
+    xml_paths_changed = !lsp_str_eq(old_nav, new_nav) ||
+      !lsp_str_eq(old_layout, new_layout) ||
+      !lsp_str_eq(old_values, new_values);
+    free(old_flow);
+    free(new_flow);
+    free(old_nav);
+    free(new_nav);
+    free(old_layout);
+    free(new_layout);
+    free(old_values);
+    free(new_values);
+  }
   ccb_config_free(s->cfg);
   s->cfg = ncfg;
-  if (bindings_changed || xml_paths_changed) {
-    // Bindings and the graph/layout mapping are flow-parse inputs:
-    // every cached flow parse is stale.
+  if (xml_paths_changed) {
+    // The graph/layout mapping is a flow-parse input: every cached
+    // flow parse is stale.
     size_t i = 0;
     for (i = 0; i < s->nflow; i++) {
       s->flow[i].dirty = 1;
@@ -214,15 +212,17 @@ static int lsp_reload_config(ccb_lsp_server *s) {
   if (dirs_changed) {
     // The watch context and snapshot are tied to the old dirs.
     int used = 0;
+    char *flow = an_flow_dir(s->cfg);
     ccb_watch_end(s->watch_ctx);
     s->watch_ctx = NULL;
     ccb_watch_snapshot_free(s->watch_snap);
     s->watch_snap = NULL;
     ccb_watch_begin(s->config_dir,
-      s->cfg->preview_flow, s->toml_path, &s->watch_ctx, &used);
+      flow, s->toml_path, &s->watch_ctx, &used);
     CCB_UNUSED(used);
     ccb_watch_snapshot_take(s->config_dir,
-      s->cfg->preview_flow, s->toml_path, &s->watch_snap);
+      flow, s->toml_path, &s->watch_snap);
+    free(flow);
   }
   return 0;
 }
@@ -328,9 +328,13 @@ static an_analysis *lsp_build(ccb_lsp_server *s, ccb_diag_list *dl) {
     // XML, same as the CLI load path, so the published diagnostics
     // match.
     an_collect_resource_refs(s->cfg, arena, p);
-    an_project_assemble(p, screens, nscreens, pending, npending,
-      s->cfg->preview_resources, res_root, dl, s->graph_vals,
-      s->ngraph, manifest_acts, nmanifest_acts, s->cfg->package);
+    {
+      char *values_dir = an_values_dir(s->cfg);
+      an_project_assemble(p, screens, nscreens, pending, npending,
+        values_dir, res_root, dl, s->graph_vals,
+        s->ngraph, manifest_acts, nmanifest_acts, s->cfg->package);
+      free(values_dir);
+    }
     free(res_root);
     // The launcher is the entry screen when no screen is named
     // "Home": same move as the load path, after assembly.

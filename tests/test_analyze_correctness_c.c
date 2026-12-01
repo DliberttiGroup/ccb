@@ -189,10 +189,9 @@ static an_edge *find_edge(an_screen *screen, const char *from) {
 }
 
 // Build a scratch project dir with a flow/ subdir and a minimal
-// ccb.toml carrying the given [preview.bindings] text (NULL for
-// none). Returns the project dir; tests join flow/ and ccb.toml
+// ccb.toml. Returns the project dir; tests join flow/ and ccb.toml
 // onto it themselves.
-static char *mk_proj(const char *bindings) {
+static char *mk_proj(void) {
   char scratch[64];
   ccb_test_tmpdir(scratch, sizeof scratch, "cc");
   char *proj = NULL;
@@ -232,16 +231,8 @@ static char *mk_proj(const char *bindings) {
     "min_sdk = 26\n"
     "target_sdk = 35\n"
     "compile_sdk = 35\n"
-    "[preview]\n"
-    "flow = \"flow\"\n"
-    "phone_width = 390\n"
-    "phone_height = 844\n"
     "[paths]\n"
     "manifest = \"src/main/AndroidManifest.xml\"\n");
-  if (bindings != NULL) {
-    ccb_str_append(&s, "[preview.bindings]\n");
-    ccb_str_append(&s, bindings);
-  }
   write_all(toml, s.buf != NULL ? s.buf : "");
   ccb_str_free(&s);
   free(flow);
@@ -363,9 +354,12 @@ static void check_golden_file(const char *label, const char *actual,
 
 int main(void) {
   // (1) Nested-block nav warns CCB-P1025, records no edge: the
-  // P3 Nested shape (nav inside a runLater block).
+  // nav sits inside a runLater block in a helper the inline
+  // onClick lambda calls, and the declared scan never follows
+  // the helper — so the nav is unattributed. The helper is a
+  // handler, not a screen.
   {
-    char *proj = mk_proj("nestedButton = \"Nested\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
@@ -375,9 +369,9 @@ int main(void) {
     toml = join2(proj, "ccb.toml");
     CHECK(write_joined(flow, "Home.kt",
       "fun Home() {\n"
-      "  Column { Button(\"Nested\") }\n"
-      "  nestedButton.setOnClickListener { runLater { nav(\"Detail\") } }\n"
-      "}\n") == 0);
+      "  Column { Button(\"Nested\", onClick = { openDetail() }) }\n"
+      "}\n"
+      "fun openDetail() { runLater { nav(\"Detail\") } }\n") == 0);
     p = load_project(toml);
     CHECK(p != NULL);
     if (p != NULL) {
@@ -385,6 +379,7 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       CHECK(find_edge(home, "Nested") == NULL);
+      CHECK(find_screen(p, "openDetail") == NULL);
       CHECK(diag_count(p, "CCB-P1025") == 1);
       CHECK(diag_message_contains(p, "CCB-P1025", "unattributed"));
       an_project_free(p);
@@ -393,13 +388,14 @@ int main(void) {
     free(toml);
     free(proj);
   }
-  // (2) Depth-2 helper nav warns: mid() is followed one level from
-  // the button, leaf() inside mid() is not, so leaf()'s nav is
-  // unattributed — warned, never invented as an edge. Neither
-  // helper is a screen (mid via the lambda, leaf via the fixed
-  // point over mid's body).
+  // (2) Depth-2 helper nav warns: mid() is called from an unbound
+  // listener, leaf() inside mid() is not followed, so leaf()'s
+  // nav is unattributed — warned, never invented as an edge.
+  // Neither helper is a screen (mid via the lambda, leaf via the
+  // fixed point over mid's body). The unbound listener warns
+  // P1019 as well.
   {
-    char *proj = mk_proj("deepButton = \"Deep\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
@@ -423,6 +419,7 @@ int main(void) {
       CHECK(find_edge(home, "Deep") == NULL);
       CHECK(find_screen(p, "mid") == NULL);
       CHECK(find_screen(p, "leaf") == NULL);
+      CHECK(diag_count(p, "CCB-P1019") == 1);
       CHECK(diag_count(p, "CCB-P1025") == 1);
       an_project_free(p);
     }
@@ -430,13 +427,14 @@ int main(void) {
     free(toml);
     free(proj);
   }
-  // (3) Handler-referencing-handler nav warns: h1 is scanned from
-  // the button, but its setOnClickListener(::h2) attachment is not
-  // a scan position, so h2 is never scanned and h2's nav is
-  // unattributed. Both funs are handlers, not screens (h2 via the
-  // :: reference from h1's body).
+  // (3) Handler-referencing-handler nav warns: h1 is resolved
+  // from the unbound button, but its setOnClickListener(::h2)
+  // attachment is not a scan position, so h2 is never scanned
+  // and h2's nav is unattributed. Both funs are handlers, not
+  // screens (h2 via the :: reference from h1's body). The
+  // unbound button warns P1019 as well.
   {
-    char *proj = mk_proj("goButton = \"Go\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
@@ -462,6 +460,7 @@ int main(void) {
       CHECK(find_edge(home, "Go") == NULL);
       CHECK(find_screen(p, "h1") == NULL);
       CHECK(find_screen(p, "h2") == NULL);
+      CHECK(diag_count(p, "CCB-P1019") == 1);
       CHECK(diag_count(p, "CCB-P1025") == 1);
       an_project_free(p);
     }
@@ -470,17 +469,14 @@ int main(void) {
     free(proj);
   }
   // (4) Candidacy: helper, val-held, and cross-file funs are not
-  // screens, and their edges still resolve to the buttons.
+  // screens. With no binding table their attachments are unbound,
+  // so they warn P1019 and record no edges.
   {
-    char *proj = mk_proj(
-      "helperButton = \"Helper nav\"\n"
-      "crossButton = \"Cross file\"\n"
-      "varButton = \"Var ref\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
     an_screen *home = NULL;
-    an_edge *e = NULL;
     CHECK(proj != NULL);
     flow = join2(proj, "flow");
     toml = join2(proj, "ccb.toml");
@@ -506,18 +502,13 @@ int main(void) {
       (void)an_project_diagnose(p);
       home = find_screen(p, "Home");
       CHECK(home != NULL);
-      e = find_edge(home, "Helper nav");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Detail") == 0);
-      e = find_edge(home, "Cross file");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Form") == 0);
-      e = find_edge(home, "Var ref");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Form") == 0);
+      CHECK(find_edge(home, "Helper nav") == NULL);
+      CHECK(find_edge(home, "Cross file") == NULL);
+      CHECK(find_edge(home, "Var ref") == NULL);
       CHECK(find_screen(p, "openDetail") == NULL);
       CHECK(find_screen(p, "onVarClick") == NULL);
       CHECK(find_screen(p, "onCrossClick") == NULL);
+      CHECK(diag_count(p, "CCB-P1019") == 3);
       an_project_free(p);
     }
     free(flow);
@@ -529,7 +520,7 @@ int main(void) {
   // candidacy pass only counts listener-lambda and handler-body
   // calls, never UI-body composition.
   {
-    char *proj = mk_proj(NULL);
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
@@ -562,8 +553,9 @@ int main(void) {
   // (6) Ambiguous handler navs are reported by P1024, not repeated
   // as P1025: the reference names the ambiguity, so the bodies'
   // navs are accounted for, not silent and not double-reported.
+  // The ambiguous attachment warns no P1019.
   {
-    char *proj = mk_proj("goButton = \"Go\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
@@ -593,6 +585,7 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       CHECK(find_edge(home, "Go") == NULL);
+      CHECK(diag_count(p, "CCB-P1019") == 0);
       CHECK(diag_count(p, "CCB-P1024") == 1);
       CHECK(diag_count(p, "CCB-P1025") == 0);
       CHECK(find_screen(p, "shared") == NULL);

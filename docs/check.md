@@ -34,9 +34,9 @@ resolution.
   error exists, or when `--warnings-as-errors` is set and any
   warning exists; `"diagnostics"` holds the analysis diagnostics
   (`code`, `phase`, `message`, `file`, `line`) when analysis
-  applies. A project with no usable `[preview]` section has no
-  `"diagnostics"` key at all: analysis is not applicable, not a
-  failure.
+  applies. A project with no flow sketches and no Kotlin sources
+  has no `"diagnostics"` key at all: analysis is not applicable,
+  not a failure.
 
 ## Platform fallback
 
@@ -78,9 +78,8 @@ fire; the table above is the warning set this command is for.
 
 P1003/P1004/P1009 run on real-layout boxes only. Flow-only
 screens carry no geometry and never warn spuriously. Geometry is
-computed from the layout XML against the phone viewport
-(`[preview]` `phone_width`/`phone_height`, default 390×844), in
-dp units. Rules:
+computed from the layout XML against the phone viewport (default
+390×844), in dp units. Rules:
 
 - `layout_width` / `layout_height`: a literal `Ndp` is N,
   `match_parent` fills the parent, `wrap_content` sizes from the
@@ -155,8 +154,8 @@ one warning of each kind: P1003, P1004, P1009, P1006, P1016, and
 P1013 three times (an unused string, an unused layout, an unused
 drawable). `ccb check` there exits 0 (warnings are advisory);
 `ccb check --warnings-as-errors` exits 1.
-`examples/hello` has no `[preview]` section, so analysis does
-not apply and `ccb check` reports nothing extra.
+`examples/hello` has Kotlin sources, so analysis applies and is
+clean: `ccb check` reports nothing extra.
 
 ## Known limitations
 

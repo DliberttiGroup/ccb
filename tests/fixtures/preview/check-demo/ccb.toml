@@ -21,8 +21,3 @@ kotlin = "src/main/kotlin"
 # P1006 (dead screen), P1016 (unresolved @string), P1013 (unused
 # string, unused layout, unused drawable — three P1013s). See
 # docs/check.md.
-[preview]
-layout = "src/main/res/layout"
-resources = "src/main/res/values"
-phone_width = 390
-phone_height = 844

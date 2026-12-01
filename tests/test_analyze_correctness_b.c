@@ -191,10 +191,9 @@ static an_edge *find_edge(an_screen *screen, const char *from) {
 }
 
 // Build a scratch project dir with a flow/ subdir and a minimal
-// ccb.toml carrying the given [preview.bindings] text (NULL for
-// none). Returns the project dir; tests join flow/ and ccb.toml
+// ccb.toml. Returns the project dir; tests join flow/ and ccb.toml
 // onto it themselves.
-static char *mk_proj(const char *bindings) {
+static char *mk_proj(void) {
   char scratch[64];
   ccb_test_tmpdir(scratch, sizeof scratch, "cb");
   char *proj = NULL;
@@ -234,16 +233,8 @@ static char *mk_proj(const char *bindings) {
     "min_sdk = 26\n"
     "target_sdk = 35\n"
     "compile_sdk = 35\n"
-    "[preview]\n"
-    "flow = \"flow\"\n"
-    "phone_width = 390\n"
-    "phone_height = 844\n"
     "[paths]\n"
     "manifest = \"src/main/AndroidManifest.xml\"\n");
-  if (bindings != NULL) {
-    ccb_str_append(&s, "[preview.bindings]\n");
-    ccb_str_append(&s, bindings);
-  }
   write_all(toml, s.buf != NULL ? s.buf : "");
   ccb_str_free(&s);
   free(flow);
@@ -270,9 +261,12 @@ static char *p3_dir(void) {
 }
 
 int main(void) {
-  // (1) Cross-file :: reference resolves through the index.
+  // (1) Cross-file :: reference resolves through the index: the
+  // handler is marked (not a screen) and its navs are attributed
+  // to the P1019 warning, not an edge — there is no binding
+  // table any more.
   {
-    char *proj = mk_proj("crossButton = \"Cross\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
@@ -300,8 +294,10 @@ int main(void) {
       home = find_screen(p, "Home");
       CHECK(home != NULL);
       e = find_edge(home, "Cross");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Form") == 0);
+      CHECK(e == NULL);
+      CHECK(find_screen(p, "onCrossClick") == NULL);
+      CHECK(diag_count(p, "CCB-P1019") == 1);
+      CHECK(diag_message_contains(p, "CCB-P1019", "crossButton"));
       CHECK(diag_count(p, "CCB-P1024") == 0);
       an_project_free(p);
     }
@@ -310,19 +306,17 @@ int main(void) {
     free(proj);
   }
 
-  // (2) Helper inlining: same-file, cross-file, depth cap, and
-  // branch propagation through a followed helper.
+  // (2) Helper inlining through identifier handlers: with no
+  // binding table the handlers are unbound, so no edges — but the
+  // helpers still resolve through the index (not screens) and warn
+  // once per receiver. Edge attribution for helper follow lives in
+  // the real-mode cases in test_analyze_phase2.c.
   {
-    char *proj = mk_proj(
-      "helpButton = \"Help\"\n"
-      "xhelpButton = \"XHelp\"\n"
-      "deepButton = \"Deep\"\n"
-      "condButton = \"Cond\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
     an_screen *home = NULL;
-    an_edge *e = NULL;
     CHECK(proj != NULL);
     flow = join2(proj, "flow");
     toml = join2(proj, "ccb.toml");
@@ -358,21 +352,19 @@ int main(void) {
       (void)an_project_diagnose(p);
       home = find_screen(p, "Home");
       CHECK(home != NULL);
-      e = find_edge(home, "Help");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Detail") == 0);
-      e = find_edge(home, "XHelp");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Form") == 0);
-      // Depth cap: mid() -> leaf() is a second level, not followed.
+      CHECK(find_edge(home, "Help") == NULL);
+      CHECK(find_edge(home, "XHelp") == NULL);
       CHECK(find_edge(home, "Deep") == NULL);
-      // Branch annotation propagates through the followed helper.
-      e = find_edge(home, "Cond");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Detail") == 0);
-      CHECK(e != NULL && e->branch != NULL &&
-        ccb_test_contains(e->branch, "if ready"));
+      CHECK(find_edge(home, "Cond") == NULL);
+      CHECK(find_screen(p, "openDetail") == NULL);
+      CHECK(find_screen(p, "openForm") == NULL);
+      CHECK(find_screen(p, "mid") == NULL);
+      CHECK(diag_count(p, "CCB-P1019") == 4);
       CHECK(diag_count(p, "CCB-P1024") == 0);
+      // The helpers' navs are never scanned from an unbound
+      // listener, so the sweep reports each once: openDetail,
+      // openForm, leaf.
+      CHECK(diag_count(p, "CCB-P1025") == 3);
       an_project_free(p);
     }
     free(flow);
@@ -380,17 +372,14 @@ int main(void) {
     free(proj);
   }
 
-  // (3) Helper cycles terminate: self-recursion keeps its own nav,
-  // mutual recursion yields nothing but still terminates.
+  // (3) Helper cycles terminate: the handlers are unbound, so no
+  // edges — but the load still terminates (no hang on the cycle).
   {
-    char *proj = mk_proj(
-      "loopButton = \"Loop\"\n"
-      "mutButton = \"Mut\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
     an_screen *home = NULL;
-    an_edge *e = NULL;
     CHECK(proj != NULL);
     flow = join2(proj, "flow");
     toml = join2(proj, "ccb.toml");
@@ -415,10 +404,12 @@ int main(void) {
       (void)an_project_diagnose(p);
       home = find_screen(p, "Home");
       CHECK(home != NULL);
-      e = find_edge(home, "Loop");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Detail") == 0);
+      CHECK(find_edge(home, "Loop") == NULL);
       CHECK(find_edge(home, "Mut") == NULL);
+      CHECK(diag_count(p, "CCB-P1019") == 2);
+      // loop()'s own nav is never scanned from the unbound
+      // listener, so the sweep reports it once.
+      CHECK(diag_count(p, "CCB-P1025") == 1);
       an_project_free(p);
     }
     free(flow);
@@ -426,20 +417,18 @@ int main(void) {
     free(proj);
   }
 
-  // (4) Val-held references: plain val and var resolve; the typed
-  // form is a documented limitation and resolves nothing; the
-  // onClick = h property form resolves too.
+  // (4) Val-held references: plain val and var resolve, and the
+  // onClick = h property form resolves too — but with no binding
+  // table every attachment is unbound: P1019 per receiver, no
+  // edges. The typed form is a documented limitation and resolves
+  // nothing, so it warns nothing either. The referenced fun is
+  // still a handler, not a screen.
   {
-    char *proj = mk_proj(
-      "varButton = \"Var\"\n"
-      "var2Button = \"Var2\"\n"
-      "typedButton = \"Typed\"\n"
-      "propButton = \"Prop\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
     an_screen *home = NULL;
-    an_edge *e = NULL;
     CHECK(proj != NULL);
     flow = join2(proj, "flow");
     toml = join2(proj, "ccb.toml");
@@ -470,17 +459,16 @@ int main(void) {
       (void)an_project_diagnose(p);
       home = find_screen(p, "Home");
       CHECK(home != NULL);
-      e = find_edge(home, "Var");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Form") == 0);
-      e = find_edge(home, "Var2");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Form") == 0);
-      // Typed form: not the plain shape, so no edge (documented).
+      CHECK(find_edge(home, "Var") == NULL);
+      CHECK(find_edge(home, "Var2") == NULL);
       CHECK(find_edge(home, "Typed") == NULL);
-      e = find_edge(home, "Prop");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Form") == 0);
+      CHECK(find_edge(home, "Prop") == NULL);
+      CHECK(find_screen(p, "onVarClick") == NULL);
+      CHECK(diag_count(p, "CCB-P1019") == 3);
+      CHECK(diag_message_contains(p, "CCB-P1019", "varButton"));
+      CHECK(diag_message_contains(p, "CCB-P1019", "var2Button"));
+      CHECK(diag_message_contains(p, "CCB-P1019", "propButton"));
+      CHECK(!diag_message_contains(p, "CCB-P1019", "typedButton"));
       CHECK(diag_count(p, "CCB-P1024") == 0);
       an_project_free(p);
     }
@@ -492,19 +480,14 @@ int main(void) {
   // (5) Ambiguity: same name in two files warns CCB-P1024 once and
   // records nothing, for both :: refs and helper calls. Same-file
   // shadows cross-file; two definitions in one file are not
-  // ambiguous (distinct files are what count).
+  // ambiguous (distinct files are what count). The unambiguous
+  // attachments warn P1019 instead of recording edges.
   {
-    char *proj = mk_proj(
-      "dupButton = \"Dup\"\n"
-      "dup2Button = \"Dup2\"\n"
-      "callButton = \"Call\"\n"
-      "shadowButton = \"Shadow\"\n"
-      "twiceButton = \"Twice\"\n");
+    char *proj = mk_proj();
     char *flow = NULL;
     char *toml = NULL;
     an_analysis *p = NULL;
     an_screen *home = NULL;
-    an_edge *e = NULL;
     CHECK(proj != NULL);
     flow = join2(proj, "flow");
     toml = join2(proj, "ccb.toml");
@@ -546,19 +529,18 @@ int main(void) {
       CHECK(find_edge(home, "Dup") == NULL);
       CHECK(find_edge(home, "Dup2") == NULL);
       CHECK(find_edge(home, "Call") == NULL);
-      // Same-file wins over the cross-file onShadow in A.kt.
-      e = find_edge(home, "Shadow");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Detail") == 0);
-      // Two definitions in one file: first wins, not ambiguous.
-      e = find_edge(home, "Twice");
-      CHECK(e != NULL && e->target != NULL &&
-        strcmp(e->target, "Detail") == 0);
+      CHECK(find_edge(home, "Shadow") == NULL);
+      CHECK(find_edge(home, "Twice") == NULL);
       // One warning per name, not per reference: onDup is
       // referenced three times but warns once.
       CHECK(diag_count(p, "CCB-P1024") == 1);
       CHECK(diag_message_contains(p, "CCB-P1024", "onDup"));
       CHECK(diag_message_contains(p, "CCB-P1024", "2 flow files"));
+      // The three unambiguous attachments warn P1019 instead.
+      CHECK(diag_count(p, "CCB-P1019") == 3);
+      CHECK(diag_message_contains(p, "CCB-P1019", "shadowButton"));
+      CHECK(diag_message_contains(p, "CCB-P1019", "twiceButton"));
+      CHECK(diag_message_contains(p, "CCB-P1019", "callButton"));
       an_project_free(p);
     }
     free(flow);
@@ -607,10 +589,11 @@ int main(void) {
     ccb_arena_destroy(arena);
   }
 
-  // (7) P3-messy-style project: the real p3-messy tree, where
-  // Helper nav, Cross file, and Var ref were missing before
-  // Chunk B, now resolve; Nested stays missing (Chunk C's
-  // unattributed-nav territory) and Mystery stays P1019.
+  // (7) P3-messy-style project: the real p3-messy tree. The
+  // identifier handlers are unbound now (no binding table), so
+  // Helper nav, Cross file, Var ref, Nested, and Mystery record
+  // no edges and warn P1019 once each; the inline "Go" edge and
+  // the layout "Share" edge still resolve.
   {
     char *p3 = p3_dir();
     if (p3 != NULL) {
@@ -630,18 +613,18 @@ int main(void) {
         (void)an_project_diagnose(p);
         home = find_screen(p, "Home");
         CHECK(home != NULL);
-        e = find_edge(home, "Helper nav");
-        CHECK(e != NULL && e->target != NULL &&
-          strcmp(e->target, "Detail") == 0);
-        e = find_edge(home, "Cross file");
-        CHECK(e != NULL && e->target != NULL &&
-          strcmp(e->target, "Form") == 0);
-        e = find_edge(home, "Var ref");
-        CHECK(e != NULL && e->target != NULL &&
-          strcmp(e->target, "Form") == 0);
+        CHECK(find_edge(home, "Helper nav") == NULL);
+        CHECK(find_edge(home, "Cross file") == NULL);
+        CHECK(find_edge(home, "Var ref") == NULL);
         CHECK(find_edge(home, "Nested") == NULL);
         CHECK(find_edge(home, "Mystery") == NULL);
-        CHECK(diag_count(p, "CCB-P1019") == 1);
+        e = find_edge(home, "Go");
+        CHECK(e != NULL && e->target != NULL &&
+          strcmp(e->target, "Detail") == 0);
+        CHECK(diag_count(p, "CCB-P1019") == 5);
+        // openDetail()'s nav is never scanned from the unbound
+        // listener, so the sweep reports it once.
+        CHECK(diag_count(p, "CCB-P1025") == 1);
         an_project_free(p);
       }
       free(copy);

@@ -1,18 +1,12 @@
 fun Home() {
   Column {
-    Button("Cond")
-    Button("When")
-    Button("Chain")
-    Button("Nested")
-    Button("Act")
-    Button("Named")
+    Button("Cond", onClick = { if (ready) { nav("Detail") } else { nav("Form") } })
+    Button("When", onClick = { when (state) { is Loaded -> { nav("Detail") } else -> nav("Form") } })
+    Button("Chain", onClick = { if (a) nav("Detail") else if (b) nav("Form") else nav("Detail") })
+    Button("Nested", onClick = { if (ready) { launch { nav("Detail") } } })
+    Button("Act", onClick = { if (ready) startActivity(Intent(this, DetailActivity::class.java)) })
+    Button("Named", onClick = { onNamed() })
   }
-  condButton.setOnClickListener { if (ready) { nav("Detail") } else { nav("Form") } }
-  whenButton.setOnClickListener { when (state) { is Loaded -> { nav("Detail") } else -> nav("Form") } }
-  chainButton.setOnClickListener { if (a) nav("Detail") else if (b) nav("Form") else nav("Detail") }
-  nestedButton.setOnClickListener { if (ready) { launch { nav("Detail") } } }
-  actButton.setOnClickListener { if (ready) startActivity(Intent(this, DetailActivity::class.java)) }
-  namedButton.setOnClickListener(::onNamed)
 }
 fun onNamed(v: View) { if (ready) { nav("Form") } }
 fun Detail() {

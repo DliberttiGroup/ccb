@@ -22,7 +22,8 @@
 // the method in a dotted chain, e.g. `openButton` in
 // `binding.openButton.setOnClickListener`). The handler body's nav
 // calls become derived edges from the bound component label (via
-// [preview.bindings]); nav/startActivity calls nested inside any
+// the caller's binding table; flow sketches carry no bindings, so
+// identifier handlers there are unbound); nav/startActivity calls
 // brace block of the handler body, inside a conditional, or inside a
 // helper the handler merely calls are NOT edges in Slice 1 — except
 // for Chunk B's one-level helper follow (below). A named handler

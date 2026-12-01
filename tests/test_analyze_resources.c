@@ -1,4 +1,4 @@
-// Tests for @string resolution via [preview] resources.
+// Tests for @string resolution via [paths] res.
 // The checked-in fixture lives under tests/fixtures/preview/
 // resources/; scratch projects (mkdtemp) cover the missing-file,
 // malformed-entry, and entity cases. All paths derive from __FILE__
@@ -137,6 +137,9 @@ static char *make_scratch(const char *flow, const char *css,
   sub = join2(dir, "res");
   mkdir(sub, 0777);
   free(sub);
+  sub = join2(dir, "res/values");
+  mkdir(sub, 0777);
+  free(sub);
   sub = join2(dir, "src");
   mkdir(sub, 0777);
   free(sub);
@@ -154,14 +157,9 @@ static char *make_scratch(const char *flow, const char *css,
     "min_sdk = 26\n"
     "target_sdk = 35\n"
     "compile_sdk = 35\n"
-    "[preview]\n"
-    "styles = \"styles\"\n"
-    "flow = \"flow\"\n"
-    "resources = \"res\"\n"
-    "phone_width = 390\n"
-    "phone_height = 844\n"
     "[paths]\n"
-    "manifest = \"src/main/AndroidManifest.xml\"\n");
+    "manifest = \"src/main/AndroidManifest.xml\"\n"
+    "res = \"res\"\n");
   path = join2(dir, "ccb.toml");
   if (write_all(path, toml.buf) != 0) {
     free(path);
@@ -189,7 +187,7 @@ static char *make_scratch(const char *flow, const char *css,
   }
   free(path);
   if (strings_xml != NULL) {
-    path = join2(dir, "res/strings.xml");
+    path = join2(dir, "res/values/strings.xml");
     if (write_all(path, strings_xml) != 0) {
       free(path);
       return dir;
@@ -197,7 +195,7 @@ static char *make_scratch(const char *flow, const char *css,
     free(path);
   }
   if (colors_xml != NULL) {
-    path = join2(dir, "res/colors.xml");
+    path = join2(dir, "res/values/colors.xml");
     if (write_all(path, colors_xml) != 0) {
       free(path);
       return dir;

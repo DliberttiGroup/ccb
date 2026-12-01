@@ -379,7 +379,9 @@ static void test_open_errors(void) {
   free(err);
   err = NULL;
   free(toml);
-  // Toml without a [preview] section.
+  // Toml without a flow dir or Kotlin sources: analysis does not
+  // apply, so the open fails (that minimal TOML is also missing
+  // required project keys, so load fails first).
   toml = join2(scratch, "ccb.toml");
   CHECK(write_all(toml,
     "ccb_version = 1\n\n[project]\nname = \"nopreview\"\n",
@@ -996,13 +998,11 @@ static void test_socket_reroot(void) {
   CHECK(write_all(toml_b,
     "ccb_version = 1\n\n[project]\nname = \"tiny\"\n"
     "package = \"com.example.tiny\"\nversion = \"1.0\"\nversion_code = 1\n"
-    "min_sdk = 26\ntarget_sdk = 35\ncompile_sdk = 35\n\n[preview]\n"
-    "styles = \"styles\"\nflow = \"flow\"\nphone_width = 390\n\n[paths]\n"
+    "min_sdk = 26\ntarget_sdk = 35\ncompile_sdk = 35\n\n[paths]\n"
     "manifest = \"src/main/AndroidManifest.xml\"\n",
     strlen("ccb_version = 1\n\n[project]\nname = \"tiny\"\n"
     "package = \"com.example.tiny\"\nversion = \"1.0\"\nversion_code = 1\n"
-    "min_sdk = 26\ntarget_sdk = 35\ncompile_sdk = 35\n\n[preview]\n"
-    "styles = \"styles\"\nflow = \"flow\"\nphone_width = 390\n\n[paths]\n"
+    "min_sdk = 26\ntarget_sdk = 35\ncompile_sdk = 35\n\n[paths]\n"
     "manifest = \"src/main/AndroidManifest.xml\"\n")) == 0);
   {
     // Config load requires the manifest file to exist.

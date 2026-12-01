@@ -73,12 +73,12 @@ void an_xml_inputs(const char *path, char ***files_io,
     size_t *nfiles_io);
 char *an_preview_layout_path(const ccb_config *cfg);
 char *an_preview_nav_path(const ccb_config *cfg);
+char *an_flow_dir(const ccb_config *cfg);
+char *an_values_dir(const ccb_config *cfg);
 void an_screen_edge_add(ccb_arena *arena, an_screen *screen,
     char *from, char *target, int unknown, char **args, size_t nargs,
     int *args_named, char *branch);
 int an_tree_has_label(an_box *box, const char *label);
-const char *an_binding_lookup(const ccb_config *cfg,
-    const char *key);
 void an_reconcile_derived(an_analysis *p, ccb_diag_list *diags);
 void an_preview_scan_xml(const ccb_config *cfg, ccb_arena *arena,
     char ***graph_keys_io, char ***graph_vals_io, size_t *ngraph_io,

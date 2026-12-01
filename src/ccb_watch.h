@@ -11,14 +11,15 @@
 // detected because the rescan's file list differs from the previous
 // snapshot's.
 //
-// Path resolution mirrors ccb_config: cfg->preview_flow is already
-// absolute when it comes from ccb_config_load (resolved against the
-// directory containing ccb.toml). This module accepts either form:
-// an absolute flow/toml path is used as-is, a relative one is
-// resolved against config_dir (the directory containing ccb.toml).
-// Paths are never resolved against the process working directory
-// blindly. When config_dir is NULL it is derived from toml_path's
-// directory; when both are NULL, relative inputs are used as given.
+// Path resolution mirrors the analysis core: the flow dir is the
+// conventional <project>/flow directory (see an_flow_dir), already
+// absolute when it comes from the config's project root. This module
+// accepts either form: an absolute flow/toml path is used as-is, a
+// relative one is resolved against config_dir (the directory
+// containing ccb.toml). Paths are never resolved against the process
+// working directory blindly. When config_dir is NULL it is derived
+// from toml_path's directory; when both are NULL, relative inputs
+// are used as given.
 //
 // A missing flow directory is NOT an error: it contributes nothing
 // to the snapshot, matching analysis's tolerant load. A snapshot is

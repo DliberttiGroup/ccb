@@ -133,13 +133,13 @@ int main(int argc, char **argv) {
   CHECK(str_contains(r.out, "ok: hello"));
   CHECK(r.err == NULL || r.err[0] == '\0');
   ccb_proc_result_free(&r);
-  // Clean project, JSON: ok true, no diagnostics key (analysis
-  // does not apply to a project with no [preview] section).
+  // Clean project, JSON: ok true, empty diagnostics (analysis
+  // applies via the Kotlin sources and is clean).
   memset(&r, 0, sizeof(r));
   CHECK(run_check(bin, hello, 1, &r));
   CHECK(r.exit_code == 0);
   CHECK(str_contains(r.out, "\"ok\":true"));
-  CHECK(!str_contains(r.out, "\"diagnostics\""));
+  CHECK(str_contains(r.out, "\"diagnostics\":[]"));
   ccb_proc_result_free(&r);
   // Demo fixture, human: warnings print, exit 0 (advisory).
   memset(&r, 0, sizeof(r));

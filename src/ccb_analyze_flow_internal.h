@@ -66,9 +66,9 @@ typedef struct {
   size_t nunbound, capunbound;
   // Slice 3 inputs (borrowed from the caller, never owned here).
   // onclick_methods/labels: android:onClick method name -> bound
-  // component label (already resolved through [preview.bindings] by
-  // the caller). graph_keys/vals: navigation destination id ->
-  // screen name, from the nav-graph file(s).
+  // component label (already resolved through the layout's own
+  // android:text by the caller). graph_keys/vals: navigation
+  // destination id -> screen name, from the nav-graph file(s).
   char **onclick_methods, **onclick_labels;
   size_t nonclick;
   char **graph_keys, **graph_vals;

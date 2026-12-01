@@ -129,15 +129,10 @@ static char *an_manifest_launcher(const char *manifest_path,
 // (malloc'd, or NULL; the caller frees it). Returns CCB_OK always;
 // an absent Kotlin dir or unreadable sources simply yield no
 // screens, never an error.
-// @string table: [preview] resources, else <res>/values.
+// @string table: <res>/values.
 static void an_load_strings(const ccb_config *cfg, an_strings *strings) {
-  char *res_dir = NULL;
+  char *res_dir = an_values_dir(cfg);
   char *spath = NULL;
-  if (cfg->preview_resources != NULL) {
-    res_dir = ccb_xstrdup(cfg->preview_resources);
-  } else if (cfg->res != NULL) {
-    res_dir = ccb_path_join(cfg->res, "values");
-  }
   if (res_dir != NULL) {
     spath = ccb_path_join(res_dir, "strings.xml");
     an_strings_parse_file(strings, spath);
@@ -289,10 +284,9 @@ static int an_bind_has(char **bind_keys, size_t nbind, const char *id) {
 }
 
 // Parse the synthesized flow texts into screens, with bindings:
-// the config's [preview.bindings] first (explicit wins), then one
-// real binding per layout view id (first wins across layouts, in
-// sorted file order).
-static void an_parse_synth(const ccb_config *cfg, ccb_arena *arena,
+// one real binding per layout view id (first wins across layouts,
+// in sorted file order).
+static void an_parse_synth(ccb_arena *arena,
     ccb_diag_list *diags, char **syn_labels, char **syn_texts,
     const char **syn_layouts, size_t nsyn, an_layout **layouts,
     size_t nlayouts, char **graph_keys, char **graph_vals, size_t ngraph,
@@ -302,13 +296,6 @@ static void an_parse_synth(const ccb_config *cfg, ccb_arena *arena,
   char **bind_keys = NULL;
   char **bind_vals = NULL;
   size_t nbind = 0;
-  for (size_t bi = 0; bi < cfg->preview_binding_count; bi++) {
-    bind_keys = ccb_xrealloc(bind_keys, (nbind + 1) * sizeof(*bind_keys));
-    bind_vals = ccb_xrealloc(bind_vals, (nbind + 1) * sizeof(*bind_vals));
-    bind_keys[nbind] = cfg->preview_binding_keys[bi];
-    bind_vals[nbind] = cfg->preview_binding_values[bi];
-    nbind++;
-  }
   for (size_t li = 0; li < nlayouts; li++) {
     for (size_t bi = 0; bi < layouts[li]->nbuttons; bi++) {
       const char *id = layouts[li]->buttons[bi].id;
@@ -347,10 +334,10 @@ static void an_parse_synth(const ccb_config *cfg, ccb_arena *arena,
       }
       if (wire != NULL) {
         // Real-layout geometry: resolve the wireframe's specs
-        // against the phone viewport, so the layout checks run on
-        // real boxes instead of zero-sized ones.
-        an_layout_apply_geometry(wire, cfg->preview_phone_width,
-          cfg->preview_phone_height);
+        // against the phone viewport (0, 0 takes the 390x844
+        // default inside), so the layout checks run on real boxes
+        // instead of zero-sized ones.
+        an_layout_apply_geometry(wire, 0, 0);
         (*screens_io)[before]->root = wire;
       }
     }
@@ -442,7 +429,7 @@ ccb_status an_real_load(const ccb_config *cfg, ccb_arena *arena,
     return CCB_OK;
   }
   memset(&strings, 0, sizeof(strings));
-  // @string table: [preview] resources, else <res>/values.
+  // @string table: <res>/values.
   an_load_strings(cfg, &strings);
   // Layout buttons, from the same layout inputs Slice 3 uses.
   an_load_layouts(cfg, &layouts, &nlayouts, &strings);
@@ -473,7 +460,7 @@ ccb_status an_real_load(const ccb_config *cfg, ccb_arena *arena,
   an_warn_unattributed_listeners(acts, nacts, &all_emitted, &nemitted_all,
     &capemitted_all, diags);
   if (nsyn > 0) {
-    an_parse_synth(cfg, arena, diags, syn_labels, syn_texts, syn_layouts,
+    an_parse_synth(arena, diags, syn_labels, syn_texts, syn_layouts,
       nsyn, layouts, nlayouts, graph_keys, graph_vals, ngraph,
       onclick_methods, onclick_labels, nonclick, screens_io, nscreens_io,
       pending_io, npending_io);

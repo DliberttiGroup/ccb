@@ -69,9 +69,6 @@ char *an_res_root(const ccb_config *cfg) {
   if (cfg->res != NULL) {
     return ccb_xstrdup(cfg->res);
   }
-  if (cfg->preview_resources != NULL) {
-    return ccb_dirname(cfg->preview_resources);
-  }
   return NULL;
 }
 
@@ -205,9 +202,11 @@ ccb_status an_project_load(const ccb_config *cfg,
     // function index can be built before any file is parsed; the
     // texts outlive every parse that uses the index. The kept
     // arrays borrow their paths from flow_files (still owned by
-    // it) and own their texts.
-    if (cfg->preview_flow != NULL) {
-      if (ccb_collect_files(cfg->preview_flow, ".kt", &flow_files,
+    // it) and own their texts. Flow sketches carry no bindings:
+    // identifier handlers are unbound (CCB-P1019).
+    char *flow_dir = an_flow_dir(cfg);
+    if (flow_dir != NULL) {
+      if (ccb_collect_files(flow_dir, ".kt", &flow_files,
           &nflow) == CCB_OK) {
         char **kept_files = ccb_xcalloc(nflow == 0 ? 1 : nflow,
           sizeof(*kept_files));
@@ -228,8 +227,7 @@ ccb_status an_project_load(const ccb_config *cfg,
         index = an_fun_index_build(arena, kept_files, kept_texts, nkept);
         for (i = 0; i < nkept; i++) {
           an_flow_parse_indexed(arena, kept_texts[i], kept_files[i], dl,
-            &screens, &nscreens, cfg->preview_binding_keys,
-            cfg->preview_binding_values, cfg->preview_binding_count,
+            &screens, &nscreens, NULL, NULL, 0,
             onclick_methods, onclick_labels, nonclick,
             graph_keys, graph_vals, ngraph, &pending, &npending, index);
         }
@@ -245,6 +243,7 @@ ccb_status an_project_load(const ccb_config *cfg,
         ccb_free_str_array(flow_files, nflow);
       }
     }
+    free(flow_dir);
     // Phase 2: real-code screens/edges merge into the sketch
     // screens (or stand alone when there is no flow/). Runs after
     // the sketch parse so the merge can dedup against it, and
@@ -303,9 +302,13 @@ ccb_status an_project_load(const ccb_config *cfg,
     char *res_root = an_res_root(cfg);
     an_manifest_activities(arena, cfg->manifest, cfg->package,
       &manifest_acts, &nmanifest_acts);
-    an_project_assemble(p, screens, nscreens, pending, npending,
-      cfg->preview_resources, res_root, dl, graph_vals, ngraph,
-      manifest_acts, nmanifest_acts, cfg->package);
+    {
+      char *values_dir = an_values_dir(cfg);
+      an_project_assemble(p, screens, nscreens, pending, npending,
+        values_dir, res_root, dl, graph_vals, ngraph,
+        manifest_acts, nmanifest_acts, cfg->package);
+      free(values_dir);
+    }
     free(res_root);
     // The checks run once, here, over the assembled analysis (the
     // LSP server calls the same runner after its own assembly, so

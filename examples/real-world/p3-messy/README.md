@@ -12,7 +12,7 @@ purpose:
 5. nav inside a nested/coroutine-like block (`runLater { nav(...) }`)
 6. duplicated button labels (`Go` on Home and Detail; `Share` on
    Home and Detail via XML `android:onClick`)
-7. one missing `[preview.bindings]` entry (`mysteryButton`)
+7. one unbound handler (`mysteryButton` has no matching button)
 
 Build:
 

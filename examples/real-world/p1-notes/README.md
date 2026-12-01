@@ -26,12 +26,7 @@ The sketch exercises: declared nav with args, a `setOnClickListener`
 handler (`editButton`), a NavController `navigate(R.id.detail)`
 handler (`quickButton`), an XML `android:onClick` button
 (`settings_button` -> `onSettingsClick`), a nav graph, a
-loading/loaded branch, `@string`/`@color` resources, and a
-`[preview.scenario.loaded]` scenario.
+loading/loaded branch, and `@string`/`@color` resources.
 
-NOTE: `layout` and `nav_graph` are set explicitly here. With only
-`resources` set, preview did NOT discover `src/main/res/layout` or
-`src/main/res/navigation` via fallback: the `onSettingsClick`
-function became a phantom screen, `navigate(R.id.detail)` stayed an
-unknown edge, and `Settings` was unreachable. See
-`docs/real-world-testing.md` for the full finding.
+NOTE: layout and the nav graph are discovered from `[paths] res`
+(subdirs `layout` and `navigation`).

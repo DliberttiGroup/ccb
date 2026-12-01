@@ -229,15 +229,7 @@ static char *make_scratch(const char *flow, const char *kt,
     "[paths]\n"
     "manifest = \"src/main/AndroidManifest.xml\"\n"
     "res = \"src/main/res\"\n"
-    "kotlin = \"src/main/kotlin\"\n"
-    "[preview]\n"
-    "layout = \"src/main/res/layout\"\n"
-    "resources = \"src/main/res/values\"\n"
-    "phone_width = 390\n"
-    "phone_height = 844\n");
-  if (flow != NULL) {
-    ccb_str_append(&toml, "flow = \"flow\"\n");
-  }
+    "kotlin = \"src/main/kotlin\"\n");
   path = join2(dir, "ccb.toml");
   if (write_all(path, toml.buf) != 0) {
     free(path);
