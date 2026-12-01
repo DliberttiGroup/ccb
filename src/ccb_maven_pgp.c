@@ -816,9 +816,12 @@ mv_pgp_keyring *mv_pgp_load(ccb_arena *a, const char *path,
     if (bin == NULL) {
       *err_out = mv_arena_printf(a,
         "no PGP PUBLIC KEY BLOCK found in %s", path);
+      free(text);
       return NULL;
     }
   }
+  // The decoded bytes live in the arena now; the file buffer is dead.
+  free(text);
   mv_pgp_keyring *ring = ccb_arena_alloc(a, sizeof(mv_pgp_keyring));
   ring->keys = NULL;
   ring->count = 0;
@@ -1083,8 +1086,11 @@ int mv_pgp_verify(ccb_arena *a, mv_pgp_keyring *ring,
   if (bin == NULL) {
     *err_out = mv_arena_printf(a,
       "no PGP SIGNATURE block found in %s", asc_path);
+    free(text);
     return -1;
   }
+  // The decoded bytes live in the arena now; the file buffer is dead.
+  free(text);
   mv_reader r = { bin, bin_len, 0 };
   while (r.pos < r.len) {
     unsigned tag = 0;
