@@ -2,9 +2,9 @@
 
 - Source of truth: `git log test`.
 - No release yet; first tag (`v0.1.0-prototype`) is pending.
-- Test suite at head: 51 tests (39 fast + 12 slow); see
+- Test suite at head: 63 tests (49 fast + 14 slow); see
   [docs/build-tests.md](docs/build-tests.md).
-- Head: `4d54f22` (2026-11-29).
+- Head: `e4b9e70` (2026-12-01).
 
 ## Unreleased
 
