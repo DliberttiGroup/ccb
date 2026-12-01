@@ -181,14 +181,16 @@ bytes are what's compared.
 *ccb-build-limits*
 
 - **JVM startup dominates wall time.** kotlinc, d8, apksigner each boot a
-  JVM (seconds on a slow VM). Spec §8 targets (<10 s cold, <2 s
-  incremental Kotlin) are not met: cold hello-world ~23 s, one-file Kotlin
-  rebuild ~14 s. The opt-in kotlinc daemon ([build-daemon.md](build-daemon.md))
+  JVM. Spec §8 targets (<10 s cold, <2 s incremental Kotlin) are not met:
+  bench cold hello-world 10,595 ms on a laptop, 79,503 ms on Termux
+  (medians of 3, 2026-12-01; bench cold is `ccb clean` + dex cache
+  emptied); one-file Kotlin rebuild 3,608 ms on a laptop, 28,003 ms on
+  Termux. The opt-in kotlinc daemon ([build-daemon.md](build-daemon.md))
   removes kotlinc JVM startup from warm rebuilds only.
 - **Tool probe cache.** `kotlinc -version` / `java -version` probes are
   cached in `build/intermediates/tool-probes.json`, keyed by tool path +
   mtime + size. Repeat build with unchanged tools skips both probes (warm
-  no-op ~0.2 s). Mismatch, missing entry, or corrupt file re-probes;
+  no-op 137 ms on a laptop, 455 ms on Termux, 2026-12-01). Mismatch, missing entry, or corrupt file re-probes;
   `ccb clean` removes it with `build/`. Never changes build outputs: only
   feeds the tool fingerprint.
 - **d8 input size.** `.class` files pass as individual arguments;

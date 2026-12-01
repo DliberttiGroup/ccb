@@ -824,12 +824,25 @@ failures such as an unresolvable navigation target (§10.5).
 Targets are measured on a mid-range Linux laptop. If a target is missed,
 the miss is a bug, not a footnote.
 
-Measured status: warm no-op rebuild ~0.2 s. Cold hello-world ~19–23 s
-and one-file Kotlin rebuild ~14 s — both still above target; JVM
-startup in kotlinc/d8/apksigner dominates. The opt-in kotlinc daemon
-(§5.13) removes kotlinc JVM startup from warm rebuilds only (1-file
-rebuild 13.6 s → 5.2 s on hello, 2026-11-25). The <10 s cold target is
-not met and stays open work.
+Measured status (2026-12-01, medians of 3 runs, `benchmarks/bench-builds.sh`).
+Bench cold is `ccb clean` + global stdlib dex cache emptied; warm is `ccb clean` only.
+Laptop (x86_64 Linux, 12 CPUs, binary from test @ 830bfbf): hello cold 10,595 ms,
+warm 6,579 ms, no-op 137 ms, one-file incremental 3,608 ms.
+Termux (Pixel 7 Pro, binary from test @ 0a98014): hello cold 79,503 ms, warm
+41,497 ms, no-op 455 ms, one-file incremental 28,003 ms.
+Module scaling, bench cold medians: laptop 23,219 / 48,678 / 75,603 / 140,038 ms
+at N=5/15/25/50; Termux 147,333 / 208,005 / 386,389 ms at N=5/15/25, N=50 has
+no median (cold runs 1–2 only, bench chain died twice).
+Build-to-run on Termux (cold = `ccb clean`, dex cache intact — not bench cold):
+total medians hello 41,228 ms, samples/hello 30,918, interop 31,959, resources
+33,834, deps 58,910, multimodule 49,230, init-test 32,532; warm totals ~2.4–3.3 s.
+Laptop install/run timings do not exist (laptop adb key never authorized on the phone).
+Both binaries predate the D2 fix and ran with the verified D2 workaround (kotlinc
+off PATH, SDK fallback sets kotlin_home); the fix only derives kotlin_home and
+does not touch the timed path, and no fixed-binary re-run exists.
+The <10 s cold target is still missed (laptop hello 10.6 s, Termux 79.5 s)
+and stays open work. The opt-in kotlinc daemon (§5.13) removes kotlinc JVM
+startup from warm rebuilds only (1-file rebuild 13.6 s → 5.2 s on hello, 2026-11-25).
 
 ## 9. Implementation requirements (C)
 

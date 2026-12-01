@@ -36,4 +36,4 @@ cmake -S . -B build && cmake --build build
    fails `ccb check` on android-36-only machines.
 2. The AAR dex cache — extend the stdlib dex-cache pattern to AAR classes.
 3. Cold build <10s / incremental <2s goal in `requirement.md` vs measured
-   ~19s / ~17s.
+   10.6s cold / 3.6s incremental on a laptop, 79.5s / 28.0s on Termux (2026-12-01).

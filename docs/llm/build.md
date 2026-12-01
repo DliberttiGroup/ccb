@@ -71,8 +71,8 @@ apksigner 还会在 APK 旁边写入一个附属 `app.apk.idsig` 文件；比较
 
 ## 已知限制与成本
 
-- **JVM 启动主导了耗时。** kotlinc、d8 和 apksigner 各自都会启动一个 JVM（在慢速虚拟机上需要数秒）。CCB 自身的工作——哈希、决策、打包——远不到一秒。Spec §8 的目标（冷构建 <10 s，Kotlin 增量 <2 s）未达到：hello-world 冷构建约需 23 s，单个 Kotlin 文件重建约需 14 s。可选加入的 kotlinc daemon（[build-daemon.md](build-daemon.md)）只在热重建时去掉 kotlinc 的 JVM 启动。
-- **工具探测缓存。** `kotlinc -version` / `java -version` 探测缓存在 `build/intermediates/tool-probes.json` 中，键为工具路径 + mtime + 大小。工具未变的重复构建会跳过两次探测（热无操作约 0.2 s）。不匹配、缺失条目或损坏文件会重新探测；`ccb clean` 会随 `build/` 的其余部分一起删除它。它永远不会改变构建输出：它只提供工具指纹。
+- **JVM 启动主导了耗时。** kotlinc、d8 和 apksigner 各自都会启动一个 JVM。CCB 自身的工作——哈希、决策、打包——远不到一秒。Spec §8 的目标（冷构建 <10 s，Kotlin 增量 <2 s）未达到：基准冷构建 hello-world 在笔记本上为 10,595 ms，在 Termux 上为 79,503 ms（3 次运行的中位数，2026-12-01；基准冷构建指 `ccb clean` 后清空 dex 缓存）；单个 Kotlin 文件重建在笔记本上为 3,608 ms，在 Termux 上为 28,003 ms。可选加入的 kotlinc daemon（[build-daemon.md](build-daemon.md)）只在热重建时去掉 kotlinc 的 JVM 启动。
+- **工具探测缓存。** `kotlinc -version` / `java -version` 探测缓存在 `build/intermediates/tool-probes.json` 中，键为工具路径 + mtime + 大小。工具未变的重复构建会跳过两次探测（热无操作在笔记本上为 137 ms，在 Termux 上为 455 ms，2026-12-01）。不匹配、缺失条目或损坏文件会重新探测；`ccb clean` 会随 `build/` 的其余部分一起删除它。它永远不会改变构建输出：它只提供工具指纹。
 - **d8 输入大小。** `.class` 文件作为单独的参数传入；极大的项目可能接近操作系统参数上限。如果真遇到这个问题，d8 argfile 就是修复方案。
 - **build-tools 包装脚本**（`d8`、`apksigner`）会从 PATH 执行普通的 `java`，并忽略 `JAVA_HOME`，因此 CCB 会把解析出的 JDK `bin` 目录前置到 PATH 上，供 JVM 工具运行使用。
 - **此环境中没有设备或模拟器**，因此 install/launch 仅验证到设备边界为止（见 [device-setup.md](device-setup.md)）。
