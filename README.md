@@ -11,7 +11,7 @@
 [![Last commit](https://img.shields.io/github/last-commit/DliberttiGroup/ccb)](https://github.com/DliberttiGroup/ccb/commits)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-CCB is a fast, headless build system for Android apps. One static binary,
+CCB is an experimental prototype: a fast, headless build system for Android apps. One static binary,
 no Gradle, no daemon. It turns a project described by a single `ccb.toml`
 file into a signed, installable APK — Kotlin first, Java second, native
 libs via the NDK — with per-stage caching, plain-language errors, and a
@@ -63,6 +63,23 @@ project ships in the repo as [`examples/hello`](examples/hello) —
 reference is the annotated [`examples/ccb.toml`](examples/ccb.toml):
 every field, its default, and its limits, with the same active core
 `ccb init` generates.
+
+## Limitations
+
+- Native libraries need an x86_64 Linux host: the NDK ships only
+  `linux-x86_64` clang, so projects with native code do not build on
+  ARM hosts (e.g. a Termux phone). Pure Kotlin/Java projects build
+  fine on ARM.
+- Cold builds miss the <10 s target in `requirement.md` §8; JVM
+  startup in kotlinc/d8/apksigner dominates wall time. See
+  [Known limits and costs](docs/build.md#known-limits-and-costs)
+  for measured figures.
+
+## Bug reports
+
+Report bugs at [GitHub Issues](https://github.com/DliberttiGroup/ccb/issues)
+— include the `ccb version` output, the project `ccb.toml`, and the
+full error text.
 
 ## Links
 
