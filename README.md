@@ -5,6 +5,11 @@
 [![CI](https://github.com/DliberttiGroup/ccb/actions/workflows/ci.yml/badge.svg)](https://github.com/DliberttiGroup/ccb/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![C17](https://img.shields.io/badge/C-C17-blue.svg)](CONTRIBUTING.md#code-rules)
+[![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black)](docs/setup.md)
+[![Android](https://img.shields.io/badge/Android-3DDC84?logo=android&logoColor=white)](docs/setup.md)
+[![Termux](https://img.shields.io/badge/Termux-000000?logo=termux&logoColor=white)](docs/setup.md)
+[![Last commit](https://img.shields.io/github/last-commit/DliberttiGroup/ccb)](https://github.com/DliberttiGroup/ccb/commits)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 CCB is a fast, headless build system for Android apps. One static binary,
 no Gradle, no daemon. It turns a project described by a single `ccb.toml`
