@@ -624,6 +624,32 @@ an_box *an_layout_wireframe(ccb_arena *arena,
   return root;
 }
 
+// Resolve "@string/<name>" component labels in a wireframe tree
+// with the strings table, before geometry measures them: a
+// wrap_content box sizes from the resolved text, not the
+// reference. Unresolvable references keep the raw text —
+// an_res_resolve_labels warns P1016 for those later, so this pass
+// stays silent. Branch labels are conditions, not component
+// labels, and are left alone, like the assemble pass.
+void an_wire_resolve_labels(ccb_arena *arena, an_box *box,
+    an_strings *strings) {
+  size_t i = 0;
+  if (box == NULL) {
+    return;
+  }
+  if (box->label != NULL && strncmp(box->label, "@string/", 8) == 0 &&
+      !box->is_branch && box->type != NULL &&
+      strcmp(box->type, "branch-entry") != 0) {
+    const char *value = an_strings_find(strings, box->label + 8);
+    if (value != NULL) {
+      box->label = ccb_arena_strdup(arena, value);
+    }
+  }
+  for (i = 0; i < box->nchildren; i++) {
+    an_wire_resolve_labels(arena, box->children[i], strings);
+  }
+}
+
 // ---------- layout geometry (Phase B) ----------
 
 // A static approximation of Android layout, in dp units against a

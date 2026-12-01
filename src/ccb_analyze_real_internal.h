@@ -110,6 +110,8 @@ void an_scan_layout_file(const char *text, size_t len,
     an_strings *strings);
 an_box *an_layout_wireframe(ccb_arena *arena,
     const char *layout_path);
+void an_wire_resolve_labels(ccb_arena *arena, an_box *box,
+    an_strings *strings);
 void an_layout_apply_geometry(an_box *root, long viewport_w,
     long viewport_h);
 char *an_strip_suffix(const char *name);

@@ -498,11 +498,124 @@ int main(void) {
       // The layout fallback supplied the onClick edge; the
       // graph fallback supplied the navigate(R.id.detail) edge.
       e = find_edge(home, "Open detail");
+      CHECK(errors == 0);
+      CHECK(diag_count(p, "CCB-P1005") == 0);
+      home = find_screen(p, "Home");
+      CHECK(home != NULL);
+      // The layout fallback supplied the onClick edge; the
+      // graph fallback supplied the navigate(R.id.detail) edge.
+      e = find_edge(home, "Open detail");
       CHECK(e != NULL && e->target != NULL &&
         strcmp(e->target, "Detail") == 0);
       e = find_edge(home, "Graph");
       CHECK(e != NULL && e->target != NULL &&
         strcmp(e->target, "Detail") == 0);
+      an_project_free(p);
+    }
+    free(proj);
+    free(toml);
+    free(flowdir);
+    free(stylesdir);
+    free(layoutdir);
+    free(navdir);
+    free(valuesdir);
+    free(srcdir);
+  }
+
+  // (5) An @string button label resolves the same way for the
+  // wireframe box and the onClick edge: the edge still attaches
+  // on the resolved text, with no P1021. Before the fix the
+  // wireframe label stayed raw while the edge stayed raw too;
+  // resolving one side only would drop the edge.
+  {
+    char scratch[64];
+    ccb_test_tmpdir(scratch, sizeof scratch, "ca");
+    char *proj = NULL;
+    char *toml = NULL;
+    char *flowdir = NULL;
+    char *stylesdir = NULL;
+    char *layoutdir = NULL;
+    char *navdir = NULL;
+    char *valuesdir = NULL;
+    char *srcdir = NULL;
+    an_analysis *p = NULL;
+    an_screen *home = NULL;
+    an_edge *e = NULL;
+    long errors = 0;
+    proj = join2(scratch, "proj");
+    flowdir = join2(proj, "flow");
+    stylesdir = join2(proj, "styles");
+    layoutdir = join2(proj, "res/layout");
+    navdir = join2(proj, "res/navigation");
+    valuesdir = join2(proj, "res/values");
+    srcdir = join2(proj, "src/main");
+    mkdir_one(proj);
+    mkdir_one(flowdir);
+    mkdir_one(stylesdir);
+    mkdir_joined(proj, "res");
+    mkdir_one(layoutdir);
+    mkdir_one(navdir);
+    mkdir_one(valuesdir);
+    mkdir_joined(proj, "src");
+    mkdir_one(srcdir);
+    toml = join2(proj, "ccb.toml");
+    CHECK(write_all(toml,
+      "ccb_version = 1\n"
+      "[project]\n"
+      "name = \"chunk-a-label\"\n"
+      "package = \"com.example.lb\"\n"
+      "version = \"1.0\"\n"
+      "version_code = 1\n"
+      "min_sdk = 26\n"
+      "target_sdk = 35\n"
+      "compile_sdk = 35\n"
+      "[paths]\n"
+      "res = \"res\"\n"
+      "manifest = \"src/main/AndroidManifest.xml\"\n") == 0);
+    CHECK(write_joined(flowdir, "Home.kt",
+      "fun Home() {\n"
+      "  Column { Button(\"Open detail\") }\n"
+      "}\n"
+      "fun openDetail(v: View) { nav(\"Detail\") }\n"
+      "fun Detail() {\n"
+      "  Column { Text(\"Detail\") }\n"
+      "}\n") == 0);
+    CHECK(write_joined(layoutdir, "activity_main.xml",
+      "<LinearLayout "
+      "xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
+      "  <Button android:id=\"@+id/detailButton\" "
+      "android:onClick=\"openDetail\" android:text=\"@string/open\" />\n"
+      "</LinearLayout>\n") == 0);
+    CHECK(write_joined(navdir, "nav_graph.xml",
+      "<navigation "
+      "xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
+      "  <fragment android:id=\"@+id/detail\" "
+      "android:name=\"Detail\" />\n"
+      "</navigation>\n") == 0);
+    CHECK(write_joined(valuesdir, "strings.xml",
+      "<resources><string name=\"app_name\">Labels</string>"
+      "<string name=\"open\">Open detail</string>"
+      "</resources>\n") == 0);
+    CHECK(write_joined(srcdir, "AndroidManifest.xml",
+      "<manifest />\n") == 0);
+    CHECK(write_joined(stylesdir, "common.css",
+      "screen { padding: 0px; }\n") == 0);
+    p = load_project(toml);
+    CHECK(p != NULL);
+    if (p != NULL) {
+      errors = an_project_diagnose(p);
+      CHECK(p->nscreens == 2);
+      CHECK(errors == 0);
+      CHECK(diag_count(p, "CCB-P1021") == 0);
+      home = find_screen(p, "Home");
+      CHECK(home != NULL);
+      // The onClick edge attaches on the resolved label, not the
+      // raw "@string/open" reference.
+      e = find_edge(home, "Open detail");
+      CHECK(e != NULL && e->target != NULL &&
+        strcmp(e->target, "Detail") == 0);
+      e = find_edge(home, "@string/open");
+      CHECK(e == NULL);
       an_project_free(p);
     }
     free(proj);

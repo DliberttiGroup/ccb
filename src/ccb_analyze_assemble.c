@@ -8,6 +8,7 @@
 #include "ccb_diag.h"
 #include "ccb_json.h"
 #include "ccb_analyze_internal.h"
+#include "ccb_analyze_real_internal.h"
 
 // Scan the nav-graph and layout XML inputs (see ccb_analyze.h).
 // Code motion from an_project_load: the scan block moved verbatim, with dl renamed to diags and the pending-edge
@@ -72,6 +73,21 @@ void an_preview_scan_xml(const ccb_config *cfg, ccb_arena *arena,
       free(text);
     }
     ccb_free_str_array(layout_files, nlayout);
+    // @string table for the onClick labels below: the same file
+    // the wireframe labels resolve with in the real load, so the
+    // edge `from` matches the button it names. A missing file is
+    // an empty table; unresolvable references keep the raw text.
+    an_strings strings;
+    memset(&strings, 0, sizeof(strings));
+    {
+      char *res_dir = an_values_dir(cfg);
+      if (res_dir != NULL) {
+        char *spath = ccb_path_join(res_dir, "strings.xml");
+        an_strings_parse_file(&strings, spath);
+        free(spath);
+        free(res_dir);
+      }
+    }
     for (pi = 0; pi < nlay; pi++) {
       const char *label = NULL;
       size_t w = 0;
@@ -85,11 +101,16 @@ void an_preview_scan_xml(const ccb_config *cfg, ccb_arena *arena,
           break;
         }
       }
-      // The layout's own android:text names the button (kept raw
-      // here — an "@string/..." reference resolves with the other
-      // component labels later in the load). A button with no text
-      // warns P1019.
+      // The layout's own android:text names the button. An
+      // "@string/..." reference resolves here, with the table
+      // above; a button with no text warns P1019.
       label = lay_texts[pi];
+      if (label != NULL && strncmp(label, "@string/", 8) == 0) {
+        const char *value = an_strings_find(&strings, label + 8);
+        if (value != NULL) {
+          label = value;
+        }
+      }
       if (label == NULL) {
         ccb_str msg;
         if (!warned) {
@@ -147,6 +168,11 @@ void an_preview_scan_xml(const ccb_config *cfg, ccb_arena *arena,
     free(lay_methods);
     free(lay_ids);
     free(lay_texts);
+    for (pi = 0; pi < strings.n; pi++) {
+      free(strings.items[pi].name);
+      free(strings.items[pi].value);
+    }
+    free(strings.items);
     for (pi = 0; pi < nwarned_ids; pi++) {
       free(warned_ids[pi]);
     }

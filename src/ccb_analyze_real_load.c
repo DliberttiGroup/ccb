@@ -291,7 +291,7 @@ static void an_parse_synth(ccb_arena *arena,
     const char **syn_layouts, size_t nsyn, an_layout **layouts,
     size_t nlayouts, char **graph_keys, char **graph_vals, size_t ngraph,
     char **onclick_methods, char **onclick_labels, size_t nonclick,
-    an_screen ***screens_io, size_t *nscreens_io,
+    an_strings *strings, an_screen ***screens_io, size_t *nscreens_io,
     an_pending_edge ***pending_io, size_t *npending_io) {
   char **bind_keys = NULL;
   char **bind_vals = NULL;
@@ -333,6 +333,9 @@ static void an_parse_synth(ccb_arena *arena,
         wire = an_layout_wireframe(arena, layout->path);
       }
       if (wire != NULL) {
+        // Labels resolve before geometry, so wrap_content widths
+        // measure the resolved text, not the "@string/..." ref.
+        an_wire_resolve_labels(arena, wire, strings);
         // Real-layout geometry: resolve the wireframe's specs
         // against the phone viewport (0, 0 takes the 390x844
         // default inside), so the layout checks run on real boxes
@@ -462,8 +465,8 @@ ccb_status an_real_load(const ccb_config *cfg, ccb_arena *arena,
   if (nsyn > 0) {
     an_parse_synth(arena, diags, syn_labels, syn_texts, syn_layouts,
       nsyn, layouts, nlayouts, graph_keys, graph_vals, ngraph,
-      onclick_methods, onclick_labels, nonclick, screens_io, nscreens_io,
-      pending_io, npending_io);
+      onclick_methods, onclick_labels, nonclick, &strings,
+      screens_io, nscreens_io, pending_io, npending_io);
   }
   for (i = 0; i < nsyn; i++) {
     free(syn_texts[i]);

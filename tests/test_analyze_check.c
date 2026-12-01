@@ -498,6 +498,102 @@ static void test_geometry_unresolved_size(void) {
   free(dir);
 }
 
+// A wrap_content label that is an @string reference sizes from the
+// resolved text, not the reference: "@string/hi" is 10 cells, the
+// resolved "Hello from CCB!" is 15. Before the fix the box sized
+// 10 and the resolved label clipped (false P1009).
+static void test_geometry_label_resolved(void) {
+  char *dir = make_scratch(NULL, KT_MAIN,
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<LinearLayout xmlns:android="
+    "\"http://schemas.android.com/apk/res/android\"\n"
+    "  android:layout_width=\"match_parent\"\n"
+    "  android:layout_height=\"match_parent\"\n"
+    "  android:orientation=\"vertical\">\n"
+    "  <TextView android:layout_width=\"wrap_content\"\n"
+    "    android:layout_height=\"wrap_content\"\n"
+    "    android:text=\"@string/hi\" />\n"
+    "</LinearLayout>\n",
+    "<resources>\n"
+    "  <string name=\"hi\">Hello from CCB!</string>\n"
+    "</resources>\n",
+    NULL);
+  long errors = -1;
+  an_analysis *p = NULL;
+  CHECK(dir != NULL);
+  p = load_scratch(dir, &errors);
+  CHECK(p != NULL);
+  if (p != NULL) {
+    CHECK(diag_count(p, "CCB-P1009") == 0);
+    CHECK(diag_count(p, "CCB-P1013") == 0);
+    CHECK(errors == 0);
+    an_project_free(p);
+  }
+  free(dir);
+}
+
+// The same resolved text in a 5dp box genuinely clips: P1009
+// still fires on resolved text.
+static void test_geometry_label_resolved_clips(void) {
+  char *dir = make_scratch(NULL, KT_MAIN,
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<LinearLayout xmlns:android="
+    "\"http://schemas.android.com/apk/res/android\"\n"
+    "  android:layout_width=\"match_parent\"\n"
+    "  android:layout_height=\"match_parent\"\n"
+    "  android:orientation=\"vertical\">\n"
+    "  <TextView android:layout_width=\"5dp\"\n"
+    "    android:layout_height=\"wrap_content\"\n"
+    "    android:text=\"@string/hi\" />\n"
+    "</LinearLayout>\n",
+    "<resources>\n"
+    "  <string name=\"hi\">Hello from CCB!</string>\n"
+    "</resources>\n",
+    NULL);
+  long errors = -1;
+  an_analysis *p = NULL;
+  CHECK(dir != NULL);
+  p = load_scratch(dir, &errors);
+  CHECK(p != NULL);
+  if (p != NULL) {
+    CHECK(diag_count(p, "CCB-P1009") == 1);
+    CHECK(errors == 0);
+    an_project_free(p);
+  }
+  free(dir);
+}
+
+// An unresolvable @string reference keeps the raw text and never
+// warns spuriously: the raw "@string/missing" is 15 cells, the
+// wrap_content box sizes 15. The unresolved reference still warns
+// P1016, exactly once.
+static void test_geometry_label_unresolved(void) {
+  char *dir = make_scratch(NULL, KT_MAIN,
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<LinearLayout xmlns:android="
+    "\"http://schemas.android.com/apk/res/android\"\n"
+    "  android:layout_width=\"match_parent\"\n"
+    "  android:layout_height=\"match_parent\"\n"
+    "  android:orientation=\"vertical\">\n"
+    "  <TextView android:layout_width=\"wrap_content\"\n"
+    "    android:layout_height=\"wrap_content\"\n"
+    "    android:text=\"@string/missing\" />\n"
+    "</LinearLayout>\n",
+    NULL, NULL);
+  long errors = -1;
+  an_analysis *p = NULL;
+  CHECK(dir != NULL);
+  p = load_scratch(dir, &errors);
+  CHECK(p != NULL);
+  if (p != NULL) {
+    CHECK(diag_count(p, "CCB-P1009") == 0);
+    CHECK(diag_count(p, "CCB-P1016") == 1);
+    CHECK(errors == 0);
+    an_project_free(p);
+  }
+  free(dir);
+}
+
 static void test_unused_strings(void) {
   char *dir = make_scratch(
     "fun Home() { Column { Text(\"@string/used_label\") } }\n",
@@ -769,6 +865,9 @@ int main(void) {
   test_geometry_margin();
   test_geometry_clean();
   test_geometry_unresolved_size();
+  test_geometry_label_resolved();
+  test_geometry_label_resolved_clips();
+  test_geometry_label_unresolved();
   test_unused_strings();
   test_unused_cap();
   test_unused_layouts();

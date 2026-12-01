@@ -272,7 +272,7 @@ static void build_scaffold_texts(scaffold_texts *t, const char *package, const c
     "  <string name=\"app_name\">");
   ccb_str_append(&t->strings, name);
   ccb_str_append(&t->strings, "</string>\n"
-    "  <string name=\"hello\">Hello CCB!</string>\n</resources>\n");
+    "  <string name=\"hello\">Hello from CCB!</string>\n</resources>\n");
   ccb_str_init(&t->readme);
   ccb_str_append(&t->readme, "# ");
   ccb_str_append(&t->readme, name);
