@@ -429,6 +429,9 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
         }
       }
       if (!matched) {
+        // No break: --why is shared by explain (FILE) and deps
+        // (COORD), so both slots take the value; each command reads
+        // its own, and only one command runs per invocation.
         for (size_t j = 0; j < sizeof(values) / sizeof(*values); j++) {
           if (strcmp(flag, values[j].flag) == 0) {
             if (value == NULL) {
@@ -439,7 +442,6 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
             }
             *values[j].slot = value;
             matched = 1;
-            break;
           }
         }
       }
