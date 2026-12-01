@@ -1,3 +1,5 @@
+![CCB logo](assets/ccb-logo.svg)
+
 # CCB
 
 [![CI](https://github.com/DliberttiGroup/ccb/actions/workflows/ci.yml/badge.svg)](https://github.com/DliberttiGroup/ccb/actions/workflows/ci.yml)
