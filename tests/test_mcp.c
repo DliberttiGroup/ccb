@@ -742,8 +742,9 @@ static void test_check_equivalence(void) {
     an_project_json(&lj, lp);
   }
   // The load path's diagnostics for this fixture: one of each
-  // P1003/P1004/P1009/P1006/P1016/P1013, no errors.
-  CHECK(lp != NULL && lp->diags.count == 6);
+  // P1003/P1004/P1009/P1006/P1016, plus three P1013s (unused string,
+  // unused layout, unused drawable), no errors.
+  CHECK(lp != NULL && lp->diags.count == 8);
   fd = spawn_server(toml, NULL, &pid);
   CHECK(fd >= 0);
   if (fd < 0 || lj.buf == NULL) {
