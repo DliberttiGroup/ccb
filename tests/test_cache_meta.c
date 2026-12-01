@@ -318,6 +318,7 @@ static const fn_map FN_MAP[] = {
   { "ccb_fp_add_aapt2_tools", "compile-res", "link", "module", "" },
   { "ccb_fp_add_kotlin_tools", "compile-code", "module", "", "" },
   { "ccb_stdlib_dex_key", "dex-stdlib", "", "", "" },
+  { "ccb_aar_dex_key", "dex-aar", "", "", "" },
   { "ccb_classes_fingerprint", "dex", "", "", "" },
 };
 
@@ -703,7 +704,7 @@ static size_t parse_struct_fields(char *text, const char *end_marker,
 
 static const char *KNOWN_TASKS[] = {
   "deps", "merge-manifest", "compile-res", "link", "compile-code",
-  "dex", "dexcheck", "native", "dex-stdlib", "module", "package",
+  "dex", "dexcheck", "native", "dex-stdlib", "dex-aar", "module", "package",
   "align", "sign", "verify",
 };
 
@@ -714,7 +715,7 @@ static const struct {
   { "deps", "" }, { "merge-manifest", "" }, { "compile-res", "" },
   { "link", "" }, { "compile-code", "" }, { "dex", "" },
   { "dexcheck", "" }, { "native", "clang" }, { "native", "cmake" },
-  { "dex-stdlib", "" }, { "module", "" }, { "package", "" },
+  { "dex-stdlib", "" }, { "dex-aar", "" }, { "module", "" }, { "package", "" },
   { "align", "" }, { "sign", "" }, { "verify", "" },
 };
 

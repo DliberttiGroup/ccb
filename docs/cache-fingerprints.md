@@ -196,9 +196,11 @@ the compiled `.class` files. A comment-only Kotlin change reruns
 kotlinc but leaves the classes (and every downstream fingerprint)
 identical, so dex and downstream skip. `tool` is `r8` when release +
 minify, absent otherwise; `r8-keep` is the generated keep-rules text
-(from the manifest and layouts). Skip also requires the dex dir to
-hold at least one whole `.dex` file (dex magic + a header size that
-matches the file).
+(from the manifest and layouts). At run time each AAR classes.jar
+reaches d8 as its cached per-AAR dex when one is valid (see
+dex-aar); the fingerprint still hashes the jars. Skip also requires
+the dex dir to hold at least one whole `.dex` file (dex magic + a
+header size that matches the file).
 
 ### dexcheck
 
@@ -269,6 +271,28 @@ of this cache, it just goes slow again.
 
 ```fp
 stdlib
+min_sdk
+build_tools
+```
+
+### dex-aar
+
+Not a pipeline task: the global per-AAR dex cache
+(`$XDG_CACHE_HOME/ccb/dex-aar`, one `<key>.dex` file, published
+by atomic rename). Its key is a fingerprint of the AAR file bytes,
+min-api, and build-tools version, so an AAR change, a min-api
+change, or a build-tools upgrade all miss and re-dex. A hit still
+requires a whole cached dex (dex magic + a header file_size that
+matches the file on disk): a truncated or foreign entry is
+re-dexed, never fed to d8. A missing or corrupt entry falls back
+to the jar — the build never fails because of this cache, it just
+goes slow again. R8 is excluded: it takes AARs as program-input
+JARs, not dex. The dex step fingerprint is unchanged (it still
+hashes the extracted classes.jars), so a changed AAR still re-runs
+the dex step; only the per-AAR dexing inside it is skipped.
+
+```fp
+aar
 min_sdk
 build_tools
 ```

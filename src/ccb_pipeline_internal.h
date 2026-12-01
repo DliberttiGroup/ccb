@@ -80,6 +80,10 @@ typedef struct {
   ccb_strlist aar_res_names;
   ccb_strlist aar_res_zips;
   ccb_strlist aar_class_jars;
+  // Parallel to aar_class_jars: the AAR file each classes jar came
+  // from (declared AAR path, or a built module/library AAR path).
+  // The dex step hashes the AAR bytes for the per-AAR dex cache key.
+  ccb_strlist aar_class_aars;
   ccb_strlist aar_packages;
   ccb_strlist aar_assets_dirs;
   ccb_strlist aar_jni_dirs;
@@ -452,6 +456,19 @@ char *ccb_dex_stdlib(ccb_pipe *p);
 long ccb_d8_heap_mb(uint64_t input_bytes);
 uint64_t ccb_dex_input_bytes(ccb_pipe *p, const char *stdlib_input);
 char *ccb_stdlib_dex_input(ccb_pipe *p, const char *stdlib);
+// Cache key for a dexed AAR: fingerprint of the AAR file bytes,
+// min-api, and build-tools version. NULL when the AAR cannot be
+// hashed. Pure: unit tests call it directly.
+char *ccb_aar_dex_key(const char *aar_path, long min_sdk,
+  const char *build_tools);
+// The d8 input for one AAR classes jar: the cached dex when one is
+// valid (or can be made), else NULL to mean "use the jar". Never
+// fails the build.
+char *ccb_aar_dex_input(ccb_pipe *p, const char *aar_path,
+  const char *classes_jar);
+// Resolve every AAR classes jar to its d8 input (cached dex or
+// jar). Appends owned strings; the caller frees the list.
+void ccb_aar_dex_inputs(ccb_pipe *p, ccb_strlist *out);
 ccb_status ccb_step_dex(ccb_pipe *p);
 ccb_status ccb_step_dexcheck(ccb_pipe *p);
 ccb_status ccb_step_native(ccb_pipe *p);

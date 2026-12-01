@@ -671,3 +671,199 @@ char *ccb_stdlib_dex_input(ccb_pipe *p, const char *stdlib) {
   free(key);
   return NULL;
 }
+
+// ---------- per-AAR dex cache (opt-dex / opt-cache) ----------
+//
+// d8 on an AAR classes.jar takes seconds on every clean build, even
+// though the result never changes while the AAR does not. Dex each
+// AAR once into the global cache ($XDG_CACHE_HOME/ccb/dex-aar, else
+// ~/.cache/ccb/dex-aar — the same root as the stdlib dex cache, so
+// it survives `ccb clean`) and pass the cached .dex to d8 as a
+// program input instead of the jar: d8 merges .dex inputs with the
+// app classes, as it already does for the cached stdlib dex.
+//
+// The entry is one file, <key>.dex, published by atomic rename, so
+// a reader never sees a partial file. The key is a fingerprint of
+// the AAR file bytes + min-api + build-tools version, so an AAR
+// change, a min-api change, or a build-tools upgrade all miss and
+// re-dex. A hit still requires a whole cached dex (dex magic + a
+// header file_size that matches the file on disk): a truncated or
+// foreign entry is re-dexed, never fed to d8. A missing or corrupt
+// entry falls back to the jar: the build never fails because of the
+// cache, it just goes slow again. R8 is excluded: it takes AARs as
+// program-input JARs, not dex, so release + minify keeps the jar
+// path exactly as before. The dex step fingerprint is unchanged —
+// it still hashes the extracted classes.jars — so a changed AAR
+// still re-runs the dex step; only the per-AAR dexing inside it is
+// skipped.
+
+// Cache key for a dexed AAR. NULL when the AAR cannot be hashed.
+char *ccb_aar_dex_key(const char *aar_path, long min_sdk,
+    const char *build_tools) {
+  char *hash = ccb_cache_hash_file(aar_path);
+  if (hash == NULL) {
+    return NULL;
+  }
+  ccb_fp_builder b;
+  memset(&b, 0, sizeof(b));
+  ccb_fp_add(&b, "aar", hash);
+  ccb_fp_addl(&b, "min_sdk", min_sdk);
+  ccb_fp_add(&b, "build_tools", build_tools);
+  char *key = ccb_cache_fingerprint((const char **)b.keys, (const char **)b.vals, b.count);
+  ccb_fp_free(&b);
+  free(hash);
+  return key;
+}
+
+// Global cache dir for dexed AARs, or NULL when no cache base
+// exists. The caller frees the result.
+static char *ccb_aar_dex_dir(void) {
+  char *root = ccb_net_cache_root();
+  if (root == NULL) {
+    return NULL;
+  }
+  char *dir = ccb_path_join(root, "dex-aar");
+  free(root);
+  return dir;
+}
+
+// True when tmp holds exactly one whole dex (classes.dex, no
+// classes2.dex) and it publishes to dest by rename. A multi-dex
+// AAR fails here, so the caller falls back to the jar.
+static int ccb_aar_dex_publish(const char *tmp, const char *dest) {
+  char *dex = ccb_path_join(tmp, "classes.dex");
+  char *dex2 = ccb_path_join(tmp, "classes2.dex");
+  int ok = dex != NULL && ccb_path_exists(dex) && dex2 != NULL &&
+    !ccb_path_exists(dex2) && ccb_dex_file_valid(dex) &&
+    rename(dex, dest) == 0;
+  free(dex);
+  free(dex2);
+  return ok;
+}
+
+// Dex one AAR classes jar alone into a temp dir, then atomically
+// publish the resulting classes.dex as dest. Returns 0 on success,
+// -1 on any failure (temp dir removed, dest untouched). The caller
+// falls back to the jar on -1, so this never fails a build.
+static int ccb_aar_dex_populate(ccb_pipe *p, const char *classes_jar,
+    const char *dest) {
+  char *dir = ccb_aar_dex_dir();
+  if (dir == NULL) {
+    return -1;
+  }
+  if (ccb_mkdir_p(dir) != CCB_OK) {
+    free(dir);
+    return -1;
+  }
+  char *tmp = NULL;
+  {
+    ccb_str s;
+    ccb_str_init(&s);
+    ccb_str_append(&s, dir);
+    ccb_str_append(&s, "/.tmp-");
+    ccb_str_appendf(&s, "%ld", (long)getpid());
+    tmp = ccb_str_steal(&s);
+  }
+  if (ccb_mkdir_p(tmp) != CCB_OK) {
+    free(tmp);
+    free(dir);
+    return -1;
+  }
+  int rc = -1;
+  CCB_AUTO_ARENA ccb_arena *ar = ccb_arena_create();
+  ccb_argv av;
+  memset(&av, 0, sizeof(av));
+  av.ar = ar;
+  ccb_argv_push(&av, p->sdk->d8);
+  // Sized heap for the single-jar dex (see ccb_d8_heap_mb): the
+  // input here is just the classes jar, so this lands on the floor.
+  ccb_argv_pushf(&av, "-JXmx%ldm", ccb_d8_heap_mb(ccb_dex_file_bytes(classes_jar)));
+  ccb_argv_push(&av, "--min-api");
+  ccb_argv_pushf(&av, "%ld", p->cfg->min_sdk);
+  ccb_argv_push(&av, "--lib");
+  ccb_argv_push(&av, p->sdk->android_jar);
+  ccb_argv_push(&av, "--output");
+  ccb_argv_push(&av, tmp);
+  ccb_argv_push(&av, classes_jar);
+  char **env = ccb_jvm_env(p, ar);
+  ccb_proc_result r;
+  // Deliberately NOT ccb_run_tool: a failed cache population must
+  // not record a build diagnostic, it just falls back to the jar.
+  int ran = ccb_proc_run(av.v, NULL, env, &r) == CCB_OK;
+  if (ran && r.exit_code == 0 && ccb_aar_dex_publish(tmp, dest)) {
+    rc = 0;
+  }
+  if (ran) {
+    ccb_proc_result_free(&r);
+  }
+  free(av.v);
+  ccb_remove_recursive(tmp);
+  free(tmp);
+  free(dir);
+  return rc;
+}
+
+// The d8 input for one AAR classes jar: the cached dex when one is
+// valid (or can be made), else NULL to mean "use the jar". Never
+// fails the build.
+char *ccb_aar_dex_input(ccb_pipe *p, const char *aar_path,
+    const char *classes_jar) {
+  char *key = ccb_aar_dex_key(aar_path, p->cfg->min_sdk,
+    p->sdk->build_tools_version);
+  if (key == NULL) {
+    return NULL;
+  }
+  char *dir = ccb_aar_dex_dir();
+  if (dir == NULL) {
+    free(key);
+    return NULL;
+  }
+  char *name = NULL;
+  {
+    ccb_str s;
+    ccb_str_init(&s);
+    ccb_str_append(&s, key);
+    ccb_str_append(&s, ".dex");
+    name = ccb_str_steal(&s);
+  }
+  char *path = ccb_path_join(dir, name);
+  free(name);
+  free(dir);
+  if (path == NULL) {
+    free(key);
+    return NULL;
+  }
+  if (ccb_dex_file_valid(path)) {
+    ccb_log_cache(&p->log, "dex", 1, "aar dex cache hit");
+    free(key);
+    return path;
+  }
+  if (!p->opts->dry_run &&
+      ccb_aar_dex_populate(p, classes_jar, path) == 0) {
+    ccb_log_info(&p->log, "aar dex cached: %s", path);
+    free(key);
+    return path;
+  }
+  free(path);
+  free(key);
+  return NULL;
+}
+
+// Resolve every AAR classes jar to its d8 input: the cached dex
+// when one is valid (or can be made), else the jar. Appends owned
+// strings; the caller frees the list. A jar with no recorded AAR
+// (a future push site that forgot the parallel list) falls back to
+// the jar: slow, never wrong.
+void ccb_aar_dex_inputs(ccb_pipe *p, ccb_strlist *out) {
+  for (size_t i = 0; i < p->aar_class_jars.n; i++) {
+    char *dex = NULL;
+    if (i < p->aar_class_aars.n) {
+      dex = ccb_aar_dex_input(p, p->aar_class_aars.v[i],
+        p->aar_class_jars.v[i]);
+    }
+    if (dex == NULL) {
+      dex = ccb_xstrdup(p->aar_class_jars.v[i]);
+    }
+    ccb_strlist_push(out, dex);
+  }
+}

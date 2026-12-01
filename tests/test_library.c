@@ -161,6 +161,61 @@ static int dex_contains(const char *dir, const char *needle) {
   return found;
 }
 
+// Number of .dex files under dir, or -1 when unreadable.
+static int dex_file_count(const char *dir) {
+  char **files = NULL;
+  size_t nfiles = 0;
+  if (ccb_collect_files(dir, ".dex", &files, &nfiles) != CCB_OK) {
+    return -1;
+  }
+  int n = (int)nfiles;
+  ccb_free_str_array(files, nfiles);
+  return n;
+}
+
+// First .dex file under dir (owned), or NULL.
+static char *first_dex_file(const char *dir) {
+  char **files = NULL;
+  size_t nfiles = 0;
+  if (ccb_collect_files(dir, ".dex", &files, &nfiles) != CCB_OK ||
+      nfiles == 0) {
+    ccb_free_str_array(files, nfiles);
+    return NULL;
+  }
+  char *first = ccb_xstrdup(files[0]);
+  ccb_free_str_array(files, nfiles);
+  return first;
+}
+
+// True when the file at path contains needle as bytes.
+static int file_contains(const char *path, const char *needle) {
+  char *data = NULL;
+  size_t len = 0;
+  if (ccb_read_file(path, &data, &len) != CCB_OK) {
+    return 0;
+  }
+  int found = 0;
+  size_t nlen = strlen(needle);
+  for (size_t off = 0; off + nlen <= len; off++) {
+    if (memcmp(data + off, needle, nlen) == 0) {
+      found = 1;
+      break;
+    }
+  }
+  free(data);
+  return found;
+}
+
+// mtime of path in nanoseconds, or -1.
+static long long file_mtime_ns(const char *path) {
+  struct stat st;
+  if (stat(path, &st) != 0) {
+    return -1;
+  }
+  return (long long)st.st_mtime * 1000000000LL +
+    (long long)st.st_mtim.tv_nsec;
+}
+
 static int str_contains(const char *hay, const char *needle) {
   return hay != NULL && needle != NULL && strstr(hay, needle) != NULL;
 }
@@ -727,6 +782,7 @@ int main(int argc, char **argv) {
   char *java_env = NULL;
   char *kotlin_env = NULL;
   char *home_env = NULL;
+  char *xdg_env = NULL;
   {
     ccb_str s;
     ccb_str_init(&s);
@@ -745,8 +801,15 @@ int main(int argc, char **argv) {
     ccb_str_append(&s, "HOME=");
     ccb_str_append(&s, B("home"));
     home_env = ccb_str_steal(&s);
+    // Pin the cache root so the global dex caches (stdlib, per-AAR)
+    // land in the temp dir, not the real ~/.cache.
+    ccb_str_init(&s);
+    ccb_str_append(&s, "XDG_CACHE_HOME=");
+    ccb_str_append(&s, B("xdg"));
+    xdg_env = ccb_str_steal(&s);
   }
-  char *const env_extra[] = { sdk_env, java_env, kotlin_env, home_env, NULL };
+  char *const env_extra[] = { sdk_env, java_env, kotlin_env, home_env,
+    xdg_env, NULL };
 
   // Standalone library build.
   write_lib_fixture();
@@ -809,6 +872,17 @@ int main(int argc, char **argv) {
   CHECK(dex_contains(APP_DEX, "Lcom/example/mylib/Lib;"));
   CHECK(dex_contains(APP_DEX, "Lcom/example/mylib/R$string;"));
   CHECK(dex_contains(APP_DEX, "Lcom/example/app/MainActivity;"));
+  // Per-AAR dex cache: the first app build dexes the library AAR
+  // once into the global cache.
+  char *aar_dex_dir = ccb_path_join(B("xdg"), "ccb/dex-aar");
+  CHECK(dex_file_count(aar_dex_dir) == 1);
+  char *aar_dex_one = first_dex_file(aar_dex_dir);
+  CHECK(aar_dex_one != NULL);
+  long long aar_dex_mtime = aar_dex_one != NULL ?
+    file_mtime_ns(aar_dex_one) : -1;
+  if (aar_dex_one != NULL) {
+    CHECK(file_contains(aar_dex_one, "Lcom/example/mylib/Lib;"));
+  }
   {
     ccb_proc_result r;
     char *xml_args[] = { aapt2, "dump", "xmltree", (char *)APP_APK,
@@ -848,11 +922,17 @@ int main(int argc, char **argv) {
     CHECK(str_contains(r.out, "-R"));
     ccb_proc_result_free(&r);
   }
-  // Rebuild for real, then incremental: a library resource change
-  // rebuilds the app and the new value wins.
+  // Rebuild for real, then incremental: a library change rebuilds
+  // the app and the new values win.
   {
     char *args[] = { bin, "build", NULL };
     run_or_fail(args, APP, env_extra, "app rebuild");
+  }
+  // Same AAR, full rebuild: the cached AAR dex is reused, not
+  // re-dexed — the entry count and mtime are unchanged.
+  CHECK(dex_file_count(aar_dex_dir) == 1);
+  if (aar_dex_one != NULL) {
+    CHECK(file_mtime_ns(aar_dex_one) == aar_dex_mtime);
   }
   write_text(B("lib/src/main/res/values/strings.xml"),
     "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
@@ -860,6 +940,29 @@ int main(int argc, char **argv) {
     "  <string name=\"lib_text\">from lib2</string>\n"
     "  <string name=\"shared\">LIB_SHARED</string>\n"
     "</resources>\n");
+  write_text(B("lib/src/main/kotlin/com/example/mylib/Lib.kt"),
+    "package com.example.mylib\n"
+    "\n"
+    "import android.app.Activity\n"
+    "import android.os.Bundle\n"
+    "\n"
+    "object Lib {\n"
+    "  fun greeting(): String {\n"
+    "    return \"from lib \" + R.string.lib_text\n"
+    "  }\n"
+    "\n"
+    "  fun aarDexMarker(): String {\n"
+    "    return \"aarDexMarker\"\n"
+    "  }\n"
+    "}\n"
+    "\n"
+    "class LibActivity : Activity() {\n"
+    "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+    "    super.onCreate(savedInstanceState)\n"
+    "    val text = getString(R.string.lib_text)\n"
+    "    val unused = text\n"
+    "  }\n"
+    "}\n");
   {
     char *args[] = { bin, "build", NULL };
     run_or_fail(args, APP, env_extra, "app rebuild after lib change");
@@ -871,6 +974,30 @@ int main(int argc, char **argv) {
     CHECK(r.exit_code == 0);
     CHECK(str_contains(r.out, "() \"from lib2\""));
     ccb_proc_result_free(&r);
+  }
+  // The library code change re-dexes the AAR under a new key: a
+  // second cache entry appears, holding the new method, while the
+  // old entry is untouched (no stale hit) and the APK carries it.
+  CHECK(dex_file_count(aar_dex_dir) == 2);
+  CHECK(dex_contains(APP_DEX, "aarDexMarker"));
+  if (aar_dex_one != NULL) {
+    CHECK(!file_contains(aar_dex_one, "aarDexMarker"));
+    CHECK(file_mtime_ns(aar_dex_one) == aar_dex_mtime);
+  }
+  {
+    char **files = NULL;
+    size_t nfiles = 0;
+    CHECK(ccb_collect_files(aar_dex_dir, ".dex", &files, &nfiles) == CCB_OK);
+    int new_has_marker = 0;
+    for (size_t i = 0; i < nfiles; i++) {
+      if (aar_dex_one == NULL || strcmp(files[i], aar_dex_one) != 0) {
+        if (file_contains(files[i], "aarDexMarker")) {
+          new_has_marker = 1;
+        }
+      }
+    }
+    CHECK(new_has_marker);
+    ccb_free_str_array(files, nfiles);
   }
 
   // Same library consumed as a built .aar file.
@@ -958,7 +1085,7 @@ int main(int argc, char **argv) {
     cache_env = ccb_str_steal(&s);
   }
   char *const env_maven[] = { sdk_env, java_env, kotlin_env, home_env,
-    cache_env, NULL };
+    xdg_env, cache_env, NULL };
   {
     ccb_proc_result r;
     char *cargs[] = { bin, "check", NULL };
@@ -977,6 +1104,9 @@ int main(int argc, char **argv) {
   CHECK(ccb_path_exists(APPMAVEN_APK));
   CHECK(dex_contains(APPMAVEN_DEX, "Lcom/example/mylib/Lib;"));
   CHECK(dex_contains(APPMAVEN_DEX, "Lcom/example/mylib/R$string;"));
+  // The file and Maven apps consume the same AAR bytes as the first
+  // build, so they reuse its cache entry: still two entries total.
+  CHECK(dex_file_count(aar_dex_dir) == 2);
 
   free(cache_env);
   free(bin);
@@ -989,6 +1119,9 @@ int main(int argc, char **argv) {
   free(java_env);
   free(kotlin_env);
   free(home_env);
+  free(xdg_env);
+  free(aar_dex_dir);
+  free(aar_dex_one);
   ccb_remove_recursive(BASE);
   TEST_MAIN_END();
 }

@@ -134,6 +134,7 @@ ccb_status ccb_step_deps(ccb_pipe *p, int *ran) {
     ccb_zip_close(a);
     if (has_classes) {
       ccb_strlist_push(&p->aar_class_jars, ccb_path_join(dest, "classes.jar"));
+      ccb_strlist_push(&p->aar_class_aars, ccb_xstrdup(aar_path));
     }
     if (has_res) {
       ccb_strlist_push(&p->aar_res_dirs, ccb_path_join(dest, "res"));

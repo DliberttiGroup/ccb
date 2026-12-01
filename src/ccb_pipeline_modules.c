@@ -400,6 +400,7 @@ void ccb_mod_register_artifact(ccb_pipe *p,
   ccb_strlist_push(&p->merge_aar_names, ccb_xstrdup(a->display_name));
   if (a->classes_jar != NULL) {
     ccb_strlist_push(&p->aar_class_jars, ccb_xstrdup(a->classes_jar));
+    ccb_strlist_push(&p->aar_class_aars, ccb_xstrdup(a->aar_path));
   }
   if (a->res_dir != NULL) {
     ccb_strlist_push(&p->aar_res_dirs, ccb_xstrdup(a->res_dir));

@@ -152,15 +152,15 @@ add_test(NAME fuzz_analyze_flow
 # Test labels: speed (fast/slow) + area. Every test gets exactly one of
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
-# fast counts: config 2, setup 2, pipeline 10, analyze 18, tui 3,
-# misc 7, graph 2, apk 1, profiler 1, maven 1 (= 47).
+# fast counts: config 2, setup 2, pipeline 11, analyze 18, tui 3,
+# misc 7, graph 2, apk 1, profiler 1, maven 1 (= 48).
 # slow counts: pipeline 6, dexcheck 1, daemon 1, maven 1, modules 1,
 # library 1, native 1, analyze 1, profiler 1 (= 14).
 set_tests_properties(test_config test_toml
   PROPERTIES LABELS "fast;config")
 set_tests_properties(test_sdk_tools test_setup
   PROPERTIES LABELS "fast;setup")
-set_tests_properties(test_bundle test_cache test_cache_meta test_d8_heap
+set_tests_properties(test_aar_dex test_bundle test_cache test_cache_meta test_d8_heap
   test_manifest_merge test_pipeline_shared test_probes test_resns
   test_resolved test_watch
   PROPERTIES LABELS "fast;pipeline")

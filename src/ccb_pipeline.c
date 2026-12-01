@@ -683,6 +683,7 @@ static void ccb_pipe_free(ccb_pipe *p) {
   ccb_strlist_free(&p->aar_res_names);
   ccb_strlist_free(&p->aar_res_zips);
   ccb_strlist_free(&p->aar_class_jars);
+  ccb_strlist_free(&p->aar_class_aars);
   ccb_strlist_free(&p->aar_packages);
   ccb_strlist_free(&p->aar_assets_dirs);
   ccb_strlist_free(&p->aar_jni_dirs);

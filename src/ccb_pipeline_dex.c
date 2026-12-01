@@ -668,7 +668,18 @@ ccb_status ccb_step_dex(ccb_pipe *p) {
     ccb_free_str_array(cfiles, ncfiles);
   }
   ccb_argv_push_all(&av, p->resolved.jars, p->resolved.jars_count);
-  ccb_argv_push_all(&av, p->aar_class_jars.v, p->aar_class_jars.n);
+  // Per-AAR dex inputs: the cached dex when one is valid (or can
+  // be made), else the jar. R8 takes the jars, never dex: it needs
+  // the classes to shrink them.
+  if (use_r8) {
+    ccb_argv_push_all(&av, p->aar_class_jars.v, p->aar_class_jars.n);
+  } else {
+    ccb_strlist aar_inputs;
+    memset(&aar_inputs, 0, sizeof(aar_inputs));
+    ccb_aar_dex_inputs(p, &aar_inputs);
+    ccb_argv_push_all(&av, aar_inputs.v, aar_inputs.n);
+    ccb_strlist_free(&aar_inputs);
+  }
   if (stdlib_input != NULL) {
     ccb_argv_push(&av, stdlib_input);
   }
