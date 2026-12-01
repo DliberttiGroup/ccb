@@ -297,6 +297,33 @@ static void test_screen(void) {
   CHECK_STR_EQ(out.buf, "ab");
   ccb_str_free(&out);
   CHECK(ccb_tui_screen_resize(s, 0, 1) == CCB_ERR_USAGE);
+  // Shrink-resize strands a wide lead cell in the last column:
+  // its continuation is cut off, so overwriting it must not
+  // write past the row (or past the grid, on the last row).
+  {
+    ccb_tui_screen *w = ccb_tui_screen_new(5, 2);
+    CHECK(w != NULL);
+    CHECK(ccb_tui_screen_put(w, 3, 0, 0x4E2D, def) == 2);
+    CHECK(ccb_tui_screen_put(w, 3, 1, 0x4E2D, def) == 2);
+    CHECK(ccb_tui_screen_resize(w, 4, 2) == CCB_OK);
+    // Canary: the cell after the stranded lead on row 0 — the
+    // out-of-bounds clear would blank it.
+    CHECK(ccb_tui_screen_put(w, 0, 1, 'Z', def) == 1);
+    CHECK(ccb_tui_screen_put(w, 3, 0, 'A', def) == 1);
+    c = ccb_tui_screen_get(w, 0, 1);
+    CHECK(c != NULL && c->text[0] == 'Z');
+    c = ccb_tui_screen_get(w, 3, 0);
+    CHECK(c != NULL && c->width == 1 && c->text[0] == 'A');
+    // Last row: the out-of-bounds clear would land past the grid.
+    CHECK(ccb_tui_screen_put_byte(w, 3, 1, 'B', def) == 1);
+    c = ccb_tui_screen_get(w, 3, 1);
+    CHECK(c != NULL && c->width == 1 && c->text[0] == 'B');
+    ccb_str_init(&out);
+    ccb_tui_screen_dump(w, &out);
+    CHECK_STR_EQ(out.buf, "   A\nZ  B");
+    ccb_str_free(&out);
+    ccb_tui_screen_free(w);
+  }
   // Equal / copy.
   {
     ccb_tui_screen *t = ccb_tui_screen_new(2, 1);

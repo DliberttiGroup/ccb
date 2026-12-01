@@ -142,11 +142,14 @@ static void tui_set_cell(ccb_tui_screen *s, int x, int y,
 // write lands there: a continuation cell's glyph to the left,
 // a wide glyph's continuation to the right, and the
 // continuation at x+1 that belonged to the glyph at x.
+// A shrink-resize can strand a wide lead cell in the last
+// column with its continuation cut off, so the continuation
+// clear must stay in bounds: there is nothing to clear then.
 static void tui_clear_wide_around(ccb_tui_screen *s, int x, int y) {
   if (tui_cell_at(s, x, y)->width == 0 && x > 0) {
     *tui_cell_at(s, x - 1, y) = ccb_tui_cell_blank();
   }
-  if (tui_cell_at(s, x, y)->width == 2) {
+  if (x + 1 < s->w && tui_cell_at(s, x, y)->width == 2) {
     *tui_cell_at(s, x + 1, y) = ccb_tui_cell_blank();
   }
   if (x + 1 < s->w && tui_cell_at(s, x + 1, y)->width == 0) {
