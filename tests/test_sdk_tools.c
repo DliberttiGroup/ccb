@@ -548,6 +548,37 @@ int main(int argc, char **argv) {
     write_script(B("sdk/build-tools/35.0.0/zipalign"), "#!/bin/sh\nexit 0\n");
   }
 
+  // kotlinc on PATH with no KOTLIN_HOME: resolve still records the
+  // home derived from the binary (<home>/bin/kotlinc), so the
+  // stdlib jar resolves. Without the home, d8 got no stdlib and
+  // the APK crashed on launch (NoClassDefFoundError: Intrinsics).
+  {
+    char *save_path = saved_env("PATH");
+    CHECK(ccb_mkdir_p(B("kotlin/lib")) == CCB_OK);
+    write_text(B("kotlin/lib/kotlin-stdlib.jar"), "fake-stdlib");
+    set_env("KOTLIN_HOME", NULL);
+    set_env("PATH", B("kotlin/bin"));
+    write_config(NULL, NULL);
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    ccb_sdk *sdk = NULL;
+    CHECK(resolve_proj(&sdk, &diags) == CCB_OK);
+    CHECK(sdk != NULL);
+    if (sdk != NULL) {
+      CHECK_STR_EQ(sdk->kotlinc, B("kotlin/bin/kotlinc"));
+      CHECK_STR_EQ(sdk->kotlin_home, B("kotlin"));
+      char *stdlib = ccb_path_join3(sdk->kotlin_home, "lib",
+        "kotlin-stdlib.jar");
+      CHECK(stdlib != NULL && access(stdlib, R_OK) == 0);
+      free(stdlib);
+      ccb_sdk_free(sdk);
+    }
+    ccb_diag_list_free(&diags);
+    restore_env("PATH", save_path);
+    free(save_path);
+    set_env("KOTLIN_HOME", B("kotlin"));
+  }
+
   // adb override through the real binary: a broken override fails
   // fast naming itself (logcat), and a runnable override is used
   // (install dry-run prints it).

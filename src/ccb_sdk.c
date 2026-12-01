@@ -857,6 +857,36 @@ static int config_has_kotlin(const ccb_config *cfg) {
   return 0;
 }
 
+// kotlinc found on PATH lives at <home>/bin/kotlinc: record the
+// home so the stdlib resolves the same way as the KOTLIN_HOME path
+// (ccb_dex_stdlib reads kotlin_home; without it a PATH kotlinc
+// built an APK with no stdlib that crashed on launch). Only
+// recorded when <home>/lib/kotlin-stdlib.jar is readable, so a
+// stray kotlinc (wrapper script, symlink farm) never invents a
+// home. The nested unzip layout is covered too: PATH holding
+// <home>/kotlinc/bin strips to <home>/kotlinc, which holds lib/.
+static void derive_kotlin_home_from_path(const char *kotlinc, ccb_sdk *s) {
+  const char *suffix = "/bin/kotlinc";
+  size_t klen = strlen(kotlinc);
+  size_t slen = strlen(suffix);
+  if (klen <= slen) {
+    return;
+  }
+  if (strcmp(kotlinc + klen - slen, suffix) != 0) {
+    return;
+  }
+  char *home = ccb_xstrndup(kotlinc, klen - slen);
+  char *stdlib = ccb_path_join3(home, "lib", "kotlin-stdlib.jar");
+  if (stdlib == NULL || access(stdlib, R_OK) != 0) {
+    free(home);
+    free(stdlib);
+    return;
+  }
+  free(stdlib);
+  free(s->kotlin_home);
+  s->kotlin_home = home;
+}
+
 // kotlinc: [sdk] kotlin_home / KOTLIN_HOME, then PATH, then the
 // setup-installed compiler under <sdk-home>/kotlinc. Only required
 // when the project (or a library module) actually has Kotlin
@@ -875,6 +905,9 @@ static void resolve_kotlin(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *dia
   resolve_kotlin_home(kh, s);
   if (s->kotlinc == NULL) {
     s->kotlinc = ccb_sdk_find_on_path("kotlinc");
+    if (s->kotlinc != NULL) {
+      derive_kotlin_home_from_path(s->kotlinc, s);
+    }
   }
   if (s->kotlinc == NULL && s->sdk_home != NULL) {
     // Setup-installed compiler: <sdk-home>/kotlinc. Last resort,

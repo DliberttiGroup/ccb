@@ -2,6 +2,8 @@
 // Resolution order for the SDK home: ccb.toml [sdk] home, $ANDROID_HOME,
 // $ANDROID_SDK_ROOT, ~/Android/Sdk. Kotlin home: ccb.toml [sdk]
 // kotlin_home, $KOTLIN_HOME. Java: $JAVA_HOME/bin/java, else PATH.
+// A kotlinc found on PATH also records its home (<home>/bin/kotlinc)
+// so the stdlib resolves; see resolve_kotlin in ccb_sdk.c.
 // Every missing or wrong-version piece is reported at once.
 #ifndef CCB_SDK_H
 #define CCB_SDK_H
