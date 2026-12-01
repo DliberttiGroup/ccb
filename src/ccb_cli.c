@@ -30,6 +30,8 @@ const char *CCB_USAGE =
   "           [--dry-run] [--explain] <command> [args]\n"
   "\n"
   "commands:\n"
+  "  apk <file> [--json]                        report size, manifest,\n"
+  "                                            signature, alignment, dex\n"
   "  init [dir] [--package PKG] [--name NAME]  scaffold a new project\n"
   "  setup [--yes] [--upgrade] [--print-env]  install missing SDK components\n"
   "  check                                     validate config + toolchain\n"
@@ -551,6 +553,7 @@ int ccb_cli_main(int argc, char **argv) {
     const char *name;
     int (*fn)(ccb_args *a);
   } commands[] = {
+    { "apk", ccb_cmd_apk },
     { "init", ccb_cmd_init },
     { "setup", ccb_cmd_setup },
     { "check", ccb_cmd_check },

@@ -863,7 +863,7 @@ not met and stays open work.
     badging` and `apksigner verify`.
   - A `ccb check`-style self-test in CI: `ccb doctor` against a
     container with a known SDK.
-  - Test suite: 53 tests total (41 fast + 12 slow). Every test has two
+  - Test suite: 54 tests total (42 fast + 12 slow). Every test has two
     labels: speed (`fast` / `slow`) and area. Fast means no real Android
     build, seconds each. Slow means a real `ccb build` or a timeout
     wait. Run suites sequentially, never concurrently

@@ -7,13 +7,13 @@
 Build CCB first ([README](../README.md#build-from-source)). Then:
 
 ```
-ctest --test-dir build -L fast     # quick gate: 41 tests, ~33s
+ctest --test-dir build -L fast     # quick gate: 42 tests, ~33s
                                    # (longer when the VM is busy)
 ctest --test-dir build -L <area>   # one area: config, setup, pipeline,
                                    # analyze, misc, dexcheck, daemon,
                                    # maven, modules, library
 ctest --test-dir build -LE slow    # same as -L fast
-ctest --test-dir build             # full suite: 53 tests; runs in CI
+ctest --test-dir build             # full suite: 54 tests; runs in CI
 ```
 
 Every test has two labels: speed (`fast` / `slow`) and area. Fast means
@@ -36,4 +36,4 @@ runs): run them sequentially. Each test binary uses a per-process `mkdtemp`
 dir (`/tmp/ccb_test_<name>_XXXXXX`), so parallel tests within one `ctest
 --jN` run cannot collide — but two concurrent `ctest` runs still share CPU
 and memory. On this VM `-j4` plain measured 1037s vs 739s sequential, `-j2`
-1082s (2026-11-25, 47 tests). 53 tests total.
+1082s (2026-11-25, 47 tests). 54 tests total.

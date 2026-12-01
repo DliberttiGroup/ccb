@@ -103,6 +103,9 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # Drives `ccb mcp` over a socketpair; the build tool's dry-run
     # and explain calls spawn a child `ccb build`, so they skip
     # without a toolchain.
+  elseif(test_name STREQUAL "test_apk")
+    # Runs `ccb apk` (human + JSON) on synthetic fixture APKs;
+    # no SDK needed, fast.
     add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
   else()
     add_test(NAME ${test_name} COMMAND ${test_name})
@@ -126,7 +129,7 @@ add_test(NAME fuzz_analyze_flow
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
 # fast counts: config 2, setup 2, pipeline 9, analyze 18, tui 1,
-# misc 7, graph 2 (= 41).
+# misc 7, graph 2, apk 1 (= 42).
 # slow counts: pipeline 5, dexcheck 1, daemon 1, maven 1, modules 1,
 # library 1, native 1, analyze 1 (= 12).
 set_tests_properties(test_config test_toml
@@ -150,6 +153,7 @@ set_tests_properties(test_hash test_json test_proc test_str test_zip test_repro
   PROPERTIES LABELS "fast;misc")
 set_tests_properties(test_graph test_sched PROPERTIES LABELS "fast;graph")
 set_tests_properties(test_tui PROPERTIES LABELS "fast;tui")
+set_tests_properties(test_apk PROPERTIES LABELS "fast;apk")
 set_tests_properties(test_aab test_dex_contents test_r8_minify
   test_cache_outputs test_cache_regression
   PROPERTIES LABELS "slow;pipeline")

@@ -24,6 +24,20 @@
 ccb_status ccb_dexcheck_file(const char *path, char ***missing_out,
     size_t *nmissing_out, char **err_out);
 
+// Same, over bytes already in memory (a dex entry read out of an
+// APK). name only appears in error messages.
+ccb_status ccb_dexcheck_bytes(const void *data, size_t len,
+    const char *name, char ***missing_out, size_t *nmissing_out,
+    char **err_out);
+
+// Same as ccb_dexcheck_bytes, merged over several in-memory dex
+// files: a class defined in any file satisfies a reference from
+// any other file, exactly like ccb_dexcheck_dir. count 0 is
+// CCB_ERR_BUILD ("no dex files found").
+ccb_status ccb_dexcheck_bytes_many(const void **datas,
+    const size_t *lens, const char **names, size_t count,
+    char ***missing_out, size_t *nmissing_out, char **err_out);
+
 // Same, over every *.dex file under dir (sorted order). Defined
 // and referenced sets merge across all files before comparing, so
 // a class defined in classes2.dex satisfies a reference from

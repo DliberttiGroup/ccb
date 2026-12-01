@@ -25,6 +25,7 @@ Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
 | --- | --- |
 | [diagnostics.md](diagnostics.md) | Every `CCB-E` / `CCB-P` code and exit code |
 | [check.md](check.md) | `ccb check`: config + toolchain validation and project warnings |
+| [apk.md](apk.md) | `ccb apk`: inspect one APK — size, manifest, signature, alignment, dex |
 | [json-protocol.md](json-protocol.md) | `--json` output, `--explain`, `--dry-run` |
 | [mcp.md](mcp.md) | `ccb mcp`: MCP server for LLMs (JSON-RPC over stdio) |
 | [modules.md](modules.md) | Library modules in `ccb.toml` |
@@ -42,7 +43,8 @@ One home per fact. Toolchain → [setup.md](setup.md). Installing tools →
 [setup-tools.md](setup-tools.md). Build commands → [README](../README.md).
 Pipeline → [build.md](build.md). Daemon → [build-daemon.md](build-daemon.md).
 Release binary → [build-release.md](build-release.md). Test counts →
-[build-tests.md](build-tests.md). Terminal UI library → [tui.md](tui.md). Error-code meanings and exit codes →
+[build-tests.md](build-tests.md). Terminal UI library → [tui.md](tui.md).
+APK inspection → [apk.md](apk.md). Error-code meanings and exit codes →
 [diagnostics.md](diagnostics.md). Measured numbers → [build.md](build.md).
 Maven resolution → [maven-resolve.md](maven-resolve.md). Maven cache and
 lockfile → [maven-cache.md](maven-cache.md). Maven troubleshooting →
@@ -107,6 +109,7 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-maven-troubleshooting*` | maven-troubleshooting.md | Troubleshooting |
 | `*ccb-diagnostics*` | diagnostics.md | Diagnostic codes |
 | `*ccb-check*` | check.md | `ccb check` and project warnings |
+| `*ccb-apk*` | apk.md | `ccb apk` and APK inspection |
 | `*ccb-diagnostics-config*` | diagnostics.md | Config |
 | `*ccb-diagnostics-toolchain*` | diagnostics.md | Toolchain |
 | `*ccb-diagnostics-build*` | diagnostics.md | Build |

@@ -169,6 +169,17 @@ static void ccb_dexcheck_push(char ***arr, size_t *n, size_t *cap, char *s) {
   (*arr)[(*n)++] = s;
 }
 
+// Append every owned string of src (nsrc) to dst, freeing only
+// the src array itself. Shared by the per-file and per-buffer
+// merge loops.
+static void ccb_dexcheck_append_all(char ***dst, size_t *n, size_t *cap,
+    char **src, size_t nsrc) {
+  for (size_t i = 0; i < nsrc; i++) {
+    ccb_dexcheck_push(dst, n, cap, src[i]);
+  }
+  free(src);
+}
+
 // One referenced class: missing from the dex (and not on the
 // allow-list) means a missing entry. defined is sorted, so the
 // lookup is a binary search, not a linear scan.
@@ -207,27 +218,20 @@ static void ccb_dexcheck_missing(char **defined, size_t ndefined,
   *nmissing_out = nmissing;
 }
 
-// Parse one dex file into owned defined + referenced descriptor
+// Parse one dex image into owned defined + referenced descriptor
 // arrays (dotted names are made later, only for missing classes).
-// On a malformed file returns CCB_ERR_BUILD with *err_out set.
-static ccb_status ccb_dexcheck_collect(const char *path,
-    char ***defined_out, size_t *ndefined_out, char ***refs_out,
-    size_t *nrefs_out, char **err_out) {
+// d/len is the whole dex file, borrowed; name only appears in
+// error messages. On a malformed file returns CCB_ERR_BUILD with
+// *err_out set.
+static ccb_status ccb_dexcheck_collect_bytes(const unsigned char *d,
+    size_t len, const char *name, char ***defined_out,
+    size_t *ndefined_out, char ***refs_out, size_t *nrefs_out,
+    char **err_out) {
   *defined_out = NULL;
   *ndefined_out = 0;
   *refs_out = NULL;
   *nrefs_out = 0;
   *err_out = NULL;
-  char *data = NULL;
-  size_t len = 0;
-  if (ccb_read_file(path, &data, &len) != CCB_OK) {
-    ccb_str m;
-    ccb_str_init(&m);
-    ccb_str_appendf(&m, "cannot read dex file %s", path);
-    *err_out = ccb_str_steal(&m);
-    return CCB_ERR_BUILD;
-  }
-  const unsigned char *d = (const unsigned char *)data;
   int bad = 0;
   char *why = NULL;
   // Header: 112 bytes, "dex\n" magic, little-endian tag.
@@ -315,13 +319,12 @@ static ccb_status ccb_dexcheck_collect(const char *path,
   }
   free(strs);
   free(types);
-  free(data);
   if (why != NULL) {
     ccb_free_str_array(defined, ndefined);
     ccb_free_str_array(refs, nrefs);
     ccb_str m;
     ccb_str_init(&m);
-    ccb_str_appendf(&m, "malformed dex file %s: %s", path, why);
+    ccb_str_appendf(&m, "malformed dex file %s: %s", name, why);
     *err_out = ccb_str_steal(&m);
     return CCB_ERR_BUILD;
   }
@@ -329,6 +332,93 @@ static ccb_status ccb_dexcheck_collect(const char *path,
   *ndefined_out = ndefined;
   *refs_out = refs;
   *nrefs_out = nrefs;
+  return CCB_OK;
+}
+
+// File-backed collect: read the file, parse the bytes.
+static ccb_status ccb_dexcheck_collect(const char *path,
+    char ***defined_out, size_t *ndefined_out, char ***refs_out,
+    size_t *nrefs_out, char **err_out) {
+  char *data = NULL;
+  size_t len = 0;
+  if (ccb_read_file(path, &data, &len) != CCB_OK) {
+    ccb_str m;
+    ccb_str_init(&m);
+    ccb_str_appendf(&m, "cannot read dex file %s", path);
+    *err_out = ccb_str_steal(&m);
+    return CCB_ERR_BUILD;
+  }
+  ccb_status rc = ccb_dexcheck_collect_bytes(
+    (const unsigned char *)data, len, path, defined_out, ndefined_out,
+    refs_out, nrefs_out, err_out);
+  free(data);
+  return rc;
+}
+
+ccb_status ccb_dexcheck_bytes(const void *data, size_t len,
+    const char *name, char ***missing_out, size_t *nmissing_out,
+    char **err_out) {
+  *missing_out = NULL;
+  *nmissing_out = 0;
+  *err_out = NULL;
+  char **defined = NULL;
+  size_t ndefined = 0;
+  char **refs = NULL;
+  size_t nrefs = 0;
+  ccb_status rc = ccb_dexcheck_collect_bytes(
+    (const unsigned char *)data, len, name, &defined, &ndefined,
+    &refs, &nrefs, err_out);
+  if (rc != CCB_OK) {
+    return rc;
+  }
+  ccb_dexcheck_missing(defined, ndefined, refs, nrefs, missing_out,
+    nmissing_out);
+  return CCB_OK;
+}
+
+ccb_status ccb_dexcheck_bytes_many(const void **datas,
+    const size_t *lens, const char **names, size_t count,
+    char ***missing_out, size_t *nmissing_out, char **err_out) {
+  *missing_out = NULL;
+  *nmissing_out = 0;
+  *err_out = NULL;
+  if (count == 0) {
+    ccb_str m;
+    ccb_str_init(&m);
+    ccb_str_append(&m, "no dex files found");
+    *err_out = ccb_str_steal(&m);
+    return CCB_ERR_BUILD;
+  }
+  char **defined = NULL;
+  size_t ndefined = 0;
+  size_t defined_cap = 0;
+  char **refs = NULL;
+  size_t nrefs = 0;
+  size_t refs_cap = 0;
+  ccb_status rc = CCB_OK;
+  for (size_t i = 0; i < count && rc == CCB_OK; i++) {
+    char **fdef = NULL;
+    size_t nfdef = 0;
+    char **fref = NULL;
+    size_t nfref = 0;
+    char *err = NULL;
+    rc = ccb_dexcheck_collect_bytes((const unsigned char *)datas[i],
+      lens[i], names[i], &fdef, &nfdef, &fref, &nfref, &err);
+    if (rc != CCB_OK) {
+      *err_out = err;
+    } else {
+      ccb_dexcheck_append_all(&defined, &ndefined, &defined_cap,
+        fdef, nfdef);
+      ccb_dexcheck_append_all(&refs, &nrefs, &refs_cap, fref, nfref);
+    }
+  }
+  if (rc != CCB_OK) {
+    ccb_free_str_array(defined, ndefined);
+    ccb_free_str_array(refs, nrefs);
+    return rc;
+  }
+  ccb_dexcheck_missing(defined, ndefined, refs, nrefs, missing_out,
+    nmissing_out);
   return CCB_OK;
 }
 
@@ -396,14 +486,9 @@ ccb_status ccb_dexcheck_dir(const char *dir, char ***missing_out,
     if (rc != CCB_OK) {
       *err_out = err;
     } else {
-      for (size_t j = 0; j < nfdef; j++) {
-        ccb_dexcheck_push(&defined, &ndefined, &defined_cap, fdef[j]);
-      }
-      free(fdef);
-      for (size_t j = 0; j < nfref; j++) {
-        ccb_dexcheck_push(&refs, &nrefs, &refs_cap, fref[j]);
-      }
-      free(fref);
+      ccb_dexcheck_append_all(&defined, &ndefined, &defined_cap,
+        fdef, nfdef);
+      ccb_dexcheck_append_all(&refs, &nrefs, &refs_cap, fref, nfref);
     }
   }
   ccb_free_str_array(files, nfiles);

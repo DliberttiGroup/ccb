@@ -157,6 +157,7 @@ int ccb_path_tool_runs(const char *name, const char *arg);
 int ccb_termux_repo_present(void);
 int ccb_setup_install_system_tool(const ccb_jdkinst_info *inst, const char *pkg_name, int needs_repo);
 int ccb_cmd_setup(ccb_args *a);
+int ccb_cmd_apk(ccb_args *a);
 int ccb_cmd_check(ccb_args *a);
 int ccb_cmd_build(ccb_args *a);
 int ccb_cmd_graph(ccb_args *a);
