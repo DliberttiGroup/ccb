@@ -31,6 +31,8 @@ maven_central = true
 
 ## PGP 验证
 
+*ccb-maven-pgp*
+
 设置 `[deps] maven_pgp_keys = "keys.asc"` 后，每个下载的 AAR 和 JAR 都会对照其 detached `.asc` 签名验证，只信任该文件中的密钥（armored，一个或多个 `PUBLIC KEY BLOCK`）。POM 不做签名检查：其完整性由已发布校验和加锁文件哈希保证。
 
 - 支持：RSA 公钥（算法 1）、v4 签名、类型 `0x00`（二进制文档）、哈希 SHA-1、SHA-256 或 SHA-512。其他任何情况都会使解析以 `CCB-E3026` 失败并注明原因：没有发布 `.asc`、签名错误、没有可信密钥匹配签发者、密钥文件不可读，或不支持的算法或版本——不支持的哈希请用 SHA-256 重新签名。

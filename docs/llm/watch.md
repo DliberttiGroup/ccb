@@ -45,7 +45,7 @@ rebuild ok: ran config, deps, libraries, merge-manifest, compile-res, link, dexc
 - `changed`：保存的文件路径，按根目录顺序。
 - `affected`：该变化导致失效的任务，按计划顺序。
 - `rebuild ok` / `rebuild failed`：重建结果。失败时命名失败的任务（`rebuild failed: sign; ran ...`）。
-- `ran` 列出构建摘要中标记为 done 且没有 skipped 标志的任务。其中包括 `config` 任务（在 stage 0 期间已完成，早于执行）和 `dexcheck`（每次都跑）。该列表采用摘要的定义，不是第二种判断：见[图](graph.md#build-summary-and-task-events)。
+- `ran` 列出构建摘要中标记为 done 且没有 skipped 标志的任务。其中包括 `config` 任务（在 stage 0 期间已完成，早于执行）和 `dexcheck`（每次都跑）。该列表采用摘要的定义，不是第二种判断：见[图](graph.md#构建摘要与任务事件)。
 - `skipped` 统计指纹匹配而跳过的任务数。
 - 不影响任何任务的变化打印 `affected: none`，跳过重建。
 
@@ -63,7 +63,7 @@ rebuild ok: ran config, deps, libraries, merge-manifest, compile-res, link, dexc
 
 - 监听的根目录就是图的各个 SOURCE 输入（去重后）：每个任务声明的文件或目录。除此之外什么都不监听，因此构建输出永远不会再次触发重建。
 - 变化的文件与输入匹配的条件是：等于该输入，或位于该输入之下（目录输入覆盖整棵子树）。裸前缀不算匹配：`src/main/res2` 不在 `src/main/res` 之下。
-- 匹配到的输入交给 `ccb_graph_affected`，再加上所有传递依赖的任务。受影响任务的规则见[图](graph.md#inspecting-the-plan)。
+- 匹配到的输入交给 `ccb_graph_affected`，再加上所有传递依赖的任务。受影响任务的规则见[图](graph.md#检查计划)。
 - 改 Kotlin 文件只影响 compile-code 及其下游；改布局只影响 compile-res 及其下游；改 `ccb.toml` 或 manifest 影响全部（每个任务都消费 config 任务的输出）。
 
 ## 运行方式

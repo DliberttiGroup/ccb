@@ -25,6 +25,15 @@
 - 人类可读模式：工具链报告在 stdout，诊断在 stderr，带 `error[CODE]` 前缀（包括告警——按代码和退出码判断通过/失败，不要按此前缀；见[诊断](diagnostics.md)）。
 - `--json`：一个 `check` 对象。存在分析错误时 `"ok"` 为 false；带 `--warnings-as-errors` 且存在任何告警时也为 false；分析适用时 `"diagnostics"` 包含分析诊断（`code`、`phase`、`message`、`file`、`line`）。没有 flow 草图也没有 Kotlin 源码的项目根本没有 `"diagnostics"` 键：分析不适用，不是失败。
 
+## 平台回退
+
+`check` 先为 `compile_sdk` 解析 `android.jar`。该平台未安装时，改用已安装的、比它新的最新平台（compile_sdk 35 的项目用 android-36），并报告出来：
+
+- 人类可读模式：一行 `platform: android-36`，外加一条注明缺失的 compile_sdk 的说明。
+- `--json`：`"platform":"android-36"`。
+
+更旧的平台永远不能满足更新的 compile_sdk。没有达到或超过 compile_sdk 的平台时，以 `CCB-E2003` 失败（退出码 3）。
+
 ## 告警
 
 每个告警都是共享 `ccb_diag_list` 中的一条诊断——与 LSP 在编辑器中发布的同一个列表。新增一个告警意味着新增一个检查函数、一个代码、一个测试。

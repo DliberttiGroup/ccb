@@ -9,8 +9,19 @@
 ```json
 {"event":"phase","phase":"kotlinc","status":"started"}
 {"event":"cache","stage":"compile-code","hit":true,"reason":"source inputs unchanged"}
-{"event":"build_done","apk":"build/outputs/debug/app.apk","steps_run":2,"steps_skipped":8,"up_to_date":false}
+{"event":"task","task":"compile-code","status":"started"}
+{"event":"task","task":"compile-code","status":"finished","duration_ms":5211,"result":"done"}
+{"event":"task","task":"compile-res","status":"finished","duration_ms":12,"result":"skipped","reason":"resource inputs unchanged"}
+{"event":"build_done","apk":"build/outputs/debug/app.apk","steps_run":2,"steps_skipped":8,"up_to_date":false,"tasks":[{"id":"config","state":"done","duration_ms":41,"skipped":false,"skip_reason":null}]}
 ```
+
+任务事件带任务 ID 与每个任务的耗时；`result` 为 `done`、`skipped` 或 `failed`。跳过的任务带 `reason`（跳过未记录原因时缺失）。`build_done` 多一个 `tasks` 数组，每个任务一个 `{id, state, duration_ms, skipped, skip_reason}` 对象，按计划顺序排列（见[任务图引擎](graph.md)）；`skip_reason` 是跳过任务的原因字符串，否则为 `null`。`--profile` 时还多一个 `profile` 数组——与人类可读 profile 表相同的行，见 [profiler.md](profiler.md)。构建失败时，同一数组以独立的 `{"event":"build_summary","tasks":[...]}` 对象发出，位于诊断之前，因此失败与取消的任务同样机器可读。explain 模式下计划是一个 `build_plan` 对象，列出每个任务及其依赖、输入与输出；每个输入是一个对象，含 `name`、`kind`（`source`、`generated` 或 `env`）与 `required`。`ccb graph --affected INPUT` 以一个 `affected` 对象回答，按执行顺序列出失效的任务：
+
+```json
+{"event":"affected","input":"dex","tasks":["dexcheck","native","package","align","sign","verify"]}
+```
+
+失败任务的诊断带其 ID，记为 `"task"`。
 
 详细模式把工具输出作为事件流式输出：
 
@@ -28,8 +39,8 @@
 
 ## 其他命令
 
-- `ccb --json version` → `{"event":"version","version":"0.1.0"}`
-- `ccb --json check` → `{"event":"check","ok":true,"project":"hello","package":"com.example.hello","variant":"debug","sdk":"…","build_tools":"35.0.0","kotlin":"2.4.21","java":17}`
+- `ccb --json version` → `{"event":"version","version":"0.1.0","config_format":1,"default_compile_sdk":35,"kotlinc":"2.4.21"}`
+- `ccb --json check` → `{"event":"check","ok":true,"project":"hello","package":"com.example.hello","variant":"debug","sdk":"…","build_tools":"35.0.0","platform":"android-35","kotlin":"2.4.21","java":17}`
 - `ccb --json init` → `{"event":"init","dir":"myapp","created":8,"skipped":0}`
 - `ccb --json clean` → `{"event":"clean","removed":true}`
 - `ccb --json doctor`（在项目内）→ `{"event":"doctor","project":"hello","package":"com.example.hello","sdk":"…","build_tools":"35.0.0","kotlin":"2.4.21","java":17,"ndk":null}`
@@ -37,8 +48,6 @@
 - `ccb --json explain <task>` → `{"event":"explain","task":"compile-code","state":"done","duration_ms":5211,"skipped":false,"skip_reason":null,"changed_inputs":[…],"step":"compile-code","step_fingerprint":"aaaa…"}`
 - `ccb --json explain --why <file>` → `{"event":"explain_why","file":"…","tasks":["compile-code","dex"]}`
 - `ccb --json cache explain <task>` → `{"event":"cache_explain","task":"compile-code","cached":false,"tool":"match","reasons":[…],"changed_inputs":[…],"missing_inputs":[],"new_inputs":[],"steps":{…}}`
-
-`ccb build --profile` 时 `build_done` / `build_summary` 还会获得一个 `profile` 数组——与人类可读 profile 表相同的行，见 [profiler.md](profiler.md)。
 
 ## `--explain` 与 `--dry-run`
 
