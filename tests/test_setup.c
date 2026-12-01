@@ -12,6 +12,7 @@
 #include "ccb_proc.h"
 #include "ccb_zip.h"
 #include "ccb_hash.h"
+#include "ccb_cli_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -30,6 +31,7 @@ static char BASE[256];
 #define SDK_R8 B("sdk-r8")
 #define SDK_UPG B("sdk-upg")
 #define SDK_SKIP B("sdk-skip")
+#define SDK_HOLLOW B("sdk-hollow")
 #define PROJ_OK B("proj-ok")
 #define PROJ_BROKEN B("proj-broken")
 #define PROJ_INVALID B("proj-invalid")
@@ -41,6 +43,7 @@ static char BASE[256];
 #define PROJ_R8 B("proj-r8")
 #define PROJ_UPG B("proj-upg")
 #define PROJ_SKIP B("proj-skip")
+#define PROJ_HOLLOW B("proj-hollow")
 
 static void write_text(const char *path, const char *text) {
   CHECK(ccb_write_file(path, text, strlen(text)) == CCB_OK);
@@ -124,6 +127,23 @@ static void write_fake_pkg(const char *path) {
   ccb_str_free(&s);
 }
 
+// The markers a real sdkmanager install lands: a runnable adb and
+// aapt2 plus android.jar. The fake installers write them so the
+// post-install verification (which checks markers, not dirs) passes.
+static void append_marker_installs(ccb_str *s, const char *sdk) {
+  ccb_str_append(s, "  printf '#!/bin/sh\\nexit 0\\n' > \"");
+  ccb_str_append(s, sdk);
+  ccb_str_append(s, "/platform-tools/adb\"\n  /bin/chmod +x \"");
+  ccb_str_append(s, sdk);
+  ccb_str_append(s, "/platform-tools/adb\"\n  touch \"");
+  ccb_str_append(s, sdk);
+  ccb_str_append(s, "/platforms/android-35/android.jar\"\n  printf '#!/bin/sh\\nexit 0\\n' > \"");
+  ccb_str_append(s, sdk);
+  ccb_str_append(s, "/build-tools/35.0.0/aapt2\"\n  /bin/chmod +x \"");
+  ccb_str_append(s, sdk);
+  ccb_str_append(s, "/build-tools/35.0.0/aapt2\"\n");
+}
+
 // Like write_sdkmanager_ok, but an "ndk;<version>" argument also
 // creates the NDK dir.
 static void write_sdkmanager_ndk(const char *sdk, const char *log, const char *marker, const char *version) {
@@ -141,7 +161,9 @@ static void write_sdkmanager_ndk(const char *sdk, const char *log, const char *m
   ccb_str_append(&s, sdk);
   ccb_str_append(&s, "/platforms/android-35\" \"");
   ccb_str_append(&s, sdk);
-  ccb_str_append(&s, "/build-tools/35.0.0\"\n  case \"$*\" in *\"ndk;\"*) mkdir -p \"");
+  ccb_str_append(&s, "/build-tools/35.0.0\"\n");
+  append_marker_installs(&s, sdk);
+  ccb_str_append(&s, "  case \"$*\" in *\"ndk;\"*) mkdir -p \"");
   ccb_str_append(&s, sdk);
   ccb_str_append(&s, "/ndk/");
   ccb_str_append(&s, version);
@@ -153,8 +175,8 @@ static void write_sdkmanager_ndk(const char *sdk, const char *log, const char *m
 }
 
 // sdkmanager with real license semantics: installing components
-// creates their dirs only once licenses have been accepted;
-// before that it silently installs nothing (exit 0).
+// creates their dirs and marker tools once licenses have been
+// accepted; before that it silently installs nothing (exit 0).
 static void write_sdkmanager_ok(const char *sdk, const char *log, const char *marker) {
   ccb_str s;
   ccb_str_init(&s);
@@ -170,7 +192,9 @@ static void write_sdkmanager_ok(const char *sdk, const char *log, const char *ma
   ccb_str_append(&s, sdk);
   ccb_str_append(&s, "/platforms/android-35\" \"");
   ccb_str_append(&s, sdk);
-  ccb_str_append(&s, "/build-tools/35.0.0\"\nfi\nexit 0\n");
+  ccb_str_append(&s, "/build-tools/35.0.0\"\n");
+  append_marker_installs(&s, sdk);
+  ccb_str_append(&s, "fi\nexit 0\n");
   char *path = ccb_path_join(sdk, "cmdline-tools/latest/bin/sdkmanager");
   write_script(path, s.buf);
   free(path);
@@ -387,13 +411,17 @@ int main(int argc, char **argv) {
     snprintf(script, sizeof script, "#!/bin/sh\necho \"$@\" >> \"%s\"\nexit 0\n", B("broken-calls.log"));
     write_script(B("sdk-broken/cmdline-tools/latest/bin/sdkmanager"), script);
   }
-  // Skip fixture: all three components already on disk, and a
-  // sdkmanager that fails loudly if invoked (bug-setup: setup must
-  // not call it at all here, e.g. behind a proxy that blocks it).
+  // Skip fixture: all three components already on disk with their
+  // markers, and a sdkmanager that fails loudly if invoked
+  // (bug-setup: setup must not call it at all here, e.g. behind a
+  // proxy that blocks it).
   CHECK(ccb_mkdir_p(B("sdk-skip/cmdline-tools/latest/bin")) == CCB_OK);
   CHECK(ccb_mkdir_p(B("sdk-skip/platform-tools")) == CCB_OK);
   CHECK(ccb_mkdir_p(B("sdk-skip/platforms/android-35")) == CCB_OK);
   CHECK(ccb_mkdir_p(B("sdk-skip/build-tools/35.0.0")) == CCB_OK);
+  write_script(B("sdk-skip/platform-tools/adb"), "#!/bin/sh\nexit 0\n");
+  write_text(B("sdk-skip/platforms/android-35/android.jar"), "");
+  write_script(B("sdk-skip/build-tools/35.0.0/aapt2"), "#!/bin/sh\nexit 0\n");
   CHECK(ccb_mkdir_p(B("proj-skip/src/main/res/values")) == CCB_OK);
   CHECK(ccb_mkdir_p(B("proj-skip/src/main/kotlin")) == CCB_OK);
   {
@@ -404,6 +432,21 @@ int main(int argc, char **argv) {
   write_text(B("proj-skip/src/main/AndroidManifest.xml"),
     "<manifest package=\"com.example.hello\" />\n");
   write_config(PROJ_SKIP, SDK_SKIP, NULL, 0);
+  // Hollow fixture: the bug case — an empty platform-tools/ dir
+  // with real platform + build-tools markers. Setup must not skip
+  // sdkmanager here; the fake installer lands the missing adb.
+  CHECK(ccb_mkdir_p(B("sdk-hollow/cmdline-tools/latest/bin")) == CCB_OK);
+  CHECK(ccb_mkdir_p(B("sdk-hollow/platform-tools")) == CCB_OK);
+  CHECK(ccb_mkdir_p(B("sdk-hollow/platforms/android-35")) == CCB_OK);
+  CHECK(ccb_mkdir_p(B("sdk-hollow/build-tools/35.0.0")) == CCB_OK);
+  CHECK(ccb_mkdir_p(B("proj-hollow/src/main/res/values")) == CCB_OK);
+  CHECK(ccb_mkdir_p(B("proj-hollow/src/main/kotlin")) == CCB_OK);
+  write_text(B("sdk-hollow/platforms/android-35/android.jar"), "");
+  write_script(B("sdk-hollow/build-tools/35.0.0/aapt2"), "#!/bin/sh\nexit 0\n");
+  write_sdkmanager_ok(SDK_HOLLOW, B("hollow-calls.log"), B("hollow-licensed"));
+  write_text(B("proj-hollow/src/main/AndroidManifest.xml"),
+    "<manifest package=\"com.example.hello\" />\n");
+  write_config(PROJ_HOLLOW, SDK_HOLLOW, NULL, 0);
   // Must never run: the invalid-config case fails before sdkmanager.
   {
     char script[512];
@@ -441,6 +484,24 @@ int main(int argc, char **argv) {
   ccb_str_append(&path_shbin, B("shbin"));
   ccb_str_append(&khome, "KOTLIN_HOME=");
   ccb_str_append(&khome, B("khome"));
+
+  // 0. Missing-component markers: a bare directory does not count.
+  // (The setup skip used to treat an empty platform-tools/ dir as
+  // present and skip the sdkmanager install that would fill it.)
+  {
+    const char *names[3];
+    CHECK(ccb_mkdir_p(B("sdk-unit/platform-tools")) == CCB_OK);
+    CHECK(ccb_mkdir_p(B("sdk-unit/platforms/android-35")) == CCB_OK);
+    CHECK(ccb_mkdir_p(B("sdk-unit/build-tools/35.0.0")) == CCB_OK);
+    write_text(B("sdk-unit/platforms/android-35/android.jar"), "");
+    write_script(B("sdk-unit/build-tools/35.0.0/aapt2"), "#!/bin/sh\nexit 0\n");
+    CHECK(ccb_setup_missing_components(B("sdk-unit"), 35, "35.0.0", names) == 1);
+    CHECK(strcmp(names[0], "platform-tools") == 0);
+    write_text(B("sdk-unit/platform-tools/adb"), "not executable\n");
+    CHECK(ccb_setup_missing_components(B("sdk-unit"), 35, "35.0.0", NULL) == 1);
+    write_script(B("sdk-unit/platform-tools/adb"), "#!/bin/sh\nexit 0\n");
+    CHECK(ccb_setup_missing_components(B("sdk-unit"), 35, "35.0.0", NULL) == 0);
+  }
 
   // 1. No JDK, no installer: setup fails fast with a clear message,
   // before ever invoking sdkmanager, and never claims success.
@@ -490,6 +551,25 @@ int main(int argc, char **argv) {
     ccb_proc_result_free(&r);
   }
 
+  // 2c. Hollow platform-tools dir: setup must NOT skip sdkmanager
+  // (the empty dir used to count as present). Licenses first, then
+  // the install lands adb, and setup reports ready.
+  {
+    char *args[] = { bin, "--config", B("proj-hollow/ccb.toml"), "setup", NULL };
+    char *env[] = { jh.buf, khome.buf, "ANDROID_HOME", NULL };
+    ccb_proc_result r;
+    CHECK(ccb_proc_run(args, NULL, env, &r) == CCB_OK);
+    CHECK(r.exit_code == 0);
+    CHECK(strstr(r.out, "SDK ready") != NULL);
+    CHECK(strstr(r.err, "already present") == NULL);
+    ccb_proc_result_free(&r);
+    char line1[512], line2[512];
+    CHECK(read_calls(B("hollow-calls.log"), line1, sizeof(line1), line2, sizeof(line2)));
+    CHECK(strstr(line1, "--licenses") != NULL);
+    CHECK(strstr(line2, "platform-tools") != NULL);
+    CHECK(access(B("sdk-hollow/platform-tools/adb"), X_OK) == 0);
+  }
+
   // 3. Install that silently installs nothing: setup must fail and
   // name the missing components instead of printing "SDK ready".
   {
@@ -536,14 +616,16 @@ int main(int argc, char **argv) {
     CHECK(ccb_proc_run(args, NULL, env, &r) == CCB_OK);
     CHECK(r.exit_code == 0);
     CHECK(strstr(r.out, "SDK ready") != NULL);
-    // The final pass warns about the fixture SDK's missing
-    // android.jar even though setup itself succeeded.
+    // The install is complete now (the fake sdkmanager lands the
+    // markers), so the final pass no longer warns about android.jar
+    // or adb — the remaining warnings are the fixture's other gaps
+    // (d8, apksigner, javac), which setup never installs.
+    CHECK(strstr(r.err, "android.jar") == NULL);
+    CHECK(strstr(r.err, "adb not found") == NULL);
     CHECK(strstr(r.err, "warning:") != NULL);
     ccb_proc_result_free(&r);
     CHECK(ccb_path_exists(B("termux-prefix/bin/java")));
-    CHECK(ccb_path_exists(B("termux-prefix/bin/aapt2")));
     CHECK(ccb_path_exists(B("termux-prefix/bin/zipalign")));
-    CHECK(ccb_path_exists(B("termux-prefix/bin/adb")));
     CHECK(ccb_path_exists(B("sdk-pkg/platform-tools")));
     CHECK(ccb_path_exists(B("sdk-pkg/platforms/android-35")));
     CHECK(ccb_path_exists(B("sdk-pkg/build-tools/35.0.0")));
@@ -566,7 +648,7 @@ int main(int argc, char **argv) {
     CHECK(strstr(r.out, "SDK ready") != NULL);
     ccb_proc_result_free(&r);
     CHECK(ccb_path_exists(B("aptbin/java")));
-    CHECK(ccb_path_exists(B("aptbin/adb")));
+    // adb comes from the SDK install now, not apt.
     CHECK(ccb_path_exists(B("sdk-apt/platform-tools")));
     CHECK(ccb_path_exists(B("sdk-apt/platforms/android-35")));
     CHECK(ccb_path_exists(B("sdk-apt/build-tools/35.0.0")));
@@ -803,9 +885,9 @@ int main(int argc, char **argv) {
     CHECK(ccb_path_exists(B("termux-prefix-rendiix/etc/apt/sources.list.d/rendiix.list")));
     CHECK(ccb_path_exists(B("termux-prefix-rendiix/etc/apt/trusted.gpg.d/rendiix.gpg")));
     CHECK(ccb_path_exists(B("apt-updated")));
-    CHECK(ccb_path_exists(B("termux-prefix-rendiix/bin/aapt2")));
+    // Only zipalign comes from the prefix here: aapt2/adb come
+    // from the SDK install now, not pkg.
     CHECK(ccb_path_exists(B("termux-prefix-rendiix/bin/zipalign")));
-    CHECK(ccb_path_exists(B("termux-prefix-rendiix/bin/adb")));
     char *list_text = NULL;
     size_t list_len = 0;
     CHECK(ccb_read_file(B("termux-prefix-rendiix/etc/apt/sources.list.d/rendiix.list"),

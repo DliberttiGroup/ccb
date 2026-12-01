@@ -39,7 +39,9 @@ Sub-page: [installing tools](setup-tools.md) (JDK, kotlinc, NDK, r8, host tools,
 
 Installs missing components for the current project (or the defaults:
 platform android-35, build-tools 35.0.0) via `sdkmanager`. When platform,
-build-tools, and platform-tools are already present, setup skips licenses
+build-tools, and platform-tools are already present — the tools
+themselves (`adb`, `android.jar`, `aapt2`), not just their
+directories — setup skips licenses
 and sdkmanager entirely and proceeds to the remaining steps — so it works
 behind a proxy that blocks sdkmanager, as long as the SDK is already
 provisioned. A config that was found but fails to load is an error, not a

@@ -42,27 +42,37 @@ char *ccb_find_sdkmanager(const char *sdk_home) {
 // from disk (platform-tools, the platform, build-tools). When
 // names is not NULL it is filled with the missing component names.
 // Shared by the pre-install skip and the post-install verification.
+// A component counts only when its marker is on disk: a bare
+// directory does not count (a leftover empty platform-tools/ dir
+// used to skip the sdkmanager install that would fill it, while
+// the final pass still found no runnable adb).
 int ccb_setup_missing_components(const char *sdk_home, long compile_sdk,
     const char *build_tools, const char **names) {
-  char *pt = ccb_path_join(sdk_home, "platform-tools");
+  char *adb = ccb_path_join(sdk_home, "platform-tools/adb");
   ccb_str ps;
   ccb_str_init(&ps);
   ccb_str_append(&ps, "platforms/android-");
   ccb_str_appendf(&ps, "%ld", compile_sdk);
-  char *plat = ccb_path_join(sdk_home, ps.buf);
+  ccb_str_append(&ps, "/android.jar");
+  char *jar = ccb_path_join(sdk_home, ps.buf);
   ccb_str_free(&ps);
   char *btd = ccb_path_join3(sdk_home, "build-tools", build_tools);
+  char *aapt2 = ccb_path_join(btd, "aapt2");
+  free(btd);
   const struct {
     char *path;
     const char *name;
+    int exec;
   } cands[] = {
-    { pt, "platform-tools" },
-    { plat, "platform" },
-    { btd, "build-tools" },
+    { adb, "platform-tools", 1 },
+    { jar, "platform", 0 },
+    { aapt2, "build-tools", 1 },
   };
   int n = 0;
   for (size_t i = 0; i < sizeof(cands) / sizeof(*cands); i++) {
-    if (!ccb_path_exists(cands[i].path)) {
+    int present = cands[i].exec ? access(cands[i].path, X_OK) == 0
+      : ccb_path_exists(cands[i].path);
+    if (!present) {
       if (names != NULL) {
         names[n] = cands[i].name;
       }
