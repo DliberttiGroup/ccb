@@ -20,4 +20,4 @@ ctest --test-dir build             # full suite: 54 tests; runs in CI
 
 Slow 测试，上次完整运行（2026-11-25）：`test_modules` 450s、`test_kotlinc_daemon` 330s、`test_dex_contents` 199s、`test_r8_minify` 133s、`test_aab` 88s、`test_maven` 82s、`test_dexcheck` 49s。`test_library` 184s（2026-11-26）。领域合计：pipeline 约 7 分钟，modules 约 7.5 分钟，daemon 约 5.5 分钟，maven 约 1.5 分钟，library 约 3 分钟，dexcheck 约 1 分钟。
 
-绝不要同时运行两次 `ctest` 调用（plain + sanitizer，或两次 plain）：请依次运行。每个测试二进制使用各自进程的 `mkdtemp` 目录（`/tmp/ccb_test_<name>_XXXXXX`），因此一次 `ctest --jN` 运行内的并行测试不会冲突——但两次并发的 `ctest` 运行仍会共享 CPU 和内存。在这台虚拟机上 `-j4` plain 实测为 1037s，而顺序运行为 739s，`-j2` 为 1082s（2026-11-25，47 个测试）：瓶颈是 CPU 密集的 JVM 工作（kotlinc + d8），而非串行化。共 51 个测试。
+绝不要同时运行两次 `ctest` 调用（plain + sanitizer，或两次 plain）：请依次运行。每个测试二进制使用各自进程的 `mkdtemp` 目录（`/tmp/ccb_test_<name>_XXXXXX`），因此一次 `ctest --jN` 运行内的并行测试不会冲突——但两次并发的 `ctest` 运行仍会共享 CPU 和内存。在这台虚拟机上 `-j4` plain 实测为 1037s，而顺序运行为 739s，`-j2` 为 1082s（2026-11-25，47 个测试）：瓶颈是 CPU 密集的 JVM 工作（kotlinc + d8），而非串行化。共 54 个测试。

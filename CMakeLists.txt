@@ -103,6 +103,7 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # Drives `ccb mcp` over a socketpair; the build tool's dry-run
     # and explain calls spawn a child `ccb build`, so they skip
     # without a toolchain.
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
   elseif(test_name STREQUAL "test_apk")
     # Runs `ccb apk` (human + JSON) on synthetic fixture APKs;
     # no SDK needed, fast.
