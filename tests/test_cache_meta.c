@@ -112,7 +112,12 @@ static void find_repo_root(void) {
   for (size_t i = 0; i < ncand; i++) {
     char *probe = ccb_path_join(cands[i], "docs/cache-fingerprints.md");
     if (access(probe, R_OK) == 0) {
-      snprintf(ROOT, sizeof(ROOT), "%s", cands[i]);
+      size_t len = strlen(cands[i]);
+      if (len >= sizeof(ROOT)) {
+        len = sizeof(ROOT) - 1;
+      }
+      memcpy(ROOT, cands[i], len);
+      ROOT[len] = '\0';
       free(probe);
       return;
     }
@@ -497,7 +502,15 @@ static void step_task_for(const char *step, char *out, size_t n) {
   } else if (starts_with(step, "native-")) {
     snprintf(out, n, "native");
   } else {
-    snprintf(out, n, "%s", step);
+    if (n == 0) {
+      return;
+    }
+    size_t len = strlen(step);
+    if (len >= n) {
+      len = n - 1;
+    }
+    memcpy(out, step, len);
+    out[len] = '\0';
   }
 }
 
