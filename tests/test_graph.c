@@ -929,6 +929,9 @@ int main(void) {
     CHECK(p.aar_class_jars.n == 2);
     CHECK_STR_EQ(p.aar_class_jars.v[0], "mods/a/classes.jar");
     CHECK_STR_EQ(p.aar_class_jars.v[1], "mods/b/classes.jar");
+    CHECK(p.aar_class_aars.n == 2);
+    CHECK_STR_EQ(p.aar_class_aars.v[0], "mods/a/a.aar");
+    CHECK_STR_EQ(p.aar_class_aars.v[1], "mods/b/b.aar");
     CHECK(p.aar_res_dirs.n == 1);
     CHECK_STR_EQ(p.aar_res_dirs.v[0], "liba/res");
     CHECK(p.aar_packages.n == 2);
@@ -959,6 +962,7 @@ int main(void) {
     ccb_strlist_free(&p.merge_aar_srcs);
     ccb_strlist_free(&p.merge_aar_names);
     ccb_strlist_free(&p.aar_class_jars);
+    ccb_strlist_free(&p.aar_class_aars);
     ccb_strlist_free(&p.aar_res_dirs);
     ccb_strlist_free(&p.aar_res_names);
     ccb_strlist_free(&p.aar_packages);
