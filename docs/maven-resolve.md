@@ -51,7 +51,11 @@ Direct and transitive dependencies resolve from POM `<dependencies>`:
   an excluded artifact never enters the seen set, so it can never win
   nearest-wins. Exclusions declared by a parent POM (on its
   `<dependencies>` entries) and in `<dependencyManagement>` apply the
-  same way when the edge is inherited. Project-level exclusions
+  same way when the edge is inherited. When a child re-declares a
+  parent's dependency or dependencyManagement entry, or a profile
+  dependency duplicates the POM's own, the exclusions union: the
+  parent's (or POM's) exclusions are kept alongside the child's (or
+  profile's), never dropped by first-wins or replace. Project-level exclusions
   (`[deps] maven_exclude`) are checked before nearest-wins too: an
   excluded artifact never enters the seen set, so an excluded version
   can never win, and another version of the same artifact from a later
@@ -87,13 +91,30 @@ Direct and transitive dependencies resolve from POM `<dependencies>`:
 *ccb-maven-profiles*
 
 - A profile is active when its id is listed in `[deps] maven_profiles`,
-  or — when that list is empty — when its
-  `<activation><activeByDefault>` is true. Any other activation
-  (`<jdk>`, `<os>`, `<property>`, `<file>`) is not evaluated: the
-  profile stays inactive unless listed. With `--verbose`, each such
-  inactive profile is noted as `maven: <coord>: profile '<id>' uses
-  <activation><<form>>, which CCB does not evaluate; list its id in
-  [deps] maven_profiles to activate it`.
+  when its `<activation>` conditions hold, or — when the list is empty
+  and it has no other conditions — when its
+  `<activation><activeByDefault>` is true. An explicitly listed id
+  always wins; conditions activate even when the list is non-empty.
+  With `--verbose`, each inactive profile is noted as `maven:
+  <coord>: profile '<id>' stays inactive: <why>`.
+- Activation conditions, all of which must hold:
+  - `<jdk>`: a version spec — exact (`17`), prefix (`17.0`), or range
+    (`[17,21)`). The JDK version comes from `CCB_JDK_VERSION` when
+    set, else `java -version` (`$JAVA_HOME/bin/java`, then `PATH`).
+    A malformed range fails the resolve with `CCB-E3019`. Prefix
+    match strips one leading `1.` on both sides (`1.8` matches
+    `1.8.0_292`).
+  - `<os>`: `<name>` (case-insensitive substring), `<family>`
+    (`windows` / `mac` / `unix`), `<arch>` (normalized: `amd64` is
+    `x86_64`, `arm64` is `aarch64`), `<version>` (prefix on the
+    release). Read from `uname()`.
+  - `<property>`: `<name>` (and `<value>` when given) against
+    environment properties only — a POM's own `<properties>` never
+    activate a profile.
+  - `<file>`: `<exists>` and/or `<missing>`, paths relative to the
+    project root (`${basedir}` prefix allowed), absolute as-is. Both
+    must hold when both are present; with no project root the profile
+    stays inactive.
 - An active profile's properties and dependencyManagement override the
   POM's own (in place); its dependencies append after the POM's own.
   Profiles inherited from parent POMs apply the same way.

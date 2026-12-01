@@ -461,6 +461,7 @@ fields are not config keys and are not listed.)
 | maven_repos | [deps] maven_repos | indirect: resolution input; resolved artifact contents are hashed (credentials never fingerprinted) |
 | maven_profiles | [deps] maven_profiles | indirect: resolution input; resolved artifact contents are hashed |
 | maven_exclude | [deps] maven_exclude | indirect: resolution input; resolved artifact contents are hashed |
+| maven_pgp_keys | [deps] maven_pgp_keys | indirect: resolution input; resolved artifact contents are hashed |
 | has_ndk | [ndk] (presence) | none: gate; selects the native task, not a step input |
 | ndk_abis | [ndk] abis | native |
 | ndk_sources | [ndk] sources | native |

@@ -66,12 +66,24 @@ typedef struct {
 typedef struct {
   char *id;
   int active_default;
-  // First unsupported <activation> form seen in this profile
-  // ("jdk", "os", "property", or "file"), or NULL when the profile
-  // uses only id / activeByDefault activation. CCB does not
-  // evaluate these forms: the profile stays inactive unless its
-  // id is listed in [deps] maven_profiles (diagnosed verbosely).
-  char *unsupported_activation;
+  // <activation> forms, parsed here and evaluated at resolve time
+  // (see mv_profile_auto_active). Every present form must match
+  // for the profile to auto-activate; a profile with no forms
+  // auto-activates only through <activeByDefault>.
+  char *jdk; // <activation><jdk>: exact/prefix version or range
+  // <activation><os>: every present child must match the host.
+  char *os_name;
+  char *os_family;
+  char *os_arch;
+  char *os_version;
+  // <activation><property>: the name must be defined in the
+  // environment, and equal to value when value is present.
+  char *prop_name;
+  char *prop_value; // NULL: any value activates
+  // <activation><file>: paths relative to the project root (or
+  // absolute as written); both must hold when present.
+  char *file_exists;
+  char *file_missing;
   mv_prop *props;
   size_t props_count;
   size_t props_cap;
@@ -170,6 +182,37 @@ typedef struct {
   char *sha256;
 } mv_lock_entry;
 
+// ---------- PGP verification (ccb_maven_pgp.c) ----------
+//
+// One RSA public key: modulus and exponent as little-endian uint32
+// limb arrays (arena-allocated), plus the keyid (low 64 bits of the
+// v4 fingerprint) the signatures name.
+typedef struct {
+  uint32_t *n;
+  size_t n_len;
+  uint32_t *e;
+  size_t e_len;
+  uint64_t keyid;
+} mv_pgp_key;
+
+typedef struct {
+  mv_pgp_key *keys;
+  size_t count;
+  size_t cap;
+} mv_pgp_keyring;
+
+// Load the trusted keys from an armored public-key file (one or
+// more blocks). Returns NULL with *err_out set (arena string) when
+// the file cannot be read or holds no usable RSA key.
+mv_pgp_keyring *mv_pgp_load(ccb_arena *a, const char *path,
+    char **err_out);
+// Verify a downloaded artifact against its detached .asc
+// signature, using any key in the ring. Returns 0 on success, -1
+// with *err_out set (arena string: no signature, unsupported
+// algorithm, no trusted key, or a bad signature).
+int mv_pgp_verify(ccb_arena *a, mv_pgp_keyring *ring,
+    const char *data_path, const char *asc_path, char **err_out);
+
 #define MV_PARENT_MAX_DEPTH 10
 
 typedef struct {
@@ -198,6 +241,15 @@ typedef struct {
   char **matched_profiles;
   size_t matched_count;
   size_t matched_cap;
+  // Lazily probed JDK version for <jdk> profile activation
+  // ("17.0.20", or NULL when no java is available). jdk_probed
+  // marks the probe done so a missing java is probed once per run.
+  char *jdk_version;
+  int jdk_probed;
+  // Trusted PGP keys for artifact verification (NULL: PGP off,
+  // checksums only). Loaded once per run from
+  // [deps] maven_pgp_keys.
+  mv_pgp_keyring *pgp;
   ccb_maven_result *out;
   ccb_diag_list *diags;
 } mv_resolve;
@@ -230,8 +282,14 @@ void mv_prop_put(ccb_arena *a, mv_prop **arr, size_t *count, size_t *cap,
 // with a NULL group or artifact never match.
 mv_dep *mv_dep_find(mv_dep *arr, size_t count, const char *group,
     const char *artifact);
+// Union an incoming entry's exclusions into an existing one.
+// Maven merges exclusions when two declarations of the same
+// group:artifact combine: the winning entry keeps its version and
+// scope, but the other side's exclusions still apply.
+void mv_dep_union_excls(ccb_arena *a, mv_dep *dst, const mv_dep *src);
 // Append a dependency unless its raw group:artifact is already
-// present (first occurrence wins).
+// present (first occurrence wins; exclusions union into the
+// existing entry, see mv_dep_union_excls).
 void mv_dep_put_first_wins(ccb_arena *a, mv_dep **arr, size_t *count,
     size_t *cap, const mv_dep *dep);
 // Replace the entry with the same raw group:artifact in place, or
@@ -268,15 +326,30 @@ char *mv_subst(ccb_arena *a, mv_pom *pom, const char *eff_group,
 int mv_fetch(ccb_arena *a, const char *cache, mv_repo *repos,
     size_t repos_count, const char *group, const char *artifact,
     const char *version, const char *dir_version, const char *ext,
-    int prefetch, int readonly, char **final_out);
+    int prefetch, int readonly, char **final_out,
+    mv_pgp_keyring *pgp, char **pgp_detail_out);
 int mv_version_cmp(const char *a, const char *b);
+int mv_is_range_spec(const char *s);
 int mv_is_snapshot_spec(const char *s);
+int mv_parse_ranges(ccb_arena *a, const char *spec, mv_range **out,
+    size_t *count);
+int mv_version_in_ranges(const char *v, mv_range *ranges, size_t count);
+// Evaluate a profile's <activation> forms against this run's host
+// (JDK, OS, environment, project root). Returns 1 when the profile
+// auto-activates, 0 when it stays inactive, -1 with a diagnostic
+// on a malformed activation (a <jdk> range that does not parse).
+// *why_out names the first failing condition (arena string) or is
+// NULL when the profile has no conditions at all. <activeByDefault>
+// applies only when the profile has no other conditions and no
+// explicit profile list.
+int mv_profile_auto_active(mv_resolve *r, mv_profile *prof,
+    const char *coord, char **why_out);
 char *mv_resolve_version_ctx(ccb_arena *a, const char *cache,
     mv_repo *repos, size_t repos_count, int prefetch, int readonly,
     ccb_diag_list *diags, const char *group, const char *artifact,
-    const char *spec);
+    const char *spec, char **dir_out);
 ccb_status mv_fetch_fail(ccb_diag_list *diags, int rc,
-    const char *coord, const char *what);
+    const char *coord, const char *what, const char *detail);
 void ccb_maven_result_free(ccb_maven_result *r);
 mv_excl *mv_exclusions(ccb_arena *a, const ccb_config *cfg,
     size_t *count);

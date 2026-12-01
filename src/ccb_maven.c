@@ -137,7 +137,12 @@ void mv_dep_put_first_wins(ccb_arena *a, mv_dep **arr, size_t *count,
   if (dep->group == NULL || dep->artifact == NULL) {
     return;
   }
-  if (mv_dep_find(*arr, *count, dep->group, dep->artifact) != NULL) {
+  mv_dep *old = mv_dep_find(*arr, *count, dep->group, dep->artifact);
+  if (old != NULL) {
+    // The existing entry wins for version/scope, but exclusions
+    // union: a parent's exclusion still applies when the child
+    // re-declares the dependency.
+    mv_dep_union_excls(a, old, dep);
     return;
   }
   MV_GROW(a, *arr, *count, *cap, mv_dep);
@@ -152,12 +157,37 @@ void mv_dep_put_replace(ccb_arena *a, mv_dep **arr, size_t *count,
   }
   mv_dep *old = mv_dep_find(*arr, *count, dep->group, dep->artifact);
   if (old != NULL) {
-    *old = *dep;
+    // The new entry wins for version/scope, but exclusions union:
+    // a replaced entry's exclusions still apply.
+    mv_dep incoming = *dep;
+    mv_dep_union_excls(a, &incoming, old);
+    *old = incoming;
     return;
   }
   MV_GROW(a, *arr, *count, *cap, mv_dep);
   (*arr)[*count] = *dep;
   (*count)++;
+}
+
+// Union src's exclusions into dst, skipping pairs already present.
+void mv_dep_union_excls(ccb_arena *a, mv_dep *dst, const mv_dep *src) {
+  for (size_t i = 0; i < src->excl_count; i++) {
+    int found = 0;
+    for (size_t j = 0; j < dst->excl_count; j++) {
+      if (dst->excls[j].group != NULL && src->excls[i].group != NULL &&
+          dst->excls[j].artifact != NULL &&
+          src->excls[i].artifact != NULL &&
+          strcmp(dst->excls[j].group, src->excls[i].group) == 0 &&
+          strcmp(dst->excls[j].artifact, src->excls[i].artifact) == 0) {
+        found = 1;
+        break;
+      }
+    }
+    if (!found) {
+      MV_GROW(a, dst->excls, dst->excl_count, dst->excl_cap, mv_excl);
+      dst->excls[dst->excl_count++] = src->excls[i];
+    }
+  }
 }
 
 void mv_profile_put_first_wins(ccb_arena *a, mv_profile **arr,

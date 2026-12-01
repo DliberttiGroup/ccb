@@ -22,12 +22,11 @@
 // its own size. Malformed XML is a resolution error, never a crash:
 // unknown content is skipped, mismatched tags fail the parse.
 
-// One <profile>: id, <activeByDefault> activation, and the
-// properties, dependencies, and dependencyManagement it contributes
-// when active. Other activation forms (jdk, os, property, file)
-// are parsed into mv_profile.unsupported_activation, not evaluated:
-// a profile using them is inactive unless its id is listed in
-// [deps] maven_profiles (diagnosed verbosely at resolve time).
+// One <profile>: id, <activeByDefault> activation, the
+// <activation> forms (jdk, os, property, file — see mv_profile),
+// and the properties, dependencies, and dependencyManagement it
+// contributes when active. The forms are evaluated at resolve time
+// (mv_profile_auto_active): every present form must match.
 
 static int mv_stack_matches(mv_parser *x, const char *const *names,
     int n) {
@@ -239,10 +238,10 @@ static int mv_text_props(mv_parser *x, const char *val) {
   return 0;
 }
 
-// Profile id, <activeByDefault> activation, the first unsupported
-// <activation> form (jdk, os, property, file — see mv_profile),
-// and a direct child of the profile's <properties> (same first-wins
-// rule as the POM's own properties).
+// Profile id, <activeByDefault> activation, the <activation>
+// forms (jdk, os, property, file — see mv_profile), and a direct
+// child of the profile's <properties> (same first-wins rule as the
+// POM's own properties).
 static int mv_text_profile(mv_parser *x, const char *val) {
   if (mv_path_is(x, "project", "profiles", "profile", "id", NULL)) {
     if (x->cur_profile != NULL) {
@@ -257,24 +256,42 @@ static int mv_text_profile(mv_parser *x, const char *val) {
     }
     return 1;
   }
-  if (x->depth >= 5 && strcmp(x->stack[0], "project") == 0 &&
+  if (mv_path_is(x, "project", "profiles", "profile", "activation",
+      "jdk")) {
+    if (x->cur_profile != NULL) {
+      mv_set_field(&x->cur_profile->jdk, val);
+    }
+    return 1;
+  }
+  if (x->depth == 6 && strcmp(x->stack[0], "project") == 0 &&
       strcmp(x->stack[1], "profiles") == 0 &&
       strcmp(x->stack[2], "profile") == 0 &&
       strcmp(x->stack[3], "activation") == 0 &&
-      x->cur_profile != NULL &&
-      x->cur_profile->unsupported_activation == NULL) {
-    // Text under <activation><jdk> / <os> / <property> / <file>
-    // (the form name is stack[4] even for nested text like
-    // <os><family>): record the first unsupported form. These
-    // profiles stay inactive unless listed by id; the resolver
-    // diagnoses them verbosely.
-    const char *form = x->stack[4];
-    if (strcmp(form, "jdk") == 0 || strcmp(form, "os") == 0 ||
-        strcmp(form, "property") == 0 || strcmp(form, "file") == 0) {
-      x->cur_profile->unsupported_activation =
-        ccb_arena_strdup(x->a, form);
+      x->cur_profile != NULL) {
+    // Text under <activation><os> / <property> / <file>: the form
+    // is stack[4], the field stack[5]. First occurrence wins.
+    static const struct {
+      const char *form;
+      const char *field;
+      size_t off;
+    } fields[] = {
+      { "os", "name", offsetof(mv_profile, os_name) },
+      { "os", "family", offsetof(mv_profile, os_family) },
+      { "os", "arch", offsetof(mv_profile, os_arch) },
+      { "os", "version", offsetof(mv_profile, os_version) },
+      { "property", "name", offsetof(mv_profile, prop_name) },
+      { "property", "value", offsetof(mv_profile, prop_value) },
+      { "file", "exists", offsetof(mv_profile, file_exists) },
+      { "file", "missing", offsetof(mv_profile, file_missing) },
+    };
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+      if (strcmp(x->stack[4], fields[i].form) == 0 &&
+          strcmp(x->stack[5], fields[i].field) == 0) {
+        mv_set_field(
+          (char **)((char *)x->cur_profile + fields[i].off), val);
+        return 1;
+      }
     }
-    return 1;
   }
   if (x->depth == 5 && strcmp(x->stack[0], "project") == 0 &&
       strcmp(x->stack[1], "profiles") == 0 &&

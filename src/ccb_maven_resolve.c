@@ -25,9 +25,10 @@ static mv_seen *mv_seen_find(mv_seen *seen, size_t count, const char *key) {
 }
 
 // Map a fetch result to a diagnostic naming the coordinate. Returns
-// the status to propagate (always CCB_ERR_TOOLCHAIN).
+// the status to propagate (always CCB_ERR_TOOLCHAIN). detail carries
+// the PGP failure reason for rc 6, else NULL.
 ccb_status mv_fetch_fail(ccb_diag_list *diags, int rc,
-    const char *coord, const char *what) {
+    const char *coord, const char *what, const char *detail) {
   static const struct {
     int rc;
     const char *code;
@@ -39,10 +40,17 @@ ccb_status mv_fetch_fail(ccb_diag_list *diags, int rc,
       " cached file failed its recorded checksum; run `ccb setup` to refresh it" },
     { 4, "CCB-E3021",
       " is not in the local cache; run `ccb setup` to prefetch it" },
+    { 6, "CCB-E3026", " PGP verification failed" },
   };
   for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
     if (rows[i].rc == rc) {
-      mv_diagf(diags, rows[i].code, coord, "%s%s", what, rows[i].suffix);
+      if (detail != NULL) {
+        mv_diagf(diags, rows[i].code, coord, "%s%s: %s", what,
+          rows[i].suffix, detail);
+      } else {
+        mv_diagf(diags, rows[i].code, coord, "%s%s", what,
+          rows[i].suffix);
+      }
       return CCB_ERR_TOOLCHAIN;
     }
   }
@@ -478,11 +486,12 @@ static int mv_merge_parents(ccb_arena *a, const char *cache, mv_repo *repos,
     }
     // A parent version may be a range or -SNAPSHOT spec: resolve it
     // to a concrete version before fetching, like any dependency.
-    // The spec is kept for the directory version: a snapshot parent's
-    // timestamped POM lives under its -SNAPSHOT directory.
-    char *pv_spec = pv;
+    // The directory version is the -SNAPSHOT base when the
+    // concrete version is a timestamped snapshot (including a
+    // range that landed on one).
+    char *pv_dir = NULL;
     char *pv_concrete = mv_resolve_version_ctx(a, cache, repos,
-      repos_count, prefetch, readonly, diags, pg, pa, pv);
+      repos_count, prefetch, readonly, diags, pg, pa, pv, &pv_dir);
     if (pv_concrete == NULL) {
       return -1;
     }
@@ -496,11 +505,10 @@ static int mv_merge_parents(ccb_arena *a, const char *cache, mv_repo *repos,
       }
     }
     char *parent_pom_path = NULL;
-    const char *pv_dir = mv_is_snapshot_spec(pv_spec) ? pv_spec : pv;
     int rc = mv_fetch(a, cache, repos, repos_count, pg, pa, pv, pv_dir,
-      "pom", prefetch, readonly, &parent_pom_path);
+      "pom", prefetch, readonly, &parent_pom_path, NULL, NULL);
     if (rc != 0) {
-      mv_fetch_fail(diags, rc, pcoord, "parent POM");
+      mv_fetch_fail(diags, rc, pcoord, "parent POM", NULL);
       return -1;
     }
     char *text = NULL;
@@ -540,19 +548,6 @@ static void mv_note_profile_match(mv_resolve *r, const char *id) {
     r->matched_cap, char *);
   r->matched_profiles[r->matched_count++] =
     ccb_arena_strdup(r->arena, id);
-}
-
-// Verbose note for a profile that stays inactive because its only
-// activation is a form CCB does not evaluate (jdk, os, property,
-// file). The profile still activates when its id is listed in
-// [deps] maven_profiles; this note is what makes that visible.
-static void mv_note_inactive_profile(mv_resolve *r, const char *coord,
-    mv_profile *prof) {
-  if (r->verbose && prof->unsupported_activation != NULL) {
-    printf("maven: %s: profile '%s' uses <activation><%s>, which CCB does not evaluate; list its id in [deps] maven_profiles to activate it\n",
-      coord, prof->id != NULL ? prof->id : "(no id)",
-      prof->unsupported_activation);
-  }
 }
 
 // Substitute a dependency's raw groupId/artifactId against this
@@ -666,15 +661,18 @@ static void mv_note_classifier_type(mv_resolve *r, const char *coord,
 }
 
 // Apply the POM's active profiles: a profile is active when its id
-// is listed in [deps] maven_profiles, or — when that list is empty —
-// when it declares <activeByDefault>. Profiles apply after the
-// parent merge, and a profile's entries win over the POM's own:
-// properties and dependencyManagement replace in place, dependencies
-// append after the POM's own (the queue-time nearest-wins check
-// keeps the POM's own entry first). Inactive profiles contribute
-// nothing: a POM declaring a dependency only inside an inactive
-// profile behaves as if it had no such dependency.
-static void mv_apply_profiles(mv_resolve *r, mv_pom *pom,
+// is listed in [deps] maven_profiles, when its <activation> forms
+// all match (jdk, os, property, file), or — when that list is empty
+// and it has no other conditions — when it declares
+// <activeByDefault>. Profiles apply after the parent merge, and a
+// profile's entries win over the POM's own: properties and
+// dependencyManagement replace in place, dependencies append after
+// the POM's own (the queue-time nearest-wins check keeps the POM's
+// own entry first). Inactive profiles contribute nothing: a POM
+// declaring a dependency only inside an inactive profile behaves
+// as if it had no such dependency. Returns 0 on success, -1 with a
+// diagnostic on a malformed activation.
+static int mv_apply_profiles(mv_resolve *r, mv_pom *pom,
     const char *coord) {
   ccb_arena *a = r->arena;
   const ccb_config *cfg = r->cfg;
@@ -682,21 +680,28 @@ static void mv_apply_profiles(mv_resolve *r, mv_pom *pom,
   for (size_t i = 0; i < pom->profiles_count; i++) {
     mv_profile *prof = &pom->profiles[i];
     int active = 0;
-    if (explicit) {
-      if (prof->id != NULL) {
-        for (size_t j = 0; j < cfg->maven_profiles_count; j++) {
-          if (strcmp(cfg->maven_profiles[j], prof->id) == 0) {
-            active = 1;
-            mv_note_profile_match(r, prof->id);
-            break;
-          }
+    if (explicit && prof->id != NULL) {
+      for (size_t j = 0; j < cfg->maven_profiles_count; j++) {
+        if (strcmp(cfg->maven_profiles[j], prof->id) == 0) {
+          active = 1;
+          mv_note_profile_match(r, prof->id);
+          break;
         }
       }
-    } else {
-      active = prof->active_default;
     }
     if (!active) {
-      mv_note_inactive_profile(r, coord, prof);
+      char *why = NULL;
+      int rc = mv_profile_auto_active(r, prof, coord, &why);
+      if (rc < 0) {
+        return -1;
+      }
+      active = rc;
+      if (!active && r->verbose && why != NULL) {
+        printf("maven: %s: profile '%s' stays inactive: %s\n",
+          coord, prof->id != NULL ? prof->id : "(no id)", why);
+      }
+    }
+    if (!active) {
       continue;
     }
     for (size_t j = 0; j < prof->props_count; j++) {
@@ -708,21 +713,33 @@ static void mv_apply_profiles(mv_resolve *r, mv_pom *pom,
         &prof->mgmt[j]);
     }
     for (size_t j = 0; j < prof->deps_count; j++) {
+      // A profile dependency duplicating the POM's own merges into
+      // it: the POM's entry keeps its version, but the profile's
+      // exclusions still apply (a duplicate appended here would be
+      // skipped by nearest-wins, dropping them).
+      mv_dep *old = mv_dep_find(pom->deps, pom->deps_count,
+        prof->deps[j].group, prof->deps[j].artifact);
+      if (old != NULL) {
+        mv_dep_union_excls(a, old, &prof->deps[j]);
+        continue;
+      }
       MV_GROW(a, pom->deps, pom->deps_count, pom->deps_cap, mv_dep);
       pom->deps[pom->deps_count++] = prof->deps[j];
     }
   }
+  return 0;
 }
 
 // Mutable state for one resolution run, shared by the helpers below.
 
 // Resolve a version spec against this run's repositories, or NULL
-// with a diagnostic. Thin wrapper over mv_resolve_version_ctx.
+// with a diagnostic. Thin wrapper over mv_resolve_version_ctx;
+// *dir_out is the directory version (see mv_resolve_version_ctx).
 static char *mv_resolve_version(mv_resolve *r, const char *group,
-    const char *artifact, const char *spec) {
+    const char *artifact, const char *spec, char **dir_out) {
   return mv_resolve_version_ctx(r->arena, r->cache, r->repos,
     r->repos_count, r->prefetch, r->readonly, r->diags, group, artifact,
-    spec);
+    spec, dir_out);
 }
 
 // Seed the queue with the direct coordinates, in declared order.
@@ -759,8 +776,11 @@ int mv_seed_queue(mv_resolve *r, const ccb_config *cfg) {
     // -SNAPSHOT spec: resolve it to a concrete version, so the
     // concrete version is what wins and is recorded in the
     // lockfile. The concrete version is arena memory; v stays the
-    // malloc'd parse result and is freed below.
-    char *concrete = mv_resolve_version(r, g, art, v);
+    // malloc'd parse result and is freed below. The directory
+    // version is the -SNAPSHOT base when the concrete version is a
+    // timestamped snapshot (including a range that landed on one).
+    char *dir_version = NULL;
+    char *concrete = mv_resolve_version(r, g, art, v, &dir_version);
     if (concrete == NULL) {
       free(g);
       free(art);
@@ -776,9 +796,7 @@ int mv_seed_queue(mv_resolve *r, const ccb_config *cfg) {
     r->queue[r->qcount].group = ccb_arena_strdup(r->arena, g);
     r->queue[r->qcount].artifact = ccb_arena_strdup(r->arena, art);
     r->queue[r->qcount].version = ccb_arena_strdup(r->arena, concrete);
-    r->queue[r->qcount].dir_version = mv_is_snapshot_spec(v) ?
-      ccb_arena_strdup(r->arena, v) :
-      ccb_arena_strdup(r->arena, concrete);
+    r->queue[r->qcount].dir_version = dir_version;
     r->queue[r->qcount].depth = 0;
     r->queue[r->qcount].excls = NULL;
     r->queue[r->qcount].excl_count = 0;
@@ -1033,11 +1051,11 @@ static int mv_queue_dep(mv_resolve *r, mv_pom *pom, const char *eff_group,
   // A transitive version may also be a range, LATEST, RELEASE, or
   // -SNAPSHOT spec: resolve it to a concrete version here, so the
   // exclusion check and nearest-wins both see the version that will
-  // actually be fetched. The spec is kept for the directory version:
-  // a snapshot's timestamped files live under its -SNAPSHOT
-  // directory.
-  char *spec = dv;
-  dv = mv_resolve_version(r, dg, da, dv);
+  // actually be fetched. The directory version is the -SNAPSHOT
+  // base when the concrete version is a timestamped snapshot
+  // (including a range that landed on one).
+  char *dir_version = NULL;
+  dv = mv_resolve_version(r, dg, da, dv, &dir_version);
   if (dv == NULL) {
     return -1;
   }
@@ -1062,7 +1080,7 @@ static int mv_queue_dep(mv_resolve *r, mv_pom *pom, const char *eff_group,
   r->queue[r->qcount].group = dg;
   r->queue[r->qcount].artifact = da;
   r->queue[r->qcount].version = dv;
-  r->queue[r->qcount].dir_version = mv_is_snapshot_spec(spec) ? spec : dv;
+  r->queue[r->qcount].dir_version = dir_version;
   r->queue[r->qcount].depth = item->depth + 1;
   r->queue[r->qcount].excls = child;
   r->queue[r->qcount].excl_count = child_count;
@@ -1084,11 +1102,12 @@ int mv_resolve_one(mv_resolve *r, mv_qitem item, int walk,
   const char *coord = mv_coord_str(r->arena, item.group, item.artifact,
     item.version);
   char *pom_path = NULL;
+  char *pgp_detail = NULL;
   int rc = mv_fetch(r->arena, r->cache, r->repos, r->repos_count, item.group,
     item.artifact, item.version, item.dir_version, "pom", r->prefetch,
-    r->readonly, &pom_path);
+    r->readonly, &pom_path, r->pgp, &pgp_detail);
   if (rc != 0) {
-    mv_fetch_fail(r->diags, rc, coord, "POM");
+    mv_fetch_fail(r->diags, rc, coord, "POM", pgp_detail);
     return -1;
   }
   char *pom_text = NULL;
@@ -1111,7 +1130,9 @@ int mv_resolve_one(mv_resolve *r, mv_qitem item, int walk,
       coord, r->prefetch, r->readonly, r->diags) != 0) {
     return -1;
   }
-  mv_apply_profiles(r, &pom, coord);
+  if (mv_apply_profiles(r, &pom, coord) != 0) {
+    return -1;
+  }
   mv_note_bom_imports(r, &pom, coord);
   char *eff_group = NULL;
   char *eff_artifact = NULL;
@@ -1128,11 +1149,12 @@ int mv_resolve_one(mv_resolve *r, mv_qitem item, int walk,
   }
   if (ext != NULL) {
     char *art_path = NULL;
+    pgp_detail = NULL;
     rc = mv_fetch(r->arena, r->cache, r->repos, r->repos_count, item.group,
       item.artifact, item.version, item.dir_version, ext, r->prefetch,
-      r->readonly, &art_path);
+      r->readonly, &art_path, r->pgp, &pgp_detail);
     if (rc != 0) {
-      mv_fetch_fail(r->diags, rc, coord, ext);
+      mv_fetch_fail(r->diags, rc, coord, ext, pgp_detail);
       return -1;
     }
     if (!walk) {

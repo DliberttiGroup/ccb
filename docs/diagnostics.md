@@ -90,6 +90,7 @@ severity in the tables below and by the exit code, not by the prefix.
 | CCB-E3023 | Maven lockfile mismatch: resolved tree deviates from `ccb.lock` (version, packaging, hash, missing, or stale entry), or the lockfile is malformed; run `ccb setup` to regenerate it |
 | CCB-E3024 | Maven parent POM chain error: a cycle in the chain, or more than 10 ancestors, naming the chain |
 | CCB-E3025 | Dex check failed: the dex references one or more classes it does not define (first 10 named, then "+ N more"), or a dex file is malformed/truncated; the build stops before packaging |
+| CCB-E3026 | Maven PGP verification failed: no `.asc` published, a bad signature, no trusted key matching the issuer, an unreadable key file, or an unsupported algorithm or version; without `[deps] maven_pgp_keys` there is no PGP check |
 
 ## Analysis (exit 1 unless noted)
 

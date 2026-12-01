@@ -16,3 +16,4 @@ Code meanings: [diagnostics.md](diagnostics.md).
 | `CCB-E1005` (repo entry) | `[deps] maven_repos` entry malformed: use `url` or `url username env:VAR` (or a literal password). Userinfo in the URL is not allowed. |
 | `CCB-E1005` (exclusion) | Exclusion removes something the project declares directly. Remove the exclusion or the direct coordinate. |
 | `CCB-E3023` | Resolved tree deviates from `ccb.lock` (version, packaging, hash, missing, or stale entry), or the lockfile is malformed. Run `ccb setup` to regenerate it from the current declarations. |
+| `CCB-E3026` | PGP verification failed: no `.asc` published, a bad signature, no trusted key matching the issuer, an unreadable key file, or an unsupported algorithm or version. Without `[deps] maven_pgp_keys` there is no PGP check. With no cached `.asc`, run `ccb setup` to prefetch it. |

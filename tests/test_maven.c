@@ -1357,6 +1357,107 @@ static void build_repo_x(void) {
     "<dependencies><dependency><groupId>com.example</groupId>"
     "<artifactId>mgmtdep</artifactId></dependency></dependencies>"
     "</project>");
+  // Re-declared parent exclusion: reparent declares exclmid with
+  // deep excluded; rechild re-declares exclmid without exclusions,
+  // and the parent's exclusion still applies.
+  {
+    ccb_str deps;
+    ccb_str_init(&deps);
+    dep_xml_excl(&deps, "com.example", "exclmid", "1.0",
+      "com.example", "deep");
+    ccb_str pom;
+    ccb_str_init(&pom);
+    ccb_str_append(&pom, "<project><modelVersion>4.0.0</modelVersion>"
+      "<groupId>com.example</groupId><artifactId>reparent</artifactId>"
+      "<version>1.0</version><packaging>pom</packaging>"
+      "<dependencies>");
+    ccb_str_append(&pom, deps.buf);
+    ccb_str_append(&pom, "</dependencies></project>");
+    put_x_raw("com.example", "reparent", "1.0", "pom", pom.buf);
+    ccb_str_free(&pom);
+    ccb_str_free(&deps);
+  }
+  {
+    ccb_str deps;
+    ccb_str_init(&deps);
+    dep_xml(&deps, "com.example", "exclmid", "1.0");
+    ccb_str pom;
+    ccb_str_init(&pom);
+    ccb_str_append(&pom, "<project><modelVersion>4.0.0</modelVersion>"
+      "<groupId>com.example</groupId><artifactId>rechild</artifactId>"
+      "<version>1.0</version><packaging>jar</packaging>"
+      "<parent><groupId>com.example</groupId><artifactId>reparent</artifactId>"
+      "<version>1.0</version></parent><dependencies>");
+    ccb_str_append(&pom, deps.buf);
+    ccb_str_append(&pom, "</dependencies></project>");
+    put_x_raw("com.example", "rechild", "1.0", "jar", pom.buf);
+    ccb_str_free(&pom);
+    ccb_str_free(&deps);
+  }
+  // Re-declared parent management exclusion: mgmtparent manages
+  // mgmtdep with deep excluded; mgmtchild2 re-manages it without
+  // exclusions, and the parent's exclusion still applies.
+  put_x_raw("com.example", "mgmtparent", "1.0", "pom",
+    "<project><modelVersion>4.0.0</modelVersion>"
+    "<groupId>com.example</groupId><artifactId>mgmtparent</artifactId>"
+    "<version>1.0</version><packaging>pom</packaging>"
+    "<dependencyManagement><dependencies><dependency>"
+    "<groupId>com.example</groupId><artifactId>mgmtdep</artifactId>"
+    "<version>1.0</version>"
+    "<exclusions><exclusion><groupId>com.example</groupId>"
+    "<artifactId>deep</artifactId></exclusion></exclusions>"
+    "</dependency></dependencies></dependencyManagement></project>");
+  put_x_raw("com.example", "mgmtchild2", "1.0", "jar",
+    "<project><modelVersion>4.0.0</modelVersion>"
+    "<groupId>com.example</groupId><artifactId>mgmtchild2</artifactId>"
+    "<version>1.0</version><packaging>jar</packaging>"
+    "<parent><groupId>com.example</groupId><artifactId>mgmtparent</artifactId>"
+    "<version>1.0</version></parent>"
+    "<dependencyManagement><dependencies><dependency>"
+    "<groupId>com.example</groupId><artifactId>mgmtdep</artifactId>"
+    "<version>1.0</version></dependency></dependencies>"
+    "</dependencyManagement>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>mgmtdep</artifactId></dependency></dependencies>"
+    "</project>");
+  // Profile-declared exclusion merging into the POM's own entry:
+  // profexcl declares exclmid plain, and its activeByDefault
+  // profile re-declares exclmid with deep excluded.
+  put_x_raw("com.example", "profexcl", "1.0", "jar",
+    "<project><modelVersion>4.0.0</modelVersion>"
+    "<groupId>com.example</groupId><artifactId>profexcl</artifactId>"
+    "<version>1.0</version><packaging>jar</packaging>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>exclmid</artifactId><version>1.0</version>"
+    "</dependency></dependencies>"
+    "<profiles><profile><id>exclprof</id>"
+    "<activation><activeByDefault>true</activeByDefault></activation>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>exclmid</artifactId><version>1.0</version>"
+    "<exclusions><exclusion><groupId>com.example</groupId>"
+    "<artifactId>deep</artifactId></exclusion></exclusions>"
+    "</dependency></dependencies></profile></profiles></project>");
+  // Profile management replacing the POM's own entry keeps the
+  // POM entry's exclusion: profmgmt manages mgmtdep with deep
+  // excluded, and its profile re-manages mgmtdep without one.
+  put_x_raw("com.example", "profmgmt", "1.0", "jar",
+    "<project><modelVersion>4.0.0</modelVersion>"
+    "<groupId>com.example</groupId><artifactId>profmgmt</artifactId>"
+    "<version>1.0</version><packaging>jar</packaging>"
+    "<dependencyManagement><dependencies><dependency>"
+    "<groupId>com.example</groupId><artifactId>mgmtdep</artifactId>"
+    "<version>1.0</version>"
+    "<exclusions><exclusion><groupId>com.example</groupId>"
+    "<artifactId>deep</artifactId></exclusion></exclusions>"
+    "</dependency></dependencies></dependencyManagement>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>mgmtdep</artifactId></dependency></dependencies>"
+    "<profiles><profile><id>mgmtprof</id>"
+    "<activation><activeByDefault>true</activeByDefault></activation>"
+    "<dependencyManagement><dependencies><dependency>"
+    "<groupId>com.example</groupId><artifactId>mgmtdep</artifactId>"
+    "<version>1.0</version></dependency></dependencies>"
+    "</dependencyManagement></profile></profiles></project>");
 }
 
 // Manual config with exclusions and a project root (for lockfiles).
@@ -2149,7 +2250,9 @@ static void test_e2e_parents(int argc, char **argv) {
 static void test_ranges(void) {
   // Published versions for com.example:ranged, with latest/release
   // tags in the metadata. 2.0-SNAPSHOT in the list checks that a
-  // snapshot sorts below its release in range selection.
+  // snapshot sorts below its release in range selection — and that
+  // a range landing on it resolves to the newest timestamped build,
+  // never to a literal 2.0-SNAPSHOT jar (no repo publishes one).
   put_metadata("com.example", "ranged",
     "<version>1.0</version><version>1.5</version>"
     "<version>2.0-alpha1</version><version>2.0-SNAPSHOT</version>"
@@ -2159,12 +2262,13 @@ static void test_ranges(void) {
   pom_simple("com.example", "ranged", "1.0", "jar", NULL);
   pom_simple("com.example", "ranged", "1.5", "jar", NULL);
   pom_simple("com.example", "ranged", "2.0-alpha1", "jar", NULL);
-  pom_simple("com.example", "ranged", "2.0-SNAPSHOT", "jar", NULL);
+  put_snapshot("com.example", "ranged", "2.0-SNAPSHOT",
+    "20261126.123456", "3");
   pom_simple("com.example", "ranged", "2.0", "jar", NULL);
   pom_simple("com.example", "ranged", "2.0.1", "jar", NULL);
   pom_simple("com.example", "ranged", "3.0-alpha1", "jar", NULL);
   static const char *specs[][2] = {
-    { "com.example:ranged:[1.0,2.0)", "2.0-SNAPSHOT" },
+    { "com.example:ranged:[1.0,2.0)", "2.0-20261126.123456-3" },
     { "com.example:ranged:[1.0,2.0]", "2.0" },
     { "com.example:ranged:[1.0]", "1.0" },
     { "com.example:ranged:(,1.5]", "1.5" },
@@ -2213,6 +2317,40 @@ static void test_ranges(void) {
   // A range no published version satisfies fails with CCB-E3019.
   {
     const char *coords[] = { "com.example:ranged:[9.0,10.0)" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_here(coords, 1, 1, &out, &diags) != CCB_OK);
+    CHECK(has_code(&diags, "CCB-E3019"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // LATEST landing on a snapshot timestamp-resolves too.
+  put_metadata("com.example", "latestsnap",
+    "<version>1.0</version><version>2.0-SNAPSHOT</version>",
+    "2.0-SNAPSHOT", "1.0");
+  put_snapshot("com.example", "latestsnap", "2.0-SNAPSHOT",
+    "20261127.010203", "7");
+  {
+    const char *coords[] = { "com.example:latestsnap:LATEST" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_here(coords, 1, 1, &out, &diags) == CCB_OK);
+    CHECK(out.entries_count == 1);
+    if (out.entries_count == 1) {
+      CHECK_STR_EQ(out.entries[0].version, "2.0-20261127.010203-7");
+    }
+    CHECK(result_has(&out, "latestsnap-2.0-20261127.010203-7.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // A range landing on a snapshot with no snapshot metadata fails
+  // with CCB-E3019: it must not fall back to a literal jar.
+  put_metadata("com.example", "nosnaprange",
+    "<version>2.0-SNAPSHOT</version>", "2.0-SNAPSHOT", "2.0-SNAPSHOT");
+  {
+    const char *coords[] = { "com.example:nosnaprange:[1.0,3.0)" };
     ccb_maven_result out;
     ccb_diag_list diags;
     ccb_diag_list_init(&diags);
@@ -2699,6 +2837,57 @@ static void test_per_dep_exclusions(void) {
     ccb_maven_result_free(&out);
     ccb_diag_list_free(&diags);
   }
+  // Re-declared parent exclusion: rechild re-declares the parent's
+  // exclmid edge without exclusions, and the parent's exclusion
+  // of deep still applies.
+  {
+    const char *coords[] = { "com.example:rechild:1.0" };
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_x(coords, 1, 1, NULL, 0, NULL, &out, &diags) == CCB_OK);
+    CHECK(result_has(&out, "rechild-1.0.jar"));
+    CHECK(result_has(&out, "exclmid-1.0.jar"));
+    CHECK(!result_has(&out, "deep-2.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // Re-declared parent management exclusion: mgmtchild2 re-manages
+  // mgmtdep without exclusions, and the parent's exclusion of deep
+  // still applies.
+  {
+    const char *coords[] = { "com.example:mgmtchild2:1.0" };
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_x(coords, 1, 1, NULL, 0, NULL, &out, &diags) == CCB_OK);
+    CHECK(result_has(&out, "mgmtchild2-1.0.jar"));
+    CHECK(result_has(&out, "mgmtdep-1.0.jar"));
+    CHECK(!result_has(&out, "deep-2.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // Profile exclusion merging into the POM's own entry: the
+  // profile re-declares exclmid with deep excluded, and deep stays
+  // pruned below the POM's own exclmid edge.
+  {
+    const char *coords[] = { "com.example:profexcl:1.0" };
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_x(coords, 1, 1, NULL, 0, NULL, &out, &diags) == CCB_OK);
+    CHECK(result_has(&out, "profexcl-1.0.jar"));
+    CHECK(result_has(&out, "exclmid-1.0.jar"));
+    CHECK(!result_has(&out, "deep-2.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // Profile management replacing the POM's own entry keeps the POM
+  // entry's exclusion of deep.
+  {
+    const char *coords[] = { "com.example:profmgmt:1.0" };
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_x(coords, 1, 1, NULL, 0, NULL, &out, &diags) == CCB_OK);
+    CHECK(result_has(&out, "profmgmt-1.0.jar"));
+    CHECK(result_has(&out, "mgmtdep-1.0.jar"));
+    CHECK(!result_has(&out, "deep-2.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
   restore_env(saved_repos, saved_cache);
 }
 
@@ -2986,12 +3175,30 @@ static void test_classifier_type(void) {
 
 // ---------- Step 9: profile activation forms ----------
 
+// Like resolve_profiles_here, but with a project root (for <file>
+// activation, which resolves paths against it).
+static ccb_status resolve_profiles_root_here(const char **coords,
+    size_t count, const char **profiles, size_t pcount,
+    const char *root, int prefetch, ccb_maven_result *out,
+    ccb_diag_list *diags) {
+  ccb_config *c = manual_cfg_profiles(coords, count, profiles, pcount);
+  c->project_root = ccb_xstrdup(root);
+  ccb_status rc = ccb_maven_resolve(c, prefetch, 0, 0, out, diags);
+  ccb_config_free(c);
+  return rc;
+}
+
 static void test_profile_activation_forms(void) {
   pom_simple("com.example", "jdkdep", "1.0", "jar", NULL);
   pom_simple("com.example", "osdep", "1.0", "jar", NULL);
   pom_simple("com.example", "propdep", "1.0", "jar", NULL);
   pom_simple("com.example", "filedep", "1.0", "jar", NULL);
   pom_simple("com.example", "actdep", "1.0", "jar", NULL);
+  pom_simple("com.example", "unixdep", "1.0", "jar", NULL);
+  pom_simple("com.example", "propvaldep", "1.0", "jar", NULL);
+  pom_simple("com.example", "jdk17dep", "1.0", "jar", NULL);
+  pom_simple("com.example", "defaultjdkdep", "1.0", "jar", NULL);
+  pom_simple("com.example", "nofiledep", "1.0", "jar", NULL);
   put_artifact("com.example", "actapp", "1.0", "jar",
     "<project><modelVersion>4.0.0</modelVersion>"
     "<groupId>com.example</groupId><artifactId>actapp</artifactId>"
@@ -3017,10 +3224,35 @@ static void test_profile_activation_forms(void) {
     "<dependencies><dependency><groupId>com.example</groupId>"
     "<artifactId>actdep</artifactId><version>1.0</version>"
     "</dependency></dependencies></profile>"
+    "<profile><id>unixprof</id><activation><os><family>unix</family></os></activation>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>unixdep</artifactId><version>1.0</version>"
+    "</dependency></dependencies></profile>"
+    "<profile><id>propvalprof</id><activation><property><name>CCB_MAVEN_TEST_PROP</name><value>yes</value></property></activation>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>propvaldep</artifactId><version>1.0</version>"
+    "</dependency></dependencies></profile>"
+    "<profile><id>jdk17prof</id><activation><jdk>[17,21)</jdk></activation>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>jdk17dep</artifactId><version>1.0</version>"
+    "</dependency></dependencies></profile>"
+    "<profile><id>defaultjdk</id><activation><activeByDefault>true</activeByDefault><jdk>[99,)</jdk></activation>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>defaultjdkdep</artifactId><version>1.0</version>"
+    "</dependency></dependencies></profile>"
+    "<profile><id>nofileprof</id><activation><file><missing>src/absent.txt</missing></file></activation>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>nofiledep</artifactId><version>1.0</version>"
+    "</dependency></dependencies></profile>"
     "</profiles></project>",
     CHK_NONE);
-  // Default: no activation form is evaluated, so none of the
-  // profiles contributes anything.
+  // Default (CCB_JDK_VERSION pins the JDK to 11, so neither <jdk>
+  // form matches): the forms are evaluated — the unix-family
+  // profile activates on Linux, and the rest stay quiet.
+  // activeByDefault does not rescue a profile whose <jdk>
+  // condition fails, and <file> activation needs a project root,
+  // so neither file profile activates here.
+  setenv("CCB_JDK_VERSION", "11.0.19", 1);
   {
     const char *coords[] = { "com.example:actapp:1.0" };
     ccb_maven_result out;
@@ -3032,9 +3264,62 @@ static void test_profile_activation_forms(void) {
     CHECK(!result_has(&out, "propdep-1.0.jar"));
     CHECK(!result_has(&out, "filedep-1.0.jar"));
     CHECK(!result_has(&out, "actdep-1.0.jar"));
+    CHECK(result_has(&out, "unixdep-1.0.jar"));
+    CHECK(!result_has(&out, "propvaldep-1.0.jar"));
+    CHECK(!result_has(&out, "jdk17dep-1.0.jar"));
+    CHECK(!result_has(&out, "defaultjdkdep-1.0.jar"));
+    CHECK(!result_has(&out, "nofiledep-1.0.jar"));
     ccb_maven_result_free(&out);
     ccb_diag_list_free(&diags);
   }
+  unsetenv("CCB_JDK_VERSION");
+  // JDK 17 + the property set: the range and the valued property
+  // activate; the 1.8 prefix and the [99,) range still do not.
+  setenv("CCB_JDK_VERSION", "17.0.20", 1);
+  setenv("CCB_MAVEN_TEST_PROP", "yes", 1);
+  {
+    const char *coords[] = { "com.example:actapp:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_here(coords, 1, 1, &out, &diags) == CCB_OK);
+    CHECK(result_has(&out, "jdk17dep-1.0.jar"));
+    CHECK(result_has(&out, "propvaldep-1.0.jar"));
+    CHECK(!result_has(&out, "jdkdep-1.0.jar"));
+    CHECK(!result_has(&out, "defaultjdkdep-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  unsetenv("CCB_JDK_VERSION");
+  unsetenv("CCB_MAVEN_TEST_PROP");
+  // JDK 1.8: the "1.8" prefix matches "1.8.0_292" (the "1." counts
+  // for nothing on either side).
+  setenv("CCB_JDK_VERSION", "1.8.0_292", 1);
+  {
+    const char *coords[] = { "com.example:actapp:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_here(coords, 1, 1, &out, &diags) == CCB_OK);
+    CHECK(result_has(&out, "jdkdep-1.0.jar"));
+    CHECK(!result_has(&out, "jdk17dep-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  unsetenv("CCB_JDK_VERSION");
+  // A property set to the wrong value does not activate.
+  setenv("CCB_MAVEN_TEST_PROP", "no", 1);
+  {
+    const char *coords[] = { "com.example:actapp:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_here(coords, 1, 1, &out, &diags) == CCB_OK);
+    CHECK(!result_has(&out, "propvaldep-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  unsetenv("CCB_MAVEN_TEST_PROP");
   // Listing the ids activates those profiles regardless of the
   // activation block; the others stay quiet.
   {
@@ -3052,6 +3337,350 @@ static void test_profile_activation_forms(void) {
     ccb_maven_result_free(&out);
     ccb_diag_list_free(&diags);
   }
+  // <file> activation against a project root: <exists> activates
+  // when the file is there, <missing> when it is not.
+  {
+    char *root = B("proj_fileact");
+    char *srcdir = ccb_path_join(root, "src");
+    CHECK(ccb_mkdir_p(srcdir) == CCB_OK);
+    free(srcdir);
+    char *foo = ccb_path_join(root, "src/foo.txt");
+    write_text(foo, "x");
+    free(foo);
+    const char *coords[] = { "com.example:actapp:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_profiles_root_here(coords, 1, NULL, 0, root, 1,
+      &out, &diags) == CCB_OK);
+    CHECK(result_has(&out, "filedep-1.0.jar"));
+    CHECK(result_has(&out, "nofiledep-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // Same layout without the file: <exists> goes quiet, <missing>
+  // stays active.
+  {
+    char *root = B("proj_fileact2");
+    CHECK(ccb_mkdir_p(root) == CCB_OK);
+    const char *coords[] = { "com.example:actapp:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_profiles_root_here(coords, 1, NULL, 0, root, 1,
+      &out, &diags) == CCB_OK);
+    CHECK(!result_has(&out, "filedep-1.0.jar"));
+    CHECK(result_has(&out, "nofiledep-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+}
+
+static void test_profile_bad_jdk_range(void) {
+  pom_simple("com.example", "badjdkdep", "1.0", "jar", NULL);
+  put_artifact("com.example", "badjdkapp", "1.0", "jar",
+    "<project><modelVersion>4.0.0</modelVersion>"
+    "<groupId>com.example</groupId><artifactId>badjdkapp</artifactId>"
+    "<version>1.0</version><packaging>jar</packaging>"
+    "<profiles><profile><id>badjdk</id>"
+    "<activation><jdk>[17,</jdk></activation>"
+    "<dependencies><dependency><groupId>com.example</groupId>"
+    "<artifactId>badjdkdep</artifactId><version>1.0</version>"
+    "</dependency></dependencies></profile></profiles></project>",
+    CHK_NONE);
+  // A malformed <jdk> range fails the resolve with CCB-E3019
+  // naming the profile: it is malformed input, not a quiet
+  // non-match.
+  const char *coords[] = { "com.example:badjdkapp:1.0" };
+  ccb_maven_result out;
+  ccb_diag_list diags;
+  ccb_diag_list_init(&diags);
+  CHECK(resolve_here(coords, 1, 1, &out, &diags) != CCB_OK);
+  CHECK(has_code(&diags, "CCB-E3019"));
+  ccb_maven_result_free(&out);
+  ccb_diag_list_free(&diags);
+}
+
+// PGP fixtures: real gpg signatures (RSA 2048, keyid
+// 9AE5FCFA54E3942B) over the "fake-artifact-bytes" jar
+// content, plus a second key for the wrong-keyring case.
+static const char kPgpPubkey[] =
+  "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"
+  "\n"
+  "mQENBGsOFeABCADRMk626IZYHbbMeU69ALYhG25G7xj+Y9RC8rgOUTNFxBu087rS\n"
+  "R38DxLytxuO929en4dCNOzjpPrR6dXLAXT0zw5OHI76pvk9+8yMZLG1wMRRqlp8f\n"
+  "MP3WKi2KcbPHcCD3Yij5rz7dTkGgDPUSyaYjRwRA8enVDwe7YFgrwsK50DNBi6KH\n"
+  "903eavNvw+kRayFJaEJgoYGkVfUj3j3tJOyADL/imU4DB/FLv16IAqtMeOLDSUzX\n"
+  "DvnynIQEbVeUa+nNEPK1wfoCokaRbcBDsIQAkyGt9yqXYfta+HdmT1XkNSC+RvDU\n"
+  "p9od0S62HetWaPtqOh25yEy72ZLifFo68KP1ABEBAAG0G0NDQiBUZXN0IDx0ZXN0\n"
+  "QGV4YW1wbGUuY29tPokBUQQTAQoAOxYhBKnLdHcxOyglxFHYZprl/PpU45QrBQJr\n"
+  "DhXgAhsDBQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheAAAoJEJrl/PpU45QrY0oH\n"
+  "/ih+i1RwUzI3q1gk8UPrN09HKjUteM23u6FqMUnCLb9NiRzY7lKqzq9Ds23MjCNe\n"
+  "ZMMv7bOoUoVN2OPYKs2kX4iUE8sU7uM8MVqqs8GH5/w9MuXnR2fYtWZMPkQnaEEf\n"
+  "zNWE9xa7xEAZNVNYHXyuW2xIjaRLHXK4rQ1UplNkx/3vZeObMfWVnR4p2Wk4lYfw\n"
+  "OFU1Qg7svOKxZGmG+lFspcLKJqUCjtqakpEvFA5+mlIVVP34VBXghGHdlNrQERkN\n"
+  "cr9QqEUJ17ZEz5QJcp2ZbSL6chqrucclobZCjBqJUguyWS25MMxE+VYirxrFyf7w\n"
+  "Cw1MkHt3/PD7Cg1qRbUSO7Q=\n"
+  "=htrj\n"
+  "-----END PGP PUBLIC KEY BLOCK-----\n";
+
+static const char kPgpOtherPubkey[] =
+  "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"
+  "\n"
+  "mQENBGsOFwsBCADQW42Nr42sgBzEnCVZ3gaQQqkSK0nDjGgwNd1Yah9i8fJOzDF9\n"
+  "zZg/SAddZ/jrT78gS1CwkuPoAIyiyxus7PX9GKCY/egbbsRtMPt9MIso3j5jOKW6\n"
+  "7QzEZzThYksvmA9Wx9rbk+ajbDS12JAp9YZABQhKKJRQh+1Ln5naave4hU8h+ShX\n"
+  "nFjgVsqiCPIVl8yxG7PwU9spDUVqg7sJcfBpkOiWT2bc5tJkBOia6hqdQRiKRdlf\n"
+  "rfTslI1QhW0ZrIoUl/Kaq471vWY4PL9aA05Vx3OqKZHmmPj5C3fb1gVfiSmsvbfz\n"
+  "5G+0VOQinQEL1FSdYnQJobUzaubsSW6bQLGzABEBAAG0HU90aGVyIEtleSA8b3Ro\n"
+  "ZXJAZXhhbXBsZS5jb20+iQFRBBMBCgA7FiEENarPkRilbkbpbq1se57sjLVqKdwF\n"
+  "AmsOFwsCGwMFCwkIBwICIgIGFQoJCAsCBBYCAwECHgcCF4AACgkQe57sjLVqKdzf\n"
+  "GQf/Q8dkslzPDunpIK9YOKoLlsitqeGrlCBHQGNKdndaFItQ2kifQg6ix8zdMmWN\n"
+  "up2e1YNZcSTnsdh5ZL5l3oEKMlxQPXynxthntHZ8059F768ORWLVgaML6L8xILuv\n"
+  "N6VM4tWuWiouesjEZ2UFTtZW/7y3ZkM0we6r+MgsAE70NhGeUCmacqod/tNItAAE\n"
+  "/xBXLO/ZP4LIRxphdGD6Wk1Hfb0v8ZEsgQEHLmGJm1eEG4BvYzZmfTY3wBxb/Qeo\n"
+  "WxfD4KpsEDchxmEC5eHyrtV8fIw1hnbxeKvBVZyOtOGCth8viVXo+py8/gqgmVt8\n"
+  "hyRZokUP4w3scNLdEHabsLYfaQ==\n"
+  "=FseM\n"
+  "-----END PGP PUBLIC KEY BLOCK-----\n";
+
+static const char kPgpAscSha512[] =
+  "-----BEGIN PGP SIGNATURE-----\n"
+  "\n"
+  "iQEzBAABCgAdFiEEqct0dzE7KCXEUdhmmuX8+lTjlCsFAmsOFeMACgkQmuX8+lTj\n"
+  "lCtlowf+PqHKn2PUajgi2eBINlma99JvS7/GBtfI6SiVKY1UNXd/HC7RUyIapXfB\n"
+  "nKaJUaBw6S42QsTVmvN7BG+lZwt28iFqpXrWaHI/vTs4RQspW+LO4PhvjKsG9f2X\n"
+  "SpgpNSAch3azaqUhzcmbSBCc95CH2Pu8X9qvYiRzayTn4b2ukh3odcOU0q9iZmr9\n"
+  "YnlrPZuJJywJUv57kwnW24vMxXJk8bLIUT53fNYCCnmB+4lHP13leKCLehHTH0Ro\n"
+  "PKJX/P4kLe7OCsIQ3Xu48m6V4uzFvHELYQSmI/r5zyvsgEW4Jrr8cgfovOW2/eHB\n"
+  "0H87FsU9K17x6zNgHD2PwgEEBnqFFQ==\n"
+  "=YduV\n"
+  "-----END PGP SIGNATURE-----\n";
+
+static const char kPgpAscSha256[] =
+  "-----BEGIN PGP SIGNATURE-----\n"
+  "\n"
+  "iQEzBAABCAAdFiEEqct0dzE7KCXEUdhmmuX8+lTjlCsFAmsOFe4ACgkQmuX8+lTj\n"
+  "lCvoBwgAyed+RPmpACpb0GHc9kIFRquS03A4MuzsBhPOHlFdXjQ6xaRovkkZ18wc\n"
+  "UIkCILGIjdtfho3TeEA4u6QsKzfi7jeBYI2dAc3CCUPYCKoYsLxSbYjGbydE/134\n"
+  "XdRVhUzHPaSYU4bXPVTFkHhwTcRjXAzX3GdJ4FfVS9b2RI8SblUwUWe16swyvwnr\n"
+  "uiANzCbjsRLbqQSieJSxwS/KYvny93FNffpP6OIi+M7nw0uA+PgbNeBMZpEtieM2\n"
+  "kRmjzdKScQ5E7cqzQzpS3Z16pR1tk1JI6HTezEIrG88fm8JyOqA9IsQ+ubZd0k77\n"
+  "LXlLJuPguCiM7NUDgxw8Ot28RhvSkA==\n"
+  "=c7VB\n"
+  "-----END PGP SIGNATURE-----\n";
+
+static const char kPgpAscSha1[] =
+  "-----BEGIN PGP SIGNATURE-----\n"
+  "\n"
+  "iQEzBAABAgAdFiEEqct0dzE7KCXEUdhmmuX8+lTjlCsFAmsOFe4ACgkQmuX8+lTj\n"
+  "lCtRLQf/V5zo+EfYW8obyjmPtkPa1oKmu+02WvfhV+z82K36iNjJCPg4fjmw3F1I\n"
+  "tN+3spyqMjgEI+ZdU0FMXIBYAlxWN2nF9+nV9J6bGtwju75UWQZrB8B/P0N47dzy\n"
+  "OsFO1hnpSFisITx4tm10Bx6FNujmZ3nPMxbHNyPXmqrcrp8K2n7tONfHyECtADq1\n"
+  "pTJW+uLqB2Eh0VeR/JNSjq/xdSLzX9CnnCiK1eC2totdLs0gYzS8zM0SsGKsfK8+\n"
+  "Pwsu+HPpHLuiI82MaFukQphPviBLkln7NfFOM3FzuRyMi2GW4Vp90APWtfdWaWVw\n"
+  "2B42MCjhiWuEwg7lPWa2U4s+HSHUKA==\n"
+  "=YfCc\n"
+  "-----END PGP SIGNATURE-----\n";
+
+static const char kPgpAscWrongData[] =
+  "-----BEGIN PGP SIGNATURE-----\n"
+  "\n"
+  "iQEzBAABCgAdFiEEqct0dzE7KCXEUdhmmuX8+lTjlCsFAmsOFeMACgkQmuX8+lTj\n"
+  "lCvT8wf/atUEcQUAMgInthf4adwjDRdTyP2VDPSxkCoDGVrwYuzN/kMBQN0kbjg1\n"
+  "ZrtoxZH1fXZIBJeGJcsJPQxZSVmyxiBkboNqdINblkG92bNRG3H5CV8JWVhHYsrU\n"
+  "WpGMEg9UMy4BLSv8A5s7flZVmNsoNSE41de4JDuxZnoR8r5PS99nMxGu2elDvEeO\n"
+  "Lxrx46CV+qFTucpN34kKdYYrlZMHZ+f0WfzynHL2KM8R4OGF+0RHTBBTIJXl2kN2\n"
+  "8Cj3i0rUnO1IEgQQ1f5D6h6t/W5QNijOSpVtzRivoyYIzo/wfDSZA2rPuCFMkkmO\n"
+  "SYHYZ1PMhfg8qmT+7+Dilg7zksQAUA==\n"
+  "=3IPL\n"
+  "-----END PGP SIGNATURE-----\n";
+
+
+// Write a detached .asc next to an artifact in the fixture repo.
+static void put_asc(const char *group, const char *artifact,
+    const char *version, const char *asc) {
+  ccb_str leaf;
+  ccb_str_init(&leaf);
+  ccb_str_append(&leaf, artifact);
+  ccb_str_append_c(&leaf, '-');
+  ccb_str_append(&leaf, version);
+  ccb_str_append(&leaf, ".jar.asc");
+  char *path = repo_leaf_path(group, artifact, version, leaf.buf);
+  ccb_str_free(&leaf);
+  write_text(path, asc);
+  free(path);
+}
+
+// Build a manual config carrying the given coordinates plus a PGP
+// key file (NULL for checksums only).
+static ccb_config *manual_cfg_pgp(const char **coords, size_t count,
+    const char *key_path) {
+  ccb_config *c = manual_cfg(coords, count);
+  if (key_path != NULL) {
+    c->maven_pgp_keys = ccb_xstrdup(key_path);
+  }
+  return c;
+}
+
+static ccb_status resolve_pgp_here(const char **coords, size_t count,
+    int prefetch, int readonly, const char *key_path,
+    ccb_maven_result *out, ccb_diag_list *diags) {
+  ccb_config *c = manual_cfg_pgp(coords, count, key_path);
+  ccb_status rc = ccb_maven_resolve(c, prefetch, 0, readonly, out, diags);
+  ccb_config_free(c);
+  return rc;
+}
+
+static void test_pgp(void) {
+  // One key file, one .asc per case; every jar holds the same
+  // "fake-artifact-bytes", so one signature verifies every jar.
+  // Snapshot the paths: B() returns a rotating static buffer, and
+  // repo_leaf_path (via the REPO macro) burns a slot per call, so a
+  // held B() result is overwritten long before the resolves run.
+  char *key_path = ccb_xstrdup(B("pgp-keys.asc"));
+  write_text(key_path, kPgpPubkey);
+  char *other_key_path = ccb_xstrdup(B("pgp-other-keys.asc"));
+  write_text(other_key_path, kPgpOtherPubkey);
+  pom_simple("com.example", "pgpsha256", "1.0", "jar", NULL);
+  put_asc("com.example", "pgpsha256", "1.0", kPgpAscSha256);
+  pom_simple("com.example", "pgpsha512", "1.0", "jar", NULL);
+  put_asc("com.example", "pgpsha512", "1.0", kPgpAscSha512);
+  pom_simple("com.example", "pgpsha1", "1.0", "jar", NULL);
+  put_asc("com.example", "pgpsha1", "1.0", kPgpAscSha1);
+  pom_simple("com.example", "pgpnoasc", "1.0", "jar", NULL);
+  pom_simple("com.example", "pgpbaddata", "1.0", "jar", NULL);
+  put_asc("com.example", "pgpbaddata", "1.0", kPgpAscWrongData);
+  pom_simple("com.example", "pgpnokeys", "1.0", "jar", NULL);
+  put_asc("com.example", "pgpnokeys", "1.0", kPgpAscSha256);
+  pom_simple("com.example", "pgpbadkey", "1.0", "jar", NULL);
+  put_asc("com.example", "pgpbadkey", "1.0", kPgpAscSha256);
+  pom_simple("com.example", "pgpcache", "1.0", "jar", NULL);
+  put_asc("com.example", "pgpcache", "1.0", kPgpAscSha256);
+  pom_simple("com.example", "pgpwrongkey", "1.0", "jar", NULL);
+  put_asc("com.example", "pgpwrongkey", "1.0", kPgpAscSha256);
+  // SHA-256, SHA-512 and SHA-1 signatures all verify.
+  {
+    const char *coords[] = { "com.example:pgpsha256:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 1, 0, key_path, &out, &diags) ==
+      CCB_OK);
+    CHECK(result_has(&out, "pgpsha256-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  {
+    const char *coords[] = { "com.example:pgpsha512:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 1, 0, key_path, &out, &diags) ==
+      CCB_OK);
+    CHECK(result_has(&out, "pgpsha512-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  {
+    const char *coords[] = { "com.example:pgpsha1:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 1, 0, key_path, &out, &diags) ==
+      CCB_OK);
+    CHECK(result_has(&out, "pgpsha1-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // No .asc published: E3026, not a quiet checksum-only resolve.
+  {
+    const char *coords[] = { "com.example:pgpnoasc:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 1, 0, key_path, &out, &diags) !=
+      CCB_OK);
+    CHECK(has_code(&diags, "CCB-E3026"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // Signature over different bytes: E3026.
+  {
+    const char *coords[] = { "com.example:pgpbaddata:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 1, 0, key_path, &out, &diags) !=
+      CCB_OK);
+    CHECK(has_code(&diags, "CCB-E3026"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // No keys configured: checksums only, the .asc is ignored.
+  {
+    const char *coords[] = { "com.example:pgpnokeys:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 1, 0, NULL, &out, &diags) ==
+      CCB_OK);
+    CHECK(result_has(&out, "pgpnokeys-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // Unreadable key file: E3026 at resolve start.
+  {
+    const char *coords[] = { "com.example:pgpbadkey:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 1, 0, B("pgp-missing.asc"), &out,
+      &diags) != CCB_OK);
+    CHECK(has_code(&diags, "CCB-E3026"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // Wrong keyring: no trusted key matches the issuer.
+  {
+    const char *coords[] = { "com.example:pgpwrongkey:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 1, 0, other_key_path, &out,
+      &diags) != CCB_OK);
+    CHECK(has_code(&diags, "CCB-E3026"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  // Cache-only: a cached .asc verifies; without it, E3026.
+  {
+    const char *coords[] = { "com.example:pgpcache:1.0" };
+    ccb_maven_result out;
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 1, 0, key_path, &out, &diags) ==
+      CCB_OK);
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 0, 1, key_path, &out, &diags) ==
+      CCB_OK);
+    CHECK(result_has(&out, "pgpcache-1.0.jar"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+    char *cached_asc =
+      B("cache/com/example/pgpcache/1.0/pgpcache-1.0.jar.asc");
+    CHECK(remove(cached_asc) == 0);
+    ccb_diag_list_init(&diags);
+    CHECK(resolve_pgp_here(coords, 1, 0, 1, key_path, &out, &diags) !=
+      CCB_OK);
+    CHECK(has_code(&diags, "CCB-E3026"));
+    ccb_maven_result_free(&out);
+    ccb_diag_list_free(&diags);
+  }
+  free(key_path);
+  free(other_key_path);
 }
 
 // ---------- Step 9: CDATA and ${env:} ----------
@@ -3154,7 +3783,7 @@ static void test_metadata_fallback(void) {
   ccb_diag_list diags;
   ccb_diag_list_init(&diags);
   CHECK(resolve_here(coords, 1, 1, &out, &diags) == CCB_OK);
-  CHECK(result_has(&out, "ranged-2.0-SNAPSHOT.jar"));
+  CHECK(result_has(&out, "ranged-2.0-20261126.123456-3.jar"));
   ccb_maven_result_free(&out);
   ccb_diag_list_free(&diags);
   if (saved_repos != NULL) {
@@ -3629,6 +4258,8 @@ int main(int argc, char **argv) {
   test_bom_import();
   test_classifier_type();
   test_profile_activation_forms();
+  test_profile_bad_jdk_range();
+  test_pgp();
   test_pom_extras();
   test_e2e(argc, argv);
   test_e2e_parents(argc, argv);

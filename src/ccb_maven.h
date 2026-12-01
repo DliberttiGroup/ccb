@@ -37,16 +37,23 @@
 // is not applied: a version-less dependency whose version lives only
 // in the imported BOM fails with CCB-E3019 naming the cause.
 // Profiles using `<jdk>`, `<os>`, `<property>`, or `<file>`
-// activation stay inactive unless listed by id (noted with
-// `--verbose`). Checksums: a published .sha256
+// activation are evaluated (environment properties only for
+// `<property>`; a POM's own properties never activate a profile),
+// and a range, LATEST, or RELEASE landing on a -SNAPSHOT version
+// resolves the newest timestamped build, never a literal
+// `…-SNAPSHOT.jar`. Parent-declared exclusions survive a child's
+// re-declaration (unioned). Checksums: a published .sha256
 // (else .sha1) is verified on download and a mismatch fails with
 // CCB-E3020; when a repo publishes no checksum, the computed SHA-256
 // is recorded in a `.ccb-sha256` sidecar next to the cached file and
-// verified on later cache hits. Lockfile: `ccb setup` writes the
+// verified on later cache hits. PGP: with `[deps] maven_pgp_keys`
+// set, downloaded AARs and JARs are verified against their detached
+// .asc signatures (in-tree OpenPGP, RSA v4, SHA-1/256/512) and any
+// failure stops the resolve with CCB-E3026; without it, checksums
+// only (see docs/maven.md). Lockfile: `ccb setup` writes the
 // resolved tree to `ccb.lock` in the project root; cache-only
 // resolution enforces it when present, failing with CCB-E3023 on any
-// version, packaging, hash, or set mismatch. No PGP verification:
-// checksums only (see docs/maven.md).
+// version, packaging, hash, or set mismatch.
 #ifndef CCB_MAVEN_H
 #define CCB_MAVEN_H
 

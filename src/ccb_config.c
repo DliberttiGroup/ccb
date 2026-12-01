@@ -559,6 +559,7 @@ void ccb_config_free(ccb_config *c) {
   ccb_free_str_array(c->maven_repos, c->maven_repos_count);
   ccb_free_str_array(c->maven_profiles, c->maven_profiles_count);
   ccb_free_str_array(c->maven_exclude, c->maven_exclude_count);
+  free(c->maven_pgp_keys);
   ccb_free_str_array(c->kotlin_plugins, c->kotlin_plugins_count);
   ccb_free_str_array(c->kotlin_plugin_options,
     c->kotlin_plugin_options_count);
@@ -792,7 +793,7 @@ static void ccb_load_unknown_keys(ccb_validator *v) {
   static const char *debug_keys[] = { "store", "alias" };
   static const char *release_keys[] = { "store", "alias", "store_password_env", "key_password_env" };
   static const char *build_keys[] = { "variant", "minify", "shrink_resources", "jvm_target", "proguard_rules", "kotlinc_daemon", "kotlinc_daemon_idle_seconds", "kotlin_plugins", "kotlin_plugin_options" };
-  static const char *deps_keys[] = { "jars", "aars", "maven", "maven_central", "maven_exclude", "maven_repos", "maven_profiles" };
+  static const char *deps_keys[] = { "jars", "aars", "maven", "maven_central", "maven_exclude", "maven_repos", "maven_profiles", "maven_pgp_keys" };
   static const char *ndk_keys[] = { "abis", "c_sources", "cflags" };
   static const char *cmake_keys[] = { "lists", "args" };
   static const struct {
@@ -1079,6 +1080,8 @@ static void ccb_load_deps(ccb_validator *v, ccb_config *c) {
     &c->maven_repos_count);
   ccb_get_str_array(v, "deps", "maven_profiles", &c->maven_profiles,
     &c->maven_profiles_count);
+  load_str_field(v, c->project_root, "deps", "maven_pgp_keys",
+    &c->maven_pgp_keys, STR_RESOLVED);
   for (size_t i = 0; i < c->maven_count; i++) {
     if (!ccb_config_maven_coord_ok(c->maven[i])) {
       ccb_vdiagf(v, "CCB-E1005",

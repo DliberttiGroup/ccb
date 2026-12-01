@@ -130,6 +130,27 @@ static ccb_status mv_open_repos(ccb_arena *arena, const ccb_config *cfg,
   return CCB_OK;
 }
 
+// Load the trusted PGP keys for this run (*out is NULL when PGP
+// is off). Returns 0 on success, -1 with a diagnostic when the
+// configured key file cannot be read or holds no usable RSA key.
+static int mv_load_pgp_keys(ccb_arena *arena, const ccb_config *cfg,
+    mv_pgp_keyring **out, ccb_diag_list *diags) {
+  *out = NULL;
+  if (cfg->maven_pgp_keys == NULL) {
+    return 0;
+  }
+  char *err = NULL;
+  mv_pgp_keyring *ring = mv_pgp_load(arena, cfg->maven_pgp_keys, &err);
+  if (ring == NULL) {
+    mv_diagf(diags, "CCB-E3026", cfg->maven_pgp_keys,
+      "PGP key file cannot be used: %s",
+      err != NULL ? err : "unknown error");
+    return -1;
+  }
+  *out = ring;
+  return 0;
+}
+
 ccb_status ccb_maven_resolve(const ccb_config *cfg, int prefetch, int verbose,
     int readonly, ccb_maven_result *out, ccb_diag_list *diags) {
   memset(out, 0, sizeof(*out));
@@ -142,6 +163,10 @@ ccb_status ccb_maven_resolve(const ccb_config *cfg, int prefetch, int verbose,
   size_t repos_count = 0;
   if (mv_open_repos(arena, cfg, &cache, &repos, &repos_count, diags) !=
       CCB_OK) {
+    return CCB_ERR_TOOLCHAIN;
+  }
+  mv_pgp_keyring *pgp = NULL;
+  if (mv_load_pgp_keys(arena, cfg, &pgp, diags) != 0) {
     return CCB_ERR_TOOLCHAIN;
   }
   size_t excl_count = 0;
@@ -159,6 +184,7 @@ ccb_status ccb_maven_resolve(const ccb_config *cfg, int prefetch, int verbose,
   r.verbose = verbose;
   r.excls = excls;
   r.excl_count = excl_count;
+  r.pgp = pgp;
   r.out = out;
   r.diags = diags;
 
@@ -221,6 +247,10 @@ ccb_status ccb_maven_resolve_plugins(const ccb_config *cfg, int prefetch,
       CCB_OK) {
     return CCB_ERR_TOOLCHAIN;
   }
+  mv_pgp_keyring *pgp = NULL;
+  if (mv_load_pgp_keys(arena, cfg, &pgp, diags) != 0) {
+    return CCB_ERR_TOOLCHAIN;
+  }
   mv_resolve r;
   memset(&r, 0, sizeof(r));
   r.arena = arena;
@@ -230,6 +260,7 @@ ccb_status ccb_maven_resolve_plugins(const ccb_config *cfg, int prefetch,
   r.repos_count = repos_count;
   r.prefetch = prefetch;
   r.readonly = readonly;
+  r.pgp = pgp;
   r.diags = diags;
 
   char **jars = NULL;

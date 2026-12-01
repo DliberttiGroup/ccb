@@ -19,61 +19,175 @@ static char *mv_cache_dir_for(ccb_arena *a, const char *cache, const char *group
   return mv_repo_path(a, cache, group, artifact, version, NULL);
 }
 
+static int mv_verify_pgp(ccb_arena *a, mv_pgp_keyring *pgp,
+    const char *final_path, mv_repo *repos, size_t repos_count,
+    const char *group, const char *artifact, const char *dir_version,
+    const char *leaf, int served, int prefetch, char **detail_out);
+
 // Fetch one repository file into the cache.
 // Returns 0 (usable, *final_out set), 1 (not found anywhere),
 // 2 (checksum mismatch), 3 (cached file corrupt), 4 (cache-only
-// miss), 5 (cannot store the download). prefetch != 0 may download;
-// prefetch == 0 never touches the network.
+// miss), 5 (cannot store the download), 6 (PGP verification
+// failed; *pgp_detail_out names the reason when non-NULL).
+// prefetch != 0 may download; prefetch == 0 never touches the
+// network. When pgp is not NULL, aar/jar artifacts are verified
+// against their .asc signature (POMs are not: their integrity is
+// the published checksum plus the lockfile hash).
 int mv_fetch(ccb_arena *a, const char *cache, mv_repo *repos,
     size_t repos_count, const char *group, const char *artifact,
     const char *version, const char *dir_version, const char *ext,
-    int prefetch, int readonly, char **final_out) {
+    int prefetch, int readonly, char **final_out,
+    mv_pgp_keyring *pgp, char **pgp_detail_out) {
   char *leaf = mv_leaf(a, artifact, version, ext);
   char *final_path = mv_cache_file(a, cache, group, artifact, version, leaf);
+  int need_download = 0;
   if (ccb_path_exists(final_path)) {
-    if (mv_cache_file_ok(final_path, readonly)) {
-      *final_out = final_path;
-      return 0;
+    if (!mv_cache_file_ok(final_path, readonly)) {
+      if (!prefetch) {
+        return 3;
+      }
+      remove(final_path);
+      remove(mv_sibling(a, final_path, ".ccb-sha256"));
+      need_download = 1;
     }
-    if (!prefetch) {
-      return 3;
-    }
-    remove(final_path);
-    remove(mv_sibling(a, final_path, ".ccb-sha256"));
   } else if (!prefetch) {
     return 4;
+  } else {
+    need_download = 1;
   }
-  char *dir = mv_cache_dir_for(a, cache, group, artifact, version);
-  if (ccb_mkdir_p(dir) != CCB_OK) {
-    return 5;
-  }
-  char *tmp = mv_sibling(a, final_path, ".tmp");
-  for (size_t i = 0; i < repos_count; i++) {
-    // The remote directory is the declared version: a snapshot's
-    // timestamped files live under its -SNAPSHOT directory, while
-    // the leaf and the cache path use the concrete version.
-    char *url = mv_url(a, repos[i].base, group, artifact, dir_version,
-      leaf);
-    if (ccb_net_download_auth(url, tmp, repos[i].user, repos[i].pass) != 0) {
-      remove(tmp);
-      continue;
-    }
-    char sha256_hex[65];
-    int vr = mv_verify_downloaded(a, tmp, url, repos[i].user,
-      repos[i].pass, sha256_hex);
-    if (vr != 0) {
-      remove(tmp);
-      return 2;
-    }
-    if (rename(tmp, final_path) != 0) {
-      remove(tmp);
+  int downloaded = 0;
+  int served = -1;
+  if (need_download) {
+    char *dir = mv_cache_dir_for(a, cache, group, artifact, version);
+    if (ccb_mkdir_p(dir) != CCB_OK) {
       return 5;
     }
-    mv_write_sidecar(final_path, sha256_hex);
-    *final_out = final_path;
-    return 0;
+    char *tmp = mv_sibling(a, final_path, ".tmp");
+    for (size_t i = 0; i < repos_count; i++) {
+      // The remote directory is the declared version: a snapshot's
+      // timestamped files live under its -SNAPSHOT directory, while
+      // the leaf and the cache path use the concrete version.
+      char *url = mv_url(a, repos[i].base, group, artifact, dir_version,
+        leaf);
+      if (ccb_net_download_auth(url, tmp, repos[i].user, repos[i].pass) != 0) {
+        remove(tmp);
+        continue;
+      }
+      char sha256_hex[65];
+      int vr = mv_verify_downloaded(a, tmp, url, repos[i].user,
+        repos[i].pass, sha256_hex);
+      if (vr != 0) {
+        remove(tmp);
+        return 2;
+      }
+      if (rename(tmp, final_path) != 0) {
+        remove(tmp);
+        return 5;
+      }
+      mv_write_sidecar(final_path, sha256_hex);
+      downloaded = 1;
+      served = (int)i;
+      break;
+    }
+    if (!downloaded) {
+      return 1;
+    }
   }
-  return 1;
+  if (pgp != NULL &&
+      (strcmp(ext, "aar") == 0 || strcmp(ext, "jar") == 0)) {
+    if (mv_verify_pgp(a, pgp, final_path, repos, repos_count, group,
+        artifact, dir_version, leaf, served, prefetch,
+        pgp_detail_out) != 0) {
+      // A freshly downloaded artifact that fails verification
+      // never sits in the cache; a cache hit stays put (the next
+      // setup re-downloads it) and keeps failing until then.
+      if (downloaded) {
+        remove(final_path);
+        remove(mv_sibling(a, final_path, ".ccb-sha256"));
+      }
+      return 6;
+    }
+  }
+  *final_out = final_path;
+  return 0;
+}
+
+// Download one repo's .asc for an artifact leaf into tmp_path.
+// Returns 0 on success.
+static int mv_download_asc(ccb_arena *a, mv_repo *repo,
+    const char *group, const char *artifact, const char *dir_version,
+    const char *leaf, const char *tmp_path) {
+  char *url = mv_arena_printf(a, "%s.asc",
+    mv_url(a, repo->base, group, artifact, dir_version, leaf));
+  return ccb_net_download_auth(url, tmp_path, repo->user, repo->pass);
+}
+
+// Download the .asc for an artifact leaf from the repo that served
+// the artifact first, then the rest in order. Returns 1 when a
+// download succeeded (tmp_path holds it), 0 otherwise.
+static int mv_fetch_asc_fresh(ccb_arena *a, mv_repo *repos,
+    size_t repos_count, const char *group, const char *artifact,
+    const char *dir_version, const char *leaf, int served,
+    const char *tmp_path) {
+  if (served >= 0 && mv_download_asc(a, &repos[served], group, artifact,
+      dir_version, leaf, tmp_path) == 0) {
+    return 1;
+  }
+  for (size_t i = 0; i < repos_count; i++) {
+    if ((int)i == served) {
+      continue;
+    }
+    if (mv_download_asc(a, &repos[i], group, artifact, dir_version,
+        leaf, tmp_path) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+// Verify a cached or freshly downloaded artifact against its
+// detached .asc signature. Prefetch re-downloads the .asc fresh;
+// when no repo serves one, a cached .asc is reused, mirroring the
+// metadata fallback. Cache-only mode uses the cached .asc, failing
+// when there is none. Returns 0 on success, -1 with *detail_out
+// set (when non-NULL).
+static int mv_verify_pgp(ccb_arena *a, mv_pgp_keyring *pgp,
+    const char *final_path, mv_repo *repos, size_t repos_count,
+    const char *group, const char *artifact, const char *dir_version,
+    const char *leaf, int served, int prefetch, char **detail_out) {
+  char *asc_path = mv_sibling(a, final_path, ".asc");
+  if (prefetch) {
+    char *tmp = mv_sibling(a, asc_path, ".tmp");
+    int got = mv_fetch_asc_fresh(a, repos, repos_count, group, artifact,
+      dir_version, leaf, served, tmp);
+    if (got) {
+      if (rename(tmp, asc_path) != 0) {
+        remove(tmp);
+        if (detail_out != NULL) {
+          *detail_out = mv_arena_printf(a,
+            "downloaded .asc signature cannot be stored in the local cache");
+        }
+        return -1;
+      }
+    } else {
+      remove(tmp);
+      if (!ccb_path_exists(asc_path)) {
+        if (detail_out != NULL) {
+          *detail_out = mv_arena_printf(a,
+            "no .asc signature published for %s:%s; the artifact cannot be PGP-verified (remove [deps] maven_pgp_keys to fall back to checksums)",
+            group, artifact);
+        }
+        return -1;
+      }
+    }
+  } else if (!ccb_path_exists(asc_path)) {
+    if (detail_out != NULL) {
+      *detail_out = mv_arena_printf(a,
+        "signature is not in the local cache; run `ccb setup` to prefetch it");
+    }
+    return -1;
+  }
+  return mv_pgp_verify(a, pgp, final_path, asc_path, detail_out);
 }
 
 // ---------- version metadata, ranges, snapshots ----------
@@ -245,7 +359,7 @@ static int mv_fetch_metadata(ccb_arena *a, const char *cache,
 // Parse a range spec ("[1.0,2.0)", "[1.0]", "[1.0,)", "(,2.0]",
 // "[1.0,2.0),[3.0,4.0)") into arena ranges. Returns 0 on success,
 // -1 on malformed input.
-static int mv_parse_ranges(ccb_arena *a, const char *spec,
+int mv_parse_ranges(ccb_arena *a, const char *spec,
     mv_range **out, size_t *count) {
   mv_range *ranges = NULL;
   size_t n = 0;
@@ -312,7 +426,7 @@ static int mv_parse_ranges(ccb_arena *a, const char *spec,
   return 0;
 }
 
-static int mv_version_in_ranges(const char *v, mv_range *ranges,
+int mv_version_in_ranges(const char *v, mv_range *ranges,
     size_t count) {
   for (size_t i = 0; i < count; i++) {
     int ok = 1;
@@ -335,7 +449,7 @@ static int mv_version_in_ranges(const char *v, mv_range *ranges,
   return 0;
 }
 
-static int mv_is_range_spec(const char *s) {
+int mv_is_range_spec(const char *s) {
   return s[0] == '[' || s[0] == '(';
 }
 
@@ -381,7 +495,7 @@ static char *mv_resolve_snapshot(ccb_arena *a, const char *cache,
   int rc = mv_fetch_metadata(a, cache, repos, repos_count, group,
     artifact, spec, prefetch, readonly, &meta_path);
   if (rc != 0) {
-    mv_fetch_fail(diags, rc, coord, "snapshot metadata");
+    mv_fetch_fail(diags, rc, coord, "snapshot metadata", NULL);
     return NULL;
   }
   char *text = NULL;
@@ -414,7 +528,7 @@ static char *mv_resolve_from_metadata(ccb_arena *a, const char *cache,
   int rc = mv_fetch_metadata(a, cache, repos, repos_count, group,
     artifact, NULL, prefetch, readonly, &meta_path);
   if (rc != 0) {
-    mv_fetch_fail(diags, rc, coord, "maven metadata");
+    mv_fetch_fail(diags, rc, coord, "maven metadata", NULL);
     return NULL;
   }
   char *text = NULL;
@@ -469,19 +583,36 @@ static char *mv_resolve_from_metadata(ccb_arena *a, const char *cache,
 // NULL with a diagnostic. Exact versions pass through unchanged;
 // ranges, LATEST, and RELEASE read the artifact-level metadata;
 // -SNAPSHOT versions read the snapshot metadata and resolve to the
-// newest timestamped build.
+// newest timestamped build. A range, LATEST, or RELEASE that lands
+// on a -SNAPSHOT version resolves through the snapshot metadata
+// too: a literal "<artifact>-2.0-SNAPSHOT.jar" is never published,
+// so fetching it 404s. *dir_out is the directory version the
+// timestamped files live under: the -SNAPSHOT base for snapshots,
+// else the concrete version.
 char *mv_resolve_version_ctx(ccb_arena *a, const char *cache,
     mv_repo *repos, size_t repos_count, int prefetch, int readonly,
     ccb_diag_list *diags, const char *group, const char *artifact,
-    const char *spec) {
+    const char *spec, char **dir_out) {
   if (!mv_is_range_spec(spec) && strcmp(spec, "LATEST") != 0 &&
       strcmp(spec, "RELEASE") != 0 && !mv_is_snapshot_spec(spec)) {
+    *dir_out = ccb_arena_strdup(a, spec);
     return ccb_arena_strdup(a, spec);
   }
   if (mv_is_snapshot_spec(spec)) {
+    *dir_out = ccb_arena_strdup(a, spec);
     return mv_resolve_snapshot(a, cache, repos, repos_count, prefetch,
       readonly, diags, group, artifact, spec);
   }
-  return mv_resolve_from_metadata(a, cache, repos, repos_count, prefetch,
-    readonly, diags, group, artifact, spec);
+  char *best = mv_resolve_from_metadata(a, cache, repos, repos_count,
+    prefetch, readonly, diags, group, artifact, spec);
+  if (best == NULL) {
+    return NULL;
+  }
+  if (mv_is_snapshot_spec(best)) {
+    *dir_out = best;
+    return mv_resolve_snapshot(a, cache, repos, repos_count, prefetch,
+      readonly, diags, group, artifact, best);
+  }
+  *dir_out = best;
+  return best;
 }

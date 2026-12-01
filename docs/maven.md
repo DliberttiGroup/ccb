@@ -38,7 +38,10 @@ maven_central = true
   tokens numerically; qualifier order alpha < beta < milestone < rc <
   snapshot < release < sp; `1.0` == `1.0.0`). A range no published
   version satisfies, or a snapshot with no snapshot metadata, fails
-  with `CCB-E3019`. Metadata is re-downloaded fresh at setup time, so
+  with `CCB-E3019`. A range, `LATEST`, or `RELEASE` that lands on a
+  `-SNAPSHOT` version resolves the newest timestamped build from the
+  snapshot metadata, exactly like a direct `-SNAPSHOT` spec — never a
+  literal `…-2.0-SNAPSHOT.jar`. Metadata is re-downloaded fresh at setup time, so
   ranges and snapshots float; cache-only builds use the cached copy, so
   a build never downloads. Local `jars`/`aars` keep working alongside
   `maven`.
@@ -47,6 +50,9 @@ maven_central = true
 - `maven_profiles`: array of profile ids to activate (see
   [resolution](maven-resolve.md#profiles)). Default empty: only
   `<activeByDefault>` profiles apply.
+- `maven_pgp_keys`: path to an armored OpenPGP public-key file, the
+  trust anchor for PGP verification (see below). Default empty:
+  checksums only, no PGP.
 - `maven_repos`: array of extra repositories (see below).
 - `maven_exclude`: array of exclusions, each `group:artifact` (every
   version) or `group:artifact:version` (that version only). An excluded
@@ -54,7 +60,39 @@ maven_central = true
   dependency is a config error at load with `CCB-E1005` naming both the
   exclusion and the dependency; excluding some other version of a direct
   dependency is allowed. Per-dependency `<exclusions>` in POMs are
-  honored too (see [resolution](maven-resolve.md)).
+  honored too (see [resolution](maven-resolve.md)); when a child
+  re-declares a parent's dependency or dependencyManagement entry, the
+  parent's exclusions are kept (unioned), not dropped. A profile
+  dependency duplicating the POM's own likewise keeps both sets of
+  exclusions.
+
+## PGP verification
+
+*ccb-maven-pgp*
+
+With `[deps] maven_pgp_keys = "keys.asc"` set, every downloaded AAR
+and JAR is verified against its detached `.asc` signature, using only
+the keys in that file (armored, one or more `PUBLIC KEY BLOCK`s). POMs
+are not signature-checked: their integrity is the published checksum
+plus the lockfile hash.
+
+- Supported: RSA public keys (algorithm 1), v4 signatures, type
+  `0x00` (binary document), hash SHA-1, SHA-256, or SHA-512.
+  Anything else fails the resolve with `CCB-E3026` naming the cause:
+  no `.asc` published, a bad signature, no trusted key matching the
+  issuer, an unreadable key file, or an unsupported algorithm or
+  version — re-sign with SHA-256 for an unsupported hash.
+- The `.asc` is re-downloaded fresh at setup time (the repo that
+  served the artifact first, then the others); when no repo serves
+  one, a cached `.asc` is reused. Cache-only builds use the cached
+  `.asc` and fail with `CCB-E3026` when there is none — run
+  `ccb setup` to prefetch it.
+- A freshly downloaded artifact that fails verification never sits in
+  the cache; a cache hit that fails keeps failing until the next
+  setup re-downloads it.
+- Without `maven_pgp_keys`, behavior is unchanged: checksums only,
+  and a published `.asc` is ignored.
+- Compiler-plugin jars are verified the same way.
 
 ## Compiler plugins
 
@@ -155,13 +193,13 @@ Artifact type comes from the artifact's POM `<packaging>`:
 
 *ccb-maven-limits*
 
-- No signature (PGP) verification: checksums only.
-- Profile activation is by id only: `<jdk>`, `<os>`, `<property>`,
-  `<file>` activation is not evaluated. A profile using one of those
-  forms stays inactive unless its id is listed in `maven_profiles`;
-  with `--verbose`, resolution notes each such profile by id and
-  form. A profile id in `maven_profiles` that matches no resolved
-  POM is likewise noted verbosely (usually a typo).
+- Profile activation evaluates `<jdk>`, `<os>`, `<property>`, and
+  `<file>` (see [resolution](maven-resolve.md#profiles)). A POM's own
+  `<properties>` never activate a profile; only environment
+  properties do. An unsupported activation form still fails loudly
+  with `CCB-E3019` naming the profile; a profile id in
+  `maven_profiles` that matches no resolved POM is noted verbosely
+  (usually a typo).
 - `<scope>import</scope>` dependencyManagement entries (BOM imports)
   are not applied: the imported BOM is never fetched and its managed
   versions never apply. A version-less dependency whose version lives

@@ -127,6 +127,12 @@ typedef struct {
   // is a config error at load.
   char **maven_exclude;
   size_t maven_exclude_count;
+  // [deps] maven_pgp_keys: path to an armored OpenPGP public-key
+  // file (project-root-relative). When set, every downloaded aar/jar
+  // must carry a valid .asc signature from a key in this file
+  // (CCB-E3026 otherwise); when unset, checksums only (see
+  // docs/maven.md).
+  char *maven_pgp_keys;
   // [ndk]
   int has_ndk;
   char **ndk_abis;
