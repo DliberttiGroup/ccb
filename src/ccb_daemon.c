@@ -92,8 +92,8 @@ static char **ccb_daemon_argv(ccb_arena *ar, const char *java,
   while (kotlinc_argv != NULL && kotlinc_argv[nkot] != NULL) {
     nkot++;
   }
-  char idle[48];
-  char delay[48];
+  char idle[64];
+  char delay[64];
   char heap[16];
   char jvm_opts[96];
   snprintf(heap, sizeof(heap), "-Xmx%dm", CCB_DAEMON_HEAP_MB);
