@@ -21,6 +21,9 @@ ccb_status ccb_analyze_run_checks(const an_analysis *a,
     an_check_screen_boxes(a, a->screens[i], diags);
   }
   an_check_unused_strings(a, diags);
+  an_check_unused_layouts(a, diags);
+  an_check_unused_drawables(a, diags);
+  an_check_unresolved_resources(a, diags);
   return CCB_OK;
 }
 

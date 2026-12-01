@@ -404,42 +404,42 @@ void an_check_screen_boxes(const an_analysis *a, an_screen *screen,
   free(all.items);
 }
 
-// Unused string resources (CCB-P1013): a defined string no label
-// and no Kotlin code references. The used set is the analysis's
-// (labels collected at assembly, R.string uses collected by the
-// real-code load); the LSP never loads real code, so its used set
-// is labels only. Capped at 10 diagnostics per project, like the
-// layout checks per screen. Strings only: layouts and drawables
-// are Phase G.
-void an_check_unused_strings(const an_analysis *a,
-    ccb_diag_list *diags) {
+// Unused resources (CCB-P1013): a defined name no label, code,
+// or XML references. One shared loop over a defined/used pair;
+// the three public checks differ only in the sets and the kind
+// word in the message. Capped at 10 diagnostics per project per
+// kind, like the layout checks per screen.
+static void check_unused_set(const an_analysis *a,
+    ccb_diag_list *diags, char **defined, size_t ndefined,
+    char **used, size_t nused, const char *kind) {
   size_t i = 0;
   size_t u = 0;
   long emitted = 0;
   if (a == NULL || diags == NULL) {
     return;
   }
-  for (i = 0; i < a->ndefined_strings; i++) {
-    const char *name = a->defined_strings[i];
-    int used = 0;
+  for (i = 0; i < ndefined; i++) {
+    const char *name = defined[i];
+    int is_used = 0;
     ccb_diag d;
     ccb_str msg;
     if (name == NULL) {
       continue;
     }
-    for (u = 0; u < a->nused_strings; u++) {
-      if (a->used_strings[u] != NULL &&
-          strcmp(a->used_strings[u], name) == 0) {
-        used = 1;
+    for (u = 0; u < nused; u++) {
+      if (used[u] != NULL && strcmp(used[u], name) == 0) {
+        is_used = 1;
         break;
       }
     }
-    if (used || emitted >= 10) {
+    if (is_used || emitted >= 10) {
       continue;
     }
     emitted++;
     ccb_str_init(&msg);
-    ccb_str_append(&msg, "unused string resource '");
+    ccb_str_append(&msg, "unused ");
+    ccb_str_append(&msg, kind);
+    ccb_str_append(&msg, " resource '");
     ccb_str_append(&msg, name);
     ccb_str_append(&msg, "'");
     ccb_diag_init(&d);
@@ -448,4 +448,94 @@ void an_check_unused_strings(const an_analysis *a,
     ccb_diag_list_push(diags, &d);
     ccb_str_free(&msg);
   }
+}
+
+void an_check_unused_strings(const an_analysis *a,
+    ccb_diag_list *diags) {
+  if (a == NULL) {
+    return;
+  }
+  check_unused_set(a, diags, a->defined_strings, a->ndefined_strings,
+    a->used_strings, a->nused_strings, "string");
+}
+
+void an_check_unused_layouts(const an_analysis *a,
+    ccb_diag_list *diags) {
+  if (a == NULL) {
+    return;
+  }
+  check_unused_set(a, diags, a->defined_layouts, a->ndefined_layouts,
+    a->used_layouts, a->nused_layouts, "layout");
+}
+
+void an_check_unused_drawables(const an_analysis *a,
+    ccb_diag_list *diags) {
+  if (a == NULL) {
+    return;
+  }
+  check_unused_set(a, diags, a->defined_drawables,
+    a->ndefined_drawables, a->used_drawables, a->nused_drawables,
+    "drawable");
+}
+
+// Unresolved @layout/ and @drawable/ references (CCB-P1016): a
+// used name with no defined entry. The references come from the
+// same plain text scans as the used sets (R.layout/R.drawable in
+// Kotlin, @layout/@drawable in the manifest and every res XML
+// file), so a reference in a comment can warn; that is the
+// documented cost of the scan. Capped at 10 diagnostics per
+// project per kind, like the unused checks.
+static void check_unresolved_set(const an_analysis *a,
+    ccb_diag_list *diags, char **used, size_t nused,
+    char **defined, size_t ndefined, const char *kind,
+    const char *prefix) {
+  size_t i = 0;
+  size_t d = 0;
+  long emitted = 0;
+  if (a == NULL || diags == NULL) {
+    return;
+  }
+  for (i = 0; i < nused; i++) {
+    const char *name = used[i];
+    int is_defined = 0;
+    ccb_diag diag;
+    ccb_str msg;
+    if (name == NULL) {
+      continue;
+    }
+    for (d = 0; d < ndefined; d++) {
+      if (defined[d] != NULL && strcmp(defined[d], name) == 0) {
+        is_defined = 1;
+        break;
+      }
+    }
+    if (is_defined || emitted >= 10) {
+      continue;
+    }
+    emitted++;
+    ccb_str_init(&msg);
+    ccb_str_append(&msg, "unresolved @");
+    ccb_str_append(&msg, kind);
+    ccb_str_append(&msg, " reference '");
+    ccb_str_append(&msg, prefix);
+    ccb_str_append(&msg, name);
+    ccb_str_append(&msg, "'");
+    ccb_diag_init(&diag);
+    ccb_diag_set_full(&diag, "CCB-P1016", "analyze",
+      msg.buf != NULL ? msg.buf : "", NULL, -1, -1, NULL, NULL, NULL);
+    ccb_diag_list_push(diags, &diag);
+    ccb_str_free(&msg);
+  }
+}
+
+void an_check_unresolved_resources(const an_analysis *a,
+    ccb_diag_list *diags) {
+  if (a == NULL) {
+    return;
+  }
+  check_unresolved_set(a, diags, a->used_layouts, a->nused_layouts,
+    a->defined_layouts, a->ndefined_layouts, "layout", "@layout/");
+  check_unresolved_set(a, diags, a->used_drawables,
+    a->nused_drawables, a->defined_drawables, a->ndefined_drawables,
+    "drawable", "@drawable/");
 }

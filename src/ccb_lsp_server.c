@@ -59,6 +59,10 @@ static void lsp_mark_dirty(ccb_lsp_server *s, const char *path,
       s->resources_dirty = 1;
       s->editor_dirty = 1;
       break;
+    case CCB_LSP_REAL:
+      s->real_dirty = 1;
+      s->editor_dirty = 1;
+      break;
     default:
       break;
   }
@@ -126,14 +130,16 @@ static void lsp_extra_add_inputs(char ***paths_io, size_t *n_io,
 // Diff the extra-file stats against the stored set. Returns 1 when
 // any nav/layout/resources file was added, removed, or modified
 // (and marks the corresponding dirty flags).
-// Mark the dirty flag for one extra input path by kind (XML or
-// resources only).
+// Mark the dirty flag for one extra input path by kind (XML,
+// resources, or real Kotlin only).
 static void lsp_mark_extra(ccb_lsp_server *s, const char *path) {
   ccb_lsp_kind kind = lsp_classify(s, path);
   if (kind == CCB_LSP_XML) {
     s->xml_dirty = 1;
   } else if (kind == CCB_LSP_RESOURCES) {
     s->resources_dirty = 1;
+  } else if (kind == CCB_LSP_REAL) {
+    s->real_dirty = 1;
   }
 }
 
@@ -160,6 +166,26 @@ static int lsp_scan_extra(ccb_lsp_server *s) {
         "strings.xml");
       lsp_str_array_add(&paths, &npaths, &cappaths, sp);
       free(sp);
+    }
+    // Real Kotlin inputs: every .kt file under the real source
+    // dir, so an added, removed, or modified Activity rebuilds
+    // the project. The watch snapshot covers flow + toml only.
+    if (s->cfg != NULL) {
+      char *kdir = an_real_kotlin_dir(s->cfg);
+      if (kdir != NULL) {
+        char **kt_files = NULL;
+        size_t nkt = 0;
+        size_t ki = 0;
+        if (ccb_collect_files(kdir, ".kt", &kt_files, &nkt) ==
+            CCB_OK) {
+          for (ki = 0; ki < nkt; ki++) {
+            lsp_str_array_add(&paths, &npaths, &cappaths,
+              kt_files[ki]);
+          }
+          ccb_free_str_array(kt_files, nkt);
+        }
+        free(kdir);
+      }
     }
   }
   if (npaths > 1) {
@@ -253,6 +279,9 @@ static int lsp_mark_changed(ccb_lsp_server *s, const char *path) {
       break;
     case CCB_LSP_RESOURCES:
       s->resources_dirty = 1;
+      break;
+    case CCB_LSP_REAL:
+      s->real_dirty = 1;
       break;
     default:
       break;

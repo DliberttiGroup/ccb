@@ -175,11 +175,124 @@ void an_preview_scan_xml(const ccb_config *cfg, ccb_arena *arena,
   }
 }
 
+// True when the parent directory of path is named dir, or starts
+// with dir + "-": a resource directory (layout, layout-land) or a
+// qualifier variant, never a directory that merely shares the
+// prefix.
+static int an_res_in_dir(const char *path, const char *dir) {
+  char *parent = NULL;
+  char *base = NULL;
+  size_t dl = 0;
+  int hit = 0;
+  if (path == NULL || dir == NULL) {
+    return 0;
+  }
+  parent = ccb_dirname(path);
+  base = ccb_basename(parent);
+  free(parent);
+  if (base == NULL) {
+    return 0;
+  }
+  dl = strlen(dir);
+  hit = strcmp(base, dir) == 0 ||
+    (strncmp(base, dir, dl) == 0 && base[dl] == '-');
+  free(base);
+  return hit;
+}
+
+// Resource name of a file: the base name minus its extension. A
+// ".9.png" drawable strips the whole ".9.png" suffix; anything
+// else strips from the last dot. Malloc'd, caller frees.
+static char *an_res_name(const char *path) {
+  char *base = NULL;
+  size_t n = 0;
+  char *dot = NULL;
+  if (path == NULL) {
+    return NULL;
+  }
+  base = ccb_basename(path);
+  n = strlen(base);
+  if (n > 6 && strcmp(base + n - 6, ".9.png") == 0) {
+    base[n - 6] = '\0';
+    return base;
+  }
+  dot = strrchr(base, '.');
+  if (dot != NULL) {
+    *dot = '\0';
+  }
+  return base;
+}
+
+// Record the defined layouts and drawables on the analysis, from
+// the res root: every file whose parent dir is layout or layout-*
+// names a layout, every file whose parent dir is drawable or
+// drawable-* names a drawable. ccb_collect_files returns sorted
+// paths, so the sets are in file order. A name defined in two
+// variants (layout and layout-land) records once.
+static void an_record_defined_res(ccb_arena *arena, an_analysis *p,
+    const char *res_root) {
+  char **files = NULL;
+  size_t nfiles = 0;
+  size_t i = 0;
+  if (arena == NULL || p == NULL || res_root == NULL) {
+    return;
+  }
+  if (ccb_collect_files(res_root, NULL, &files, &nfiles) != CCB_OK) {
+    return;
+  }
+  for (i = 0; i < nfiles; i++) {
+    char *name = an_res_name(files[i]);
+    if (name != NULL && name[0] != '\0') {
+      if (an_res_in_dir(files[i], "layout")) {
+        an_name_set_add(arena, &p->defined_layouts,
+          &p->ndefined_layouts, name, strlen(name));
+      } else if (an_res_in_dir(files[i], "drawable")) {
+        an_name_set_add(arena, &p->defined_drawables,
+          &p->ndefined_drawables, name, strlen(name));
+      }
+    }
+    free(name);
+  }
+  ccb_free_str_array(files, nfiles);
+}
+
+// Move the launcher screen to index 0 when no screen is named
+// "Home" (see ccb_analyze_internal.h). Runs after assembly: the
+// graph-only nodes are appended there, so the move sees them all.
+void an_move_launcher_first(an_analysis *p, const char *launcher) {
+  size_t hi = 0;
+  int has_home = 0;
+  size_t li = 0;
+  if (p == NULL || launcher == NULL) {
+    return;
+  }
+  for (hi = 0; hi < p->nscreens; hi++) {
+    if (p->screens[hi]->name != NULL &&
+        strcmp(p->screens[hi]->name, "Home") == 0) {
+      has_home = 1;
+      break;
+    }
+  }
+  if (has_home) {
+    return;
+  }
+  for (li = 0; li < p->nscreens; li++) {
+    if (an_names_match(p->package, p->screens[li]->name, launcher)) {
+      an_screen *tmp = p->screens[li];
+      memmove(&p->screens[1], &p->screens[0],
+        li * sizeof(*p->screens));
+      p->screens[0] = tmp;
+      break;
+    }
+  }
+}
+
 // Assemble an analysis from pre-parsed inputs (see ccb_analyze.h).
 // Distribution, reconciliation, resources, diag adopt, and checks.
 void an_project_assemble(an_analysis *p, an_screen **screens,
     size_t nscreens, an_pending_edge **pending, size_t npending,
-    const char *resources_dir, ccb_diag_list *diags,
+    const char *resources_dir, const char *res_root,
+    ccb_diag_list *diags,
     char **graph_vals, size_t ngraph,
     char **manifest_activities, size_t nmanifest_activities,
     const char *package) {
@@ -327,6 +440,11 @@ void an_project_assemble(an_analysis *p, an_screen **screens,
     }
     free(strings.items);
   }
+  // Defined layouts and drawables, from the res root. The used
+  // sets are already complete (R.* uses from the real-code load,
+  // @* uses from the manifest and res XML, both before assembly),
+  // so the checks run over finished sets.
+  an_record_defined_res(arena, p, res_root);
   // Adopt the diag list: the checks run after assembly (see
   // ccb_analyze_run_checks), so the analysis must own the list by
   // then.

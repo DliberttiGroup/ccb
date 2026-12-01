@@ -66,11 +66,27 @@ static char *proj_dir(const char *rel, const char *fallback) {
   return NULL;
 }
 
-static int run_check(char *bin, const char *proj, int json,
-    ccb_proc_result *r) {
+static int run_check_flags(char *bin, const char *proj, int json,
+    int wae, ccb_proc_result *r) {
   char *args[] = { bin, "check", NULL };
   char *jargs[] = { bin, "check", "--json", NULL };
-  return ccb_proc_run(json ? jargs : args, proj, NULL, r) == CCB_OK;
+  char *wargs[] = { bin, "check", "--warnings-as-errors", NULL };
+  char *jwargs[] = { bin, "check", "--json", "--warnings-as-errors",
+    NULL };
+  char **use = args;
+  if (json && wae) {
+    use = jwargs;
+  } else if (json) {
+    use = jargs;
+  } else if (wae) {
+    use = wargs;
+  }
+  return ccb_proc_run(use, proj, NULL, r) == CCB_OK;
+}
+
+static int run_check(char *bin, const char *proj, int json,
+    ccb_proc_result *r) {
+  return run_check_flags(bin, proj, json, 0, r);
 }
 
 int main(int argc, char **argv) {
@@ -146,6 +162,23 @@ int main(int argc, char **argv) {
   CHECK(str_contains(r.out, "\"code\":\"CCB-P1003\""));
   CHECK(str_contains(r.out, "\"code\":\"CCB-P1006\""));
   CHECK(str_contains(r.out, "\"code\":\"CCB-P1013\""));
+  ccb_proc_result_free(&r);
+  // Demo fixture with --warnings-as-errors: warnings fail, exit 1.
+  memset(&r, 0, sizeof(r));
+  CHECK(run_check_flags(bin, demo, 0, 1, &r));
+  CHECK(r.exit_code == 1);
+  CHECK(str_contains(r.err, "CCB-P1003"));
+  ccb_proc_result_free(&r);
+  memset(&r, 0, sizeof(r));
+  CHECK(run_check_flags(bin, demo, 1, 1, &r));
+  CHECK(r.exit_code == 1);
+  CHECK(str_contains(r.out, "\"ok\":false"));
+  CHECK(str_contains(r.out, "\"code\":\"CCB-P1013\""));
+  ccb_proc_result_free(&r);
+  // Clean project with --warnings-as-errors: no warnings, exit 0.
+  memset(&r, 0, sizeof(r));
+  CHECK(run_check_flags(bin, hello, 0, 1, &r));
+  CHECK(r.exit_code == 0);
   ccb_proc_result_free(&r);
   // Unknown nav target: analysis error, exit 1, both modes.
   memset(&r, 0, sizeof(r));

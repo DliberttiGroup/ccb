@@ -100,6 +100,16 @@ ccb_lsp_kind lsp_classify(ccb_lsp_server *s, const char *path) {
       lsp_has_suffix(path, ".kt")) {
     return CCB_LSP_FLOW;
   }
+  if (s->cfg != NULL && lsp_has_suffix(path, ".kt")) {
+    // Real Kotlin: a .kt file under the real source dir (never a
+    // flow file: FLOW matched above). Read from disk on rebuild.
+    char *kdir = an_real_kotlin_dir(s->cfg);
+    int hit = kdir != NULL && lsp_path_under(path, kdir);
+    free(kdir);
+    if (hit) {
+      return CCB_LSP_REAL;
+    }
+  }
   if (s->cfg != NULL && s->cfg->preview_resources != NULL) {
     char *sp = ccb_path_join(s->cfg->preview_resources, "strings.xml");
     int hit = strcmp(path, sp) == 0;

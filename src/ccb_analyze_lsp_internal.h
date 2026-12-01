@@ -65,6 +65,7 @@ struct ccb_lsp_server {
   int config_dirty; // ccb.toml changed: reload config at rebuild
   int xml_dirty; // nav/layout changed: invalidate the flow cache
   int resources_dirty; // resources changed: rebuild (re-read in build)
+  int real_dirty; // real Kotlin changed: rebuild (re-read in build)
   int first_build; // no build has run yet
 };
 
@@ -73,7 +74,8 @@ typedef enum {
   CCB_LSP_FLOW,
   CCB_LSP_TOML,
   CCB_LSP_XML,
-  CCB_LSP_RESOURCES
+  CCB_LSP_RESOURCES,
+  CCB_LSP_REAL
 } ccb_lsp_kind;
 
 typedef struct {

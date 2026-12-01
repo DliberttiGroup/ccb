@@ -86,7 +86,8 @@ void an_preview_scan_xml(const ccb_config *cfg, ccb_arena *arena,
     size_t *nonclick_io, ccb_diag_list *diags);
 void an_project_assemble(an_analysis *p, an_screen **screens,
     size_t nscreens, an_pending_edge **pending, size_t npending,
-    const char *resources_dir, ccb_diag_list *diags,
+    const char *resources_dir, const char *res_root,
+    ccb_diag_list *diags,
     char **graph_vals, size_t ngraph,
     char **manifest_activities, size_t nmanifest_activities,
     const char *package);
@@ -101,21 +102,49 @@ void an_merge_real_screens(ccb_arena *arena,
 ccb_status an_project_load(const ccb_config *cfg,
     ccb_diag_list *diags, an_analysis **out);
 void an_project_free(an_analysis *p);
+// One R.* / @* reference collector: appends one name to one
+// used set (see an_used_add). The table-driven collectors in the
+// project and real-code loads share this signature.
+typedef void (*an_ref_add_fn)(ccb_arena *arena, an_analysis *p,
+    const char *name, size_t nlen);
+
+// Append one name to an arena-owned name set (deduped). The
+// shared helper for every collector (labels, R.*, @* in XML) and
+// for the defined sets assembly records: one dedup definition,
+// all call sites.
+void an_name_set_add(ccb_arena *arena, char ***arr_io, size_t *n_io,
+    const char *name, size_t nlen);
 // Append one string name to the analysis's used set (deduped).
 // The shared helper for every collector (labels, R.string,
 // @string/ in XML): one dedup definition, three call sites.
 void an_used_add(ccb_arena *arena, an_analysis *p, const char *name,
     size_t nlen);
+// Same, for the used-layout and used-drawable sets.
+void an_used_layout_add(ccb_arena *arena, an_analysis *p,
+    const char *name, size_t nlen);
+void an_used_drawable_add(ccb_arena *arena, an_analysis *p,
+    const char *name, size_t nlen);
+// The res root for a config: [paths] res, else the parent of
+// [preview] resources, else NULL. Malloc'd, caller frees. The
+// single definition of the rule an_collect_resource_refs and
+// assembly both use.
+char *an_res_root(const ccb_config *cfg);
 // Collect "@string/<name>" uses from the manifest and every XML
 // file under the res root into the analysis's used set: a string
 // referenced only from the manifest (android:label, the canonical
 // app_name case), a layout hint, a content description, or a
-// nav-graph label is used, not unused. Runs before assembly, so
-// the used set is complete when the checks run. Both the CLI load
-// path and the LSP server call it (the LSP never loads real code,
-// so its R.string uses stay empty — the one known divergence).
+// nav-graph label is used, not unused. @layout/ and @drawable/
+// uses land in their own used sets the same way. Runs before
+// assembly, so the used sets are complete when the checks run.
+// Both the CLI load path and the LSP server call it.
 void an_collect_resource_refs(const ccb_config *cfg,
     ccb_arena *arena, an_analysis *p);
+// Move the launcher screen to index 0 when no screen is named
+// "Home": the entry rule is Home else screens[0], so the launcher
+// is the entry screen. Runs after assembly (graph-only nodes are
+// appended there); the caller frees the launcher name. Shared by
+// the load path and the LSP server, one definition.
+void an_move_launcher_first(an_analysis *p, const char *launcher);
 long an_project_diagnose(an_analysis *p);
 
 #endif // CCB_ANALYZE_INTERNAL_H

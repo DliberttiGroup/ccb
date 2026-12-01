@@ -1183,9 +1183,160 @@ static void test_socket_trailing_slash(void) {
   free(proj);
 }
 
+static char *check_demo_dir(void) {
+  ccb_str dir;
+  ccb_str path;
+  struct stat st;
+  ccb_str_init(&dir);
+  test_dir(&dir);
+  ccb_str_init(&path);
+  ccb_str_append(&path, dir.buf != NULL ? dir.buf : ".");
+  ccb_str_append(&path, "/fixtures/preview/check-demo");
+  if (stat(path.buf != NULL ? path.buf : "", &st) == 0) {
+    char *out = ccb_xstrdup(path.buf);
+    ccb_str_free(&path);
+    ccb_str_free(&dir);
+    return out;
+  }
+  ccb_str_free(&path);
+  ccb_str_free(&dir);
+  if (stat("tests/fixtures/preview/check-demo", &st) == 0) {
+    return ccb_xstrdup("tests/fixtures/preview/check-demo");
+  }
+  return NULL;
+}
+
+static int lsp_diag_count(an_analysis *p, const char *code) {
+  size_t i = 0;
+  int n = 0;
+  if (p == NULL) {
+    return 0;
+  }
+  for (i = 0; i < p->diags.count; i++) {
+    if (strcmp(p->diags.items[i].code, code) == 0) {
+      n++;
+    }
+  }
+  return n;
+}
+
+// The LSP loads real code: on the real-only check-demo fixture
+// its tree must equal the load path's (same screens, same layout
+// warnings, same R.string reference behind P1013), and a new
+// Activity on disk rebuilds the tree.
+static void test_real_code(void) {
+  char *demo = check_demo_dir();
+  char *toml = NULL;
+  char *err = NULL;
+  ccb_lsp_server *s = NULL;
+  const char *sj = NULL;
+  ccb_config *cfg = NULL;
+  ccb_diag_list dl;
+  an_analysis *lp = NULL;
+  ccb_str lj;
+  CHECK(demo != NULL);
+  if (demo == NULL) {
+    return;
+  }
+  toml = join2(demo, "ccb.toml");
+  ccb_diag_list_init(&dl);
+  ccb_str_init(&lj);
+  CHECK(ccb_config_load(toml, NULL, &cfg, &dl) == CCB_OK);
+  if (cfg != NULL) {
+    CHECK(an_project_load(cfg, &dl, &lp) == CCB_OK);
+    if (lp != NULL) {
+      (void)an_project_diagnose(lp);
+    }
+    if (lp != NULL) {
+      an_project_json(&lj, lp);
+    }
+  }
+  s = ccb_lsp_open(toml, NULL, &err);
+  CHECK(s != NULL);
+  if (s != NULL) {
+    an_analysis *sp = NULL;
+    sj = ccb_lsp_tree_json(s);
+    CHECK(sj != NULL);
+    if (sj != NULL && lp != NULL && lj.buf != NULL) {
+      CHECK_STR_EQ(sj, lj.buf);
+    }
+    CHECK(ccb_test_contains(sj, "\"name\":\"Main\""));
+    CHECK(ccb_test_contains(sj, "\"name\":\"Detail\""));
+    CHECK(ccb_test_contains(sj, "\"name\":\"Orphan\""));
+    sp = ccb_lsp_project(s);
+    CHECK(sp != NULL);
+    if (sp != NULL) {
+      CHECK(lsp_diag_count(sp, "CCB-P1003") == 1);
+      CHECK(lsp_diag_count(sp, "CCB-P1004") == 1);
+      CHECK(lsp_diag_count(sp, "CCB-P1009") == 1);
+      CHECK(lsp_diag_count(sp, "CCB-P1013") == 3);
+    }
+    ccb_lsp_close(s);
+  }
+  free(err);
+  err = NULL;
+  // Disk change: a new Activity file rebuilds the tree. An
+  // unsaved editor change to real code does not move it: real
+  // code is read from disk, like layout XML.
+  {
+    char scratch[64];
+    char *proj = NULL;
+    char *stoml = NULL;
+    char *kt = NULL;
+    ccb_lsp_server *s2 = NULL;
+    const char *extra_kt =
+      "package com.example.checkdemo\n"
+      "\n"
+      "import android.app.Activity\n"
+      "import android.os.Bundle\n"
+      "\n"
+      "class ExtraActivity : Activity() {\n"
+      "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+      "    super.onCreate(savedInstanceState)\n"
+      "    setContentView(R.layout.activity_detail)\n"
+      "  }\n"
+      "}\n";
+    ccb_test_tmpdir(scratch, sizeof scratch, "lsp-real");
+    proj = join2(scratch, "proj");
+    CHECK(copy_tree(demo, proj) == 0);
+    stoml = join2(proj, "ccb.toml");
+    s2 = ccb_lsp_open(stoml, NULL, &err);
+    CHECK(s2 != NULL);
+    if (s2 != NULL) {
+      kt = join2(proj,
+        "src/main/kotlin/com/example/checkdemo/ExtraActivity.kt");
+      CHECK(write_all(kt, extra_kt, strlen(extra_kt)) == 0);
+      CHECK(ccb_lsp_scan_disk(s2) == 1);
+      CHECK(ccb_lsp_rebuild(s2) == 1);
+      sj = ccb_lsp_tree_json(s2);
+      CHECK(ccb_test_contains(sj, "\"name\":\"Extra\""));
+      ccb_lsp_did_change(s2, kt, "package com.example.checkdemo\n");
+      CHECK(ccb_lsp_rebuild(s2) == 0);
+      CHECK(ccb_test_contains(ccb_lsp_tree_json(s2),
+        "\"name\":\"Extra\""));
+      ccb_lsp_close(s2);
+      free(kt);
+    }
+    free(stoml);
+    free(proj);
+  }
+  free(err);
+  if (lp != NULL) {
+    an_project_free(lp);
+  }
+  ccb_str_free(&lj);
+  if (cfg != NULL) {
+    ccb_config_free(cfg);
+  }
+  ccb_diag_list_free(&dl);
+  free(toml);
+  free(demo);
+}
+
 int main(void) {
   test_equivalence();
   test_incremental();
+  test_real_code();
   test_open_errors();
   test_snapshot_diff();
   test_socket_session();

@@ -10,36 +10,79 @@
 #include "ccb_analyze_internal.h"
 #include "ccb_analyze_real_internal.h"
 
-// Append one string name to the analysis's used set (deduped).
-void an_used_add(ccb_arena *arena, an_analysis *p, const char *name,
-    size_t nlen) {
+// Append one name to an arena-owned name set (deduped).
+void an_name_set_add(ccb_arena *arena, char ***arr_io, size_t *n_io,
+    const char *name, size_t nlen) {
   size_t u = 0;
   char **next = NULL;
-  if (arena == NULL || p == NULL || name == NULL) {
+  if (arena == NULL || arr_io == NULL || n_io == NULL ||
+      name == NULL) {
     return;
   }
-  for (u = 0; u < p->nused_strings; u++) {
-    if (strlen(p->used_strings[u]) == nlen &&
-        memcmp(p->used_strings[u], name, nlen) == 0) {
+  for (u = 0; u < *n_io; u++) {
+    if (strlen((*arr_io)[u]) == nlen &&
+        memcmp((*arr_io)[u], name, nlen) == 0) {
       return;
     }
   }
-  next = ccb_arena_alloc(arena, (p->nused_strings + 1) * sizeof(*next));
-  for (u = 0; u < p->nused_strings; u++) {
-    next[u] = p->used_strings[u];
+  next = ccb_arena_alloc(arena, (*n_io + 1) * sizeof(*next));
+  for (u = 0; u < *n_io; u++) {
+    next[u] = (*arr_io)[u];
   }
-  next[p->nused_strings] = ccb_arena_strndup(arena, name, nlen);
-  p->used_strings = next;
-  p->nused_strings++;
+  next[*n_io] = ccb_arena_strndup(arena, name, nlen);
+  *arr_io = next;
+  (*n_io)++;
 }
 
-// Collect "@string/<name>" uses from one text into the used set.
-// A plain text scan: the prefix only ever appears as a reference,
-// and a use in a comment only costs a suppressed warning, never a
-// false one.
-static void an_collect_at_string(ccb_arena *arena, const char *text,
-    an_analysis *p) {
-  const char *needle = "@string/";
+// Append one string name to the analysis's used set (deduped).
+void an_used_add(ccb_arena *arena, an_analysis *p, const char *name,
+    size_t nlen) {
+  if (arena == NULL || p == NULL || name == NULL) {
+    return;
+  }
+  an_name_set_add(arena, &p->used_strings, &p->nused_strings, name,
+    nlen);
+}
+
+void an_used_layout_add(ccb_arena *arena, an_analysis *p,
+    const char *name, size_t nlen) {
+  if (arena == NULL || p == NULL || name == NULL) {
+    return;
+  }
+  an_name_set_add(arena, &p->used_layouts, &p->nused_layouts, name,
+    nlen);
+}
+
+void an_used_drawable_add(ccb_arena *arena, an_analysis *p,
+    const char *name, size_t nlen) {
+  if (arena == NULL || p == NULL || name == NULL) {
+    return;
+  }
+  an_name_set_add(arena, &p->used_drawables, &p->nused_drawables,
+    name, nlen);
+}
+
+char *an_res_root(const ccb_config *cfg) {
+  if (cfg == NULL) {
+    return NULL;
+  }
+  if (cfg->res != NULL) {
+    return ccb_xstrdup(cfg->res);
+  }
+  if (cfg->preview_resources != NULL) {
+    return ccb_dirname(cfg->preview_resources);
+  }
+  return NULL;
+}
+
+// Collect "@<kind>/<name>" uses from one text into the matching
+// used set. A plain text scan: the prefix only ever appears as a
+// reference, and a use in a comment only costs a suppressed
+// warning, never a false one — except the unresolved check, which
+// can warn on a commented-out reference; that is the documented
+// cost of the scan (see docs/check.md).
+static void an_collect_at_ref(ccb_arena *arena, const char *text,
+    an_analysis *p, const char *needle, an_ref_add_fn add) {
   size_t nlen = strlen(needle);
   const char *scan = text;
   if (arena == NULL || text == NULL || p == NULL) {
@@ -53,8 +96,24 @@ static void an_collect_at_string(ccb_arena *arena, const char *text,
       continue;
     }
     end = an_ident_end(name, strlen(name), 0);
-    an_used_add(arena, p, name, end);
+    add(arena, p, name, end);
     scan = name + end;
+  }
+}
+
+static void an_collect_at_refs(ccb_arena *arena, const char *text,
+    an_analysis *p) {
+  static const struct {
+    const char *prefix;
+    an_ref_add_fn add;
+  } refs[] = {
+    { "@string/", an_used_add },
+    { "@layout/", an_used_layout_add },
+    { "@drawable/", an_used_drawable_add },
+  };
+  size_t i = 0;
+  for (i = 0; i < sizeof(refs) / sizeof(*refs); i++) {
+    an_collect_at_ref(arena, text, p, refs[i].prefix, refs[i].add);
   }
 }
 
@@ -71,15 +130,11 @@ void an_collect_resource_refs(const ccb_config *cfg,
     char *text = NULL;
     size_t len = 0;
     if (ccb_read_file(cfg->manifest, &text, &len) == CCB_OK) {
-      an_collect_at_string(arena, text, p);
+      an_collect_at_refs(arena, text, p);
       free(text);
     }
   }
-  if (cfg->res != NULL) {
-    res_root = ccb_xstrdup(cfg->res);
-  } else if (cfg->preview_resources != NULL) {
-    res_root = ccb_dirname(cfg->preview_resources);
-  }
+  res_root = an_res_root(cfg);
   if (res_root != NULL) {
     if (ccb_collect_files(res_root, ".xml", &xml_files, &nxml) ==
         CCB_OK) {
@@ -87,7 +142,7 @@ void an_collect_resource_refs(const ccb_config *cfg,
         char *text = NULL;
         size_t len = 0;
         if (ccb_read_file(xml_files[xi], &text, &len) == CCB_OK) {
-          an_collect_at_string(arena, text, p);
+          an_collect_at_refs(arena, text, p);
           free(text);
         }
       }
@@ -245,11 +300,13 @@ ccb_status an_project_load(const ccb_config *cfg,
   {
     char **manifest_acts = NULL;
     size_t nmanifest_acts = 0;
+    char *res_root = an_res_root(cfg);
     an_manifest_activities(arena, cfg->manifest, cfg->package,
       &manifest_acts, &nmanifest_acts);
     an_project_assemble(p, screens, nscreens, pending, npending,
-      cfg->preview_resources, dl, graph_vals, ngraph, manifest_acts,
-      nmanifest_acts, cfg->package);
+      cfg->preview_resources, res_root, dl, graph_vals, ngraph,
+      manifest_acts, nmanifest_acts, cfg->package);
+    free(res_root);
     // The checks run once, here, over the assembled analysis (the
     // LSP server calls the same runner after its own assembly, so
     // both surfaces see the same diagnostics).
@@ -260,27 +317,7 @@ ccb_status an_project_load(const ccb_config *cfg,
   // the launcher moves to index 0 (assemble appends graph-only
   // nodes after the real screens, so the move sees them all).
   if (launcher != NULL) {
-    size_t hi = 0;
-    int has_home = 0;
-    for (hi = 0; hi < p->nscreens; hi++) {
-      if (strcmp(p->screens[hi]->name, "Home") == 0) {
-        has_home = 1;
-        break;
-      }
-    }
-    if (!has_home) {
-      size_t li = 0;
-      for (li = 0; li < p->nscreens; li++) {
-        if (an_names_match(cfg->package, p->screens[li]->name,
-            launcher)) {
-          an_screen *tmp = p->screens[li];
-          memmove(&p->screens[1], &p->screens[0],
-            li * sizeof(*p->screens));
-          p->screens[0] = tmp;
-          break;
-        }
-      }
-    }
+    an_move_launcher_first(p, launcher);
     free(launcher);
   }
   *out = p;

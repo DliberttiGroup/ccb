@@ -96,8 +96,9 @@ severity in the tables below and by the exit code, not by the prefix.
 
 *ccb-diagnostics-analysis*
 
-Analysis warnings exit 0; only CCB-P1005 and CCB-P1008 exit 1. A
-project with no usable `[preview]` section is not a diagnostic at
+Analysis warnings exit 0; only CCB-P1005 and CCB-P1008 exit 1 — unless
+`ccb check --warnings-as-errors` is set, which fails on any warning.
+A project with no usable `[preview]` section is not a diagnostic at
 all: analysis reports it as not applicable (the LSP server fails to
 open such a project). The visual preview is gone: there is no
 `ccb preview` subcommand, no CSS engine, no scenarios, and no
@@ -117,8 +118,8 @@ and never warn spuriously.
 | CCB-P1010 | Flow parse error, partial parse kept (warning) |
 | CCB-P1011 | No screens found (warning) |
 | CCB-P1012 | Unknown Kotlin construct, kept as a generic box (warning) |
-| CCB-P1013 | Unused string resource: defined in `strings.xml`, referenced by no component label, no `R.string` use in Kotlin, and no `@string/` use in the manifest or any res XML file (warning; layouts and drawables are not checked yet) |
-| CCB-P1016 | Unresolved `@string/` reference, or a malformed strings entry skipped (warning; literal kept). `@color/` is no longer an input: colors.xml is never read. |
+| CCB-P1013 | Unused resource: a string defined in `strings.xml`, a layout defined in `res/layout` (or `layout-*`), or a drawable defined in `res/drawable*`, referenced nowhere — strings by no component label, no `R.string` use in Kotlin, and no `@string/` use in the manifest or any res XML file; layouts by no `R.layout` use in Kotlin and no `@layout/` use in the manifest or any res XML file; drawables by no `R.drawable` use in Kotlin and no `@drawable/` use in the manifest or any res XML file (warning; capped at 10 per kind per project) |
+| CCB-P1016 | Unresolved `@string/`, `@layout/`, or `@drawable/` reference, or a malformed strings entry skipped (warning; literal kept). `@color/` is no longer an input: colors.xml is never read. Layout/drawable references come from plain text scans, so a reference in a comment can warn. |
 | CCB-P1019 | Handler found, button not bound: a click handler whose receiver has no `[preview.bindings]` entry (warning, always; no edge recorded) |
 | CCB-P1020 | Declared navigation disagrees with a derived edge for the same button; the declared edge stands, the derived edge is dropped (warning, always) |
 | CCB-P1021 | XML `android:onClick` button not found in any screen: the bound component label appears in no screen's component tree, so its derived edges have nowhere to attach (warning, always; no edge recorded) |

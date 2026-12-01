@@ -16,6 +16,7 @@ does not (unless an analysis error exists).
 | Config invalid | 2 |
 | Toolchain missing / wrong version | 3 |
 | Analysis error (`CCB-P1005`, `CCB-P1008`) | 1 |
+| Warnings only, with `--warnings-as-errors` | 1 |
 | Warnings only, or clean | 0 |
 
 Precedence: the first failure wins (config before toolchain
@@ -30,7 +31,8 @@ resolution.
   pass/fail by the code and the exit code, not the prefix; see
   [diagnostics](diagnostics.md)).
 - `--json`: one `check` object. `"ok"` is false when an analysis
-  error exists; `"diagnostics"` holds the analysis diagnostics
+  error exists, or when `--warnings-as-errors` is set and any
+  warning exists; `"diagnostics"` holds the analysis diagnostics
   (`code`, `phase`, `message`, `file`, `line`) when analysis
   applies. A project with no usable `[preview]` section has no
   `"diagnostics"` key at all: analysis is not applicable, not a
@@ -61,8 +63,10 @@ means adding one check function, one code, and one test.
 | CCB-P1004 | Box past the interior bounds | Real-layout geometry |
 | CCB-P1009 | Text clipped to its box | Real-layout geometry |
 | CCB-P1006 | Unreachable screen, nothing navigates to it | Nav graph |
-| CCB-P1016 | Unresolved `@string/` reference | Resource table |
+| CCB-P1016 | Unresolved `@string/` / `@layout/` / `@drawable/` reference | Resource table |
 | CCB-P1013 | Unused string resource | Resource table |
+| CCB-P1013 | Unused layout resource | Resource table |
+| CCB-P1013 | Unused drawable resource | Resource table |
 | CCB-P1005 | Navigation to an unknown screen (error) | Nav graph |
 | CCB-P1008 | Duplicate screen name (error) | Nav graph |
 
@@ -94,14 +98,38 @@ dp units. Rules:
   gets approximate geometry; treat a warning there as a hint to
   look, not a verdict.
 
-## Unused strings (CCB-P1013)
+## Unused resources (CCB-P1013)
 
-A string defined in `strings.xml` warns when nothing references
-it. References counted: component labels (`android:text` and flow
-labels), `R.string.<name>` in Kotlin, and any `@string/<name>` in
-the manifest or any res XML file (hints, content descriptions,
-nav-graph labels). Capped at 10 diagnostics per project.
-Layouts and drawables are not checked yet (Phase G).
+A defined resource warns when nothing references it, capped at
+10 diagnostics per project per kind:
+
+- Strings: defined in `strings.xml`. References counted:
+  component labels (`android:text` and flow labels),
+  `R.string.<name>` in Kotlin, and any `@string/<name>` in the
+  manifest or any res XML file (hints, content descriptions,
+  nav-graph labels).
+- Layouts: defined by a file in `res/layout` or any `res/layout-*`
+  directory (one entry per name, so `layout` and `layout-land`
+  variants count once). References counted: `R.layout.<name>` in
+  Kotlin (including `setContentView`), and any `@layout/<name>` in
+  the manifest or any res XML file (such as `<include>`).
+- Drawables: defined by a file in `res/drawable` or any
+  `res/drawable-*` directory (any extension; the name is the file
+  name minus its extension, with `.9.png` stripped in full).
+  References counted: `R.drawable.<name>` in Kotlin, and any
+  `@drawable/<name>` in the manifest or any res XML file
+  (`android:src`, `android:background`, app icons).
+
+## Unresolved `@layout/` and `@drawable/` references (CCB-P1016)
+
+A used layout or drawable name with no defined entry warns,
+capped at 10 diagnostics per project per kind — the same code
+that covers unresolved `@string/` references and malformed
+resource entries. The references come from plain text scans
+(`R.layout` / `R.drawable` in Kotlin, `@layout/` / `@drawable/`
+in the manifest and every res XML file), so a reference in a
+comment can warn; that is the cost of the scan, not a verdict
+about the code.
 
 ## Code mapping note
 
@@ -113,27 +141,29 @@ codes instead — nothing was renumbered:
 | Plan | Actual |
 | ---- | ---- |
 | P1010 dead screen | CCB-P1006 unreachable screen |
-| P1011 unresolved resource | CCB-P1016 unresolved `@string/` |
+| P1011 unresolved resource | CCB-P1016 unresolved `@string/` / `@layout/` / `@drawable/` |
 | P1012 unknown nav target | CCB-P1005 unknown screen (error) |
-| P1013 unused resource | CCB-P1013 unused string resource |
+| P1013 unused resource | CCB-P1013 unused string, layout, and drawable resources |
 
-`@drawable/` and `@layout/` references are not resolved yet:
-P1016 covers `@string/` only.
+`@drawable/` and `@layout/` references resolve the same way
+`@string/` does: P1016 covers all three.
 
 ## Demo fixture
 
 `tests/fixtures/preview/check-demo/` is a real-only project with
-one warning of each kind: P1003, P1004, P1009, P1006, P1016,
-P1013. `ccb check` there exits 0 (warnings are advisory).
+one warning of each kind: P1003, P1004, P1009, P1006, P1016, and
+P1013 three times (an unused string, an unused layout, an unused
+drawable). `ccb check` there exits 0 (warnings are advisory);
+`ccb check --warnings-as-errors` exits 1.
 `examples/hello` has no `[preview]` section, so analysis does
 not apply and `ccb check` reports nothing extra.
 
 ## Known limitations
 
-- The LSP publishes the same diagnostic list for flow-derived
-  screens, but it never loads real Kotlin or layout XML, so
-  real-layout geometry warnings (P1003/P1004/P1009) and
-  `R.string` references for P1013 are CLI-only until the LSP
-  loads real code.
-- `--warnings-as-errors` does not exist yet. Add it later, once
-  warnings are clean, for strict CI.
+- The LSP loads real Kotlin and layout XML from disk, so it
+  publishes the same diagnostics as the CLI — but unsaved editor
+  changes to real code, layout XML, or nav-graph XML take effect
+  on save, not on keystroke (flow files use the open document;
+  everything else reads the disk).
+- A `@layout/` or `@drawable/` reference in a comment can warn
+  P1016: the references come from plain text scans (see above).

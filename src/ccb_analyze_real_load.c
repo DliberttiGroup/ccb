@@ -364,14 +364,13 @@ static void an_parse_synth(const ccb_config *cfg, ccb_arena *arena,
   free(bind_vals);
 }
 
-// Record R.string.<name> uses in one Kotlin file into the
-// analysis's used set (deduped), for the unused-string check.
-// A plain text scan: R.string references only ever appear with
-// that literal prefix, and a missed exotic spelling only costs a
+// Record R.<kind>.<name> uses in one Kotlin file into the
+// matching used set (deduped), for the unused-resource checks.
+// A plain text scan: R.* references only ever appear with those
+// literal prefixes, and a missed exotic spelling only costs a
 // warning, never an edge.
-static void an_collect_rstring_refs(ccb_arena *arena,
-    const char *text, an_analysis *p) {
-  const char *needle = "R.string.";
+static void an_collect_r_ref(ccb_arena *arena, const char *text,
+    an_analysis *p, const char *needle, an_ref_add_fn add) {
   size_t nlen = strlen(needle);
   const char *scan = text;
   if (arena == NULL || text == NULL || p == NULL) {
@@ -385,8 +384,24 @@ static void an_collect_rstring_refs(ccb_arena *arena,
       continue;
     }
     end = an_ident_end(name, strlen(name), 0);
-    an_used_add(arena, p, name, end);
+    add(arena, p, name, end);
     scan = name + end;
+  }
+}
+
+static void an_collect_r_refs(ccb_arena *arena, const char *text,
+    an_analysis *p) {
+  static const struct {
+    const char *prefix;
+    an_ref_add_fn add;
+  } refs[] = {
+    { "R.string.", an_used_add },
+    { "R.layout.", an_used_layout_add },
+    { "R.drawable.", an_used_drawable_add },
+  };
+  size_t i = 0;
+  for (i = 0; i < sizeof(refs) / sizeof(*refs); i++) {
+    an_collect_r_ref(arena, text, p, refs[i].prefix, refs[i].add);
   }
 }
 
@@ -445,7 +460,7 @@ ccb_status an_real_load(const ccb_config *cfg, ccb_arena *arena,
     if (ccb_read_file(kt_files[i], &text, &len) != CCB_OK) {
       continue;
     }
-    an_collect_rstring_refs(arena, text, p);
+    an_collect_r_refs(arena, text, p);
     an_extract_activities(kt_files[i], text, &acts, &nacts);
     for (ai = before; ai < nacts; ai++) {
       an_synth_one_activity(&acts[ai], kt_files[i], layouts, nlayouts,

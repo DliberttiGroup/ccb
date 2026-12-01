@@ -22,9 +22,12 @@
 //   CCB-P1010 flow parse error, partial parse kept (warning)
 //   CCB-P1011 no screens found (warning)
 //   CCB-P1012 unknown Kotlin construct, kept as a generic box (warning)
-//   CCB-P1013 unused string resource (warning)
-//   CCB-P1016 unresolved @string/ reference, or a skipped
-//     malformed/non-hex resource entry (warning)
+//   CCB-P1013 unused resource: a string defined in strings.xml,
+//     a layout defined in res/layout, or a drawable defined in
+//     res/drawable*, referenced nowhere (warning)
+//   CCB-P1016 unresolved @string/, @layout/, or @drawable/
+//     reference, or a skipped malformed/non-hex resource entry
+//     (warning)
 //   CCB-P1019 handler found, button not bound (warning, always)
 //   CCB-P1020 declared navigation disagrees with a derived edge for
 //     the same button; the declared edge stands (warning, always)
@@ -37,8 +40,10 @@
 // resource, unknown nav target) are NOT these codes: those numbers
 // were already taken when the plan was written, so the plan's three
 // map to the existing P1006/P1016/P1005 instead (see docs/check.md).
-// Only P1013 (unused resource) is a new code in this phase, and it
-// covers string resources only; layouts and drawables are Phase G.
+// Only P1013 (unused resource) is a new code in this phase. It
+// first covered string resources only; layouts and drawables
+// joined it in Phase G (round 2), same code, one check function
+// per kind.
 //   CCB-P1019 handler found, button not bound (warning, always)
 //   CCB-P1020 declared navigation disagrees with a derived edge for
 //     the same button; the declared edge stands (warning, always)
@@ -184,13 +189,27 @@ typedef struct {
   // names, in file order), recorded at assembly; and string names
   // referenced anywhere the core can see them: component labels
   // ("@string/name", collected at assembly) plus R.string.name
-  // uses in Kotlin (collected by the real-code load). The unused
-  // check (CCB-P1013) is defined minus used. The LSP never loads
-  // real code, so its used set is labels only.
+  // uses in Kotlin (collected by the real-code load) plus
+  // @string/name uses in the manifest and every res XML file
+  // (collected before assembly). The unused check (CCB-P1013) is
+  // defined minus used. Layouts and drawables follow the same
+  // shape: defined names from res/layout and res/drawable*, used
+  // names from R.layout/R.drawable uses in Kotlin plus
+  // @layout/@drawable uses in the manifest and every res XML
+  // file. The unused checks are defined minus used; the
+  // unresolved check (CCB-P1016) is used minus defined.
   char **defined_strings;
   size_t ndefined_strings;
   char **used_strings;
   size_t nused_strings;
+  char **defined_layouts;
+  size_t ndefined_layouts;
+  char **used_layouts;
+  size_t nused_layouts;
+  char **defined_drawables;
+  size_t ndefined_drawables;
+  char **used_drawables;
+  size_t nused_drawables;
 } an_analysis;
 
 // ---------- Facade (src/ccb_analyze.c) ----------
@@ -339,8 +358,11 @@ long an_project_diagnose(an_analysis *p);
 
 // Assemble an analysis from pre-parsed inputs: attach pending
 // onClick edges, reconcile declared-beats-derived edges, resolve
-// @string resources, adopt the diag list, and record the
-// defined/used string sets for the checks. The checks themselves
+// @string resources, record the defined resource sets (strings
+// from resources_dir/strings.xml, layouts and drawables from
+// res_root, or none when res_root is NULL), adopt the diag list,
+// and record the defined/used string sets for the checks. The
+// checks themselves
 // run separately via ccb_analyze_run_checks (the load path calls
 // it right after assembly, the LSP server likewise), never here —
 // one runner, no double emission. Parse diagnostics for flow files
@@ -359,7 +381,8 @@ long an_project_diagnose(an_analysis *p);
 // an_project_diagnose.
 void an_project_assemble(an_analysis *p, an_screen **screens,
   size_t nscreens, an_pending_edge **pending, size_t npending,
-  const char *resources_dir, ccb_diag_list *diags,
+  const char *resources_dir, const char *res_root,
+  ccb_diag_list *diags,
   char **graph_vals, size_t ngraph, char **manifest_activities,
   size_t nmanifest_activities, const char *package);
 
@@ -452,11 +475,22 @@ void an_manifest_activities(ccb_arena *arena, const char *manifest_path,
 // Each code is capped at 10 diagnostics per screen, as before.
 // The unused-string check (P1013) runs on the analysis's
 // defined/used string sets (see an_analysis); it is capped at 10
-// diagnostics per project. ccb_analyze_run_checks runs all of
+// diagnostics per project. The unused-layout and unused-drawable
+// checks are the same shape over their own sets (same code,
+// same cap, one function per kind). The unresolved-resource check
+// (P1016) runs the other direction: a used layout or drawable
+// name with no defined entry warns, capped at 10 per kind per
+// project. ccb_analyze_run_checks runs all of
 // them; the load path calls it after assembly, so checks run once.
 void an_check_screen_boxes(const an_analysis *a, an_screen *screen,
   ccb_diag_list *diags);
 void an_check_unused_strings(const an_analysis *a,
+  ccb_diag_list *diags);
+void an_check_unused_layouts(const an_analysis *a,
+  ccb_diag_list *diags);
+void an_check_unused_drawables(const an_analysis *a,
+  ccb_diag_list *diags);
+void an_check_unresolved_resources(const an_analysis *a,
   ccb_diag_list *diags);
 // Rendered width of a leaf box's painted text in cells (the clip
 // model's measure, shared with the real-layout geometry pass so

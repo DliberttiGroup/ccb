@@ -302,14 +302,40 @@ static an_analysis *lsp_build(ccb_lsp_server *s, ccb_diag_list *dl) {
     // config, or XML change picks them up.
     char **manifest_acts = NULL;
     size_t nmanifest_acts = 0;
+    char *res_root = an_res_root(s->cfg);
+    char *launcher = NULL;
+    // Real code, same as the CLI load path: Activities merge into
+    // the flow screens (or stand alone when there is no flow/),
+    // with layout wireframes + geometry, so the layout warnings
+    // and R.* references match the CLI. Re-scanned fresh on every
+    // rebuild: real code has no staging cache.
+    {
+      an_screen **real_screens = NULL;
+      size_t nreal = 0;
+      an_pending_edge **real_pending = NULL;
+      size_t nreal_pending = 0;
+      an_real_load(s->cfg, arena, dl, s->graph_keys, s->graph_vals,
+        s->ngraph, s->onclick_methods, s->onclick_labels,
+        s->nonclick, &real_screens, &nreal, &real_pending,
+        &nreal_pending, &launcher, p);
+      an_merge_real_screens(arena, &screens, &nscreens, &pending,
+        &npending, real_screens, nreal, real_pending, nreal_pending,
+        launcher, s->cfg->package, dl);
+    }
     an_manifest_activities(arena, s->cfg->manifest, s->cfg->package,
       &manifest_acts, &nmanifest_acts);
-    // "@string/" uses from the manifest and res XML, same as the
-    // CLI load path, so the published diagnostics match.
+    // "@string/@layout/@drawable" uses from the manifest and res
+    // XML, same as the CLI load path, so the published diagnostics
+    // match.
     an_collect_resource_refs(s->cfg, arena, p);
     an_project_assemble(p, screens, nscreens, pending, npending,
-      s->cfg->preview_resources, dl, s->graph_vals, s->ngraph,
-      manifest_acts, nmanifest_acts, s->cfg->package);
+      s->cfg->preview_resources, res_root, dl, s->graph_vals,
+      s->ngraph, manifest_acts, nmanifest_acts, s->cfg->package);
+    free(res_root);
+    // The launcher is the entry screen when no screen is named
+    // "Home": same move as the load path, after assembly.
+    an_move_launcher_first(p, launcher);
+    free(launcher);
   }
   // The checks, same runner as the CLI's load path, over the
   // assembled analysis.
@@ -335,7 +361,7 @@ int ccb_lsp_rebuild(ccb_lsp_server *s) {
   }
   if (!s->first_build) {
     any_dirty = s->editor_dirty || s->config_dirty || s->xml_dirty ||
-      s->resources_dirty;
+      s->resources_dirty || s->real_dirty;
     if (!any_dirty) {
       for (i = 0; i < s->nflow && !any_dirty; i++) {
         any_dirty = s->flow[i].dirty;
@@ -376,6 +402,7 @@ int ccb_lsp_rebuild(ccb_lsp_server *s) {
   s->project = p;
   s->editor_dirty = 0;
   s->resources_dirty = 0;
+  s->real_dirty = 0;
   ccb_watch_debounce_reset(&s->deb);
   s->first_build = 0;
   return changed ? 1 : 0;

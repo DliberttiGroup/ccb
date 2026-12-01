@@ -14,9 +14,13 @@
 // analysis arena and runs the shared an_project_assemble, so staging
 // data is never mutated by checks or overlays. ccb.toml, nav-graph,
 // and layout XML are read from disk (unsaved editor changes to them
-// take effect on save); resources are re-read on every build. A
-// bindings or nav/layout change invalidates the whole flow cache,
-// because bindings and the graph are flow-parse inputs.
+// take effect on save); resources are re-read on every build. Real
+// Kotlin Activities are loaded fresh from disk on every rebuild,
+// the same way, so layout warnings (P1003/P1004/P1009) and R.*
+// references match the CLI; unsaved editor changes to them take
+// effect on save. A bindings or nav/layout change invalidates the
+// whole flow cache, because bindings and the graph are flow-parse
+// inputs.
 //
 // Single-threaded, no threads (v1 rule): one loop polls stdin and
 // the watch context's inotify wakeup. Disk changes debounce 200ms

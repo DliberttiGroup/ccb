@@ -34,7 +34,7 @@ const char *CCB_USAGE =
   "                                            signature, alignment, dex\n"
   "  init [dir] [--package PKG] [--name NAME]  scaffold a new project\n"
   "  setup [--yes] [--upgrade] [--print-env]  install missing SDK components\n"
-  "  check                                     validate config + toolchain\n"
+  "  check [--warnings-as-errors]              validate config + toolchain\n"
   "                                            and report project warnings\n"
   "  build [--aab] [--profile]\n"
   "        [--kotlinc-daemon] [--no-kotlinc-daemon]\n"
@@ -383,6 +383,7 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
     { "--upgrade", &a->upgrade },
     { "--print-env", &a->print_env },
     { "--aab", &a->aab },
+    { "--warnings-as-errors", &a->warnings_as_errors },
     { "--kotlinc-daemon", &a->kotlinc_daemon_on },
     { "--no-kotlinc-daemon", &a->kotlinc_daemon_off },
     { "--help", &a->help },

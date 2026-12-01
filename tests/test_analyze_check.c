@@ -53,6 +53,43 @@ static void mkdir_one(const char *path) {
   (void)mkdir(path, 0777);
 }
 
+// mkdir -p for a path (no trailing slash).
+static void mkdir_p(const char *path) {
+  char buf[4096];
+  size_t i = 0;
+  size_t n = strlen(path);
+  if (n >= sizeof(buf)) {
+    return;
+  }
+  memcpy(buf, path, n + 1);
+  for (i = 1; i < n; i++) {
+    if (buf[i] == '/') {
+      buf[i] = '\0';
+      mkdir_one(buf);
+      buf[i] = '/';
+    }
+  }
+  mkdir_one(buf);
+}
+
+// Write content to dir/rel, creating parent dirs. Returns 0 on
+// success. Used for extra res files (layouts, drawables) that
+// make_scratch does not write.
+static int add_file(const char *dir, const char *rel,
+    const char *content) {
+  char *path = join2(dir, rel);
+  char *slash = strrchr(path, '/');
+  int rc = 0;
+  if (slash != NULL) {
+    *slash = '\0';
+    mkdir_p(path);
+    *slash = '/';
+  }
+  rc = write_all(path, content);
+  free(path);
+  return rc;
+}
+
 static an_analysis *load_project(const char *toml_path) {
   ccb_diag_list diags;
   ccb_config *cfg = NULL;
@@ -564,6 +601,148 @@ static char *fixture_toml_path(void) {
   return ccb_xstrdup("tests/fixtures/preview/check-demo/ccb.toml");
 }
 
+static void test_unused_layouts(void) {
+  char *dir = make_scratch(NULL, KT_MAIN,
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<LinearLayout xmlns:android="
+    "\"http://schemas.android.com/apk/res/android\"\n"
+    "  android:layout_width=\"match_parent\"\n"
+    "  android:layout_height=\"match_parent\"\n"
+    "  android:orientation=\"vertical\">\n"
+    "  <TextView android:layout_width=\"wrap_content\"\n"
+    "    android:layout_height=\"wrap_content\"\n"
+    "    android:text=\"Title\" />\n"
+    "</LinearLayout>\n",
+    NULL, NULL);
+  long errors = -1;
+  an_analysis *p = NULL;
+  CHECK(dir != NULL);
+  CHECK(add_file(dir, "src/main/res/layout/activity_extra.xml",
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<LinearLayout xmlns:android="
+    "\"http://schemas.android.com/apk/res/android\"\n"
+    "  android:layout_width=\"match_parent\"\n"
+    "  android:layout_height=\"match_parent\"\n"
+    "  android:orientation=\"vertical\">\n"
+    "  <TextView android:layout_width=\"wrap_content\"\n"
+    "    android:layout_height=\"wrap_content\"\n"
+    "    android:text=\"Extra\" />\n"
+    "</LinearLayout>\n") == 0);
+  p = load_scratch(dir, &errors);
+  CHECK(p != NULL);
+  if (p != NULL) {
+    // activity_main is the content view (R.layout use); only the
+    // layout no Activity sets warns.
+    CHECK(diag_count(p, "CCB-P1013") == 1);
+    CHECK(diag_message_contains(p, "CCB-P1013",
+      "unused layout resource 'activity_extra'"));
+    CHECK(diag_count(p, "CCB-P1016") == 0);
+    CHECK(errors == 0);
+    an_project_free(p);
+  }
+  free(dir);
+}
+
+static void test_unused_drawables(void) {
+  char *dir = make_scratch(NULL, KT_MAIN,
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<LinearLayout xmlns:android="
+    "\"http://schemas.android.com/apk/res/android\"\n"
+    "  android:layout_width=\"match_parent\"\n"
+    "  android:layout_height=\"match_parent\"\n"
+    "  android:orientation=\"vertical\">\n"
+    "  <ImageView android:layout_width=\"wrap_content\"\n"
+    "    android:layout_height=\"wrap_content\"\n"
+    "    android:src=\"@drawable/ic_logo\" />\n"
+    "  <TextView android:layout_width=\"wrap_content\"\n"
+    "    android:layout_height=\"wrap_content\"\n"
+    "    android:text=\"Title\" />\n"
+    "</LinearLayout>\n",
+    NULL, NULL);
+  long errors = -1;
+  an_analysis *p = NULL;
+  CHECK(dir != NULL);
+  CHECK(add_file(dir, "src/main/res/drawable/ic_logo.xml",
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<shape xmlns:android="
+    "\"http://schemas.android.com/apk/res/android\"\n"
+    "  android:shape=\"rectangle\" />\n") == 0);
+  CHECK(add_file(dir, "src/main/res/drawable/ic_stale.xml",
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<shape xmlns:android="
+    "\"http://schemas.android.com/apk/res/android\"\n"
+    "  android:shape=\"oval\" />\n") == 0);
+  // Content is never read: only the file name defines a drawable.
+  // The ".9.png" suffix strips in full, so the name is ic_nine.
+  CHECK(add_file(dir, "src/main/res/drawable/ic_nine.9.png",
+    "fake") == 0);
+  p = load_scratch(dir, &errors);
+  CHECK(p != NULL);
+  if (p != NULL) {
+    // ic_logo is referenced from the layout; the other two warn.
+    CHECK(diag_count(p, "CCB-P1013") == 2);
+    CHECK(diag_message_contains(p, "CCB-P1013",
+      "unused drawable resource 'ic_stale'"));
+    CHECK(diag_message_contains(p, "CCB-P1013",
+      "unused drawable resource 'ic_nine'"));
+    CHECK(diag_count(p, "CCB-P1016") == 0);
+    CHECK(errors == 0);
+    an_project_free(p);
+  }
+  free(dir);
+}
+
+static const char *KT_MISSING_REFS =
+  "package com.example.app\n"
+  "\n"
+  "import android.app.Activity\n"
+  "import android.os.Bundle\n"
+  "\n"
+  "class MainActivity : Activity() {\n"
+  "  override fun onCreate(savedInstanceState: Bundle?) {\n"
+  "    super.onCreate(savedInstanceState)\n"
+  "    setContentView(R.layout.activity_main)\n"
+  "    val d = R.drawable.missing_icon\n"
+  "  }\n"
+  "}\n";
+
+static void test_unresolved_layout_drawable(void) {
+  char *dir = make_scratch(NULL, KT_MISSING_REFS,
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+    "<LinearLayout xmlns:android="
+    "\"http://schemas.android.com/apk/res/android\"\n"
+    "  android:layout_width=\"match_parent\"\n"
+    "  android:layout_height=\"match_parent\"\n"
+    "  android:orientation=\"vertical\">\n"
+    "  <ImageView android:layout_width=\"wrap_content\"\n"
+    "    android:layout_height=\"wrap_content\"\n"
+    "    android:src=\"@drawable/missing_icon\" />\n"
+    "  <include layout=\"@layout/missing_panel\"\n"
+    "    android:layout_width=\"wrap_content\"\n"
+    "    android:layout_height=\"wrap_content\" />\n"
+    "</LinearLayout>\n",
+    NULL, NULL);
+  long errors = -1;
+  an_analysis *p = NULL;
+  CHECK(dir != NULL);
+  p = load_scratch(dir, &errors);
+  CHECK(p != NULL);
+  if (p != NULL) {
+    // One unresolved @layout (from the include) and one
+    // unresolved @drawable (from Kotlin and the layout; deduped).
+    // activity_main itself resolves, so it never warns.
+    CHECK(diag_count(p, "CCB-P1016") == 2);
+    CHECK(diag_message_contains(p, "CCB-P1016",
+      "@layout/missing_panel"));
+    CHECK(diag_message_contains(p, "CCB-P1016",
+      "@drawable/missing_icon"));
+    CHECK(diag_count(p, "CCB-P1013") == 0);
+    CHECK(errors == 0);
+    an_project_free(p);
+  }
+  free(dir);
+}
+
 static void test_check_demo_fixture(void) {
   char *toml = fixture_toml_path();
   an_analysis *p = load_project(toml);
@@ -571,18 +750,21 @@ static void test_check_demo_fixture(void) {
   CHECK(p != NULL);
   if (p != NULL) {
     errors = an_project_diagnose(p);
-    // One warning of each kind, no errors, nothing else.
+    // One warning of each kind, no errors, nothing else. P1013
+    // fires three times: the stale string, layout, and drawable.
     CHECK(diag_count(p, "CCB-P1003") == 1);
     CHECK(diag_count(p, "CCB-P1004") == 1);
     CHECK(diag_count(p, "CCB-P1009") == 1);
     CHECK(diag_count(p, "CCB-P1006") == 1);
     CHECK(diag_count(p, "CCB-P1016") == 1);
-    CHECK(diag_count(p, "CCB-P1013") == 1);
+    CHECK(diag_count(p, "CCB-P1013") == 3);
     CHECK(diag_message_contains(p, "CCB-P1006", "Orphan"));
     CHECK(diag_message_contains(p, "CCB-P1013", "stale"));
+    CHECK(diag_message_contains(p, "CCB-P1013", "activity_stale"));
+    CHECK(diag_message_contains(p, "CCB-P1013", "ic_stale"));
     CHECK(diag_message_contains(p, "CCB-P1016", "@string/missing"));
     CHECK(errors == 0);
-    CHECK(p->diags.count == 6);
+    CHECK(p->diags.count == 8);
     an_project_free(p);
   }
   free(toml);
@@ -597,6 +779,9 @@ int main(void) {
   test_geometry_unresolved_size();
   test_unused_strings();
   test_unused_cap();
+  test_unused_layouts();
+  test_unused_drawables();
+  test_unresolved_layout_drawable();
   test_check_demo_fixture();
   TEST_MAIN_END();
 }

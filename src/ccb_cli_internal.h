@@ -60,6 +60,7 @@ typedef struct {
   int upgrade;
   int print_env;
   int aab;
+  int warnings_as_errors; // --warnings-as-errors (check only)
   const char *config_path;
   const char *variant;
   const char *graph_affected; // --affected INPUT: list tasks affected by it

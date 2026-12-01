@@ -19,7 +19,8 @@ kotlin = "src/main/kotlin"
 # this project reports exactly one warning of each kind:
 # P1003 (overlap), P1004 (off-screen), P1009 (clip),
 # P1006 (dead screen), P1016 (unresolved @string), P1013 (unused
-# string). See docs/check.md.
+# string, unused layout, unused drawable — three P1013s). See
+# docs/check.md.
 [preview]
 layout = "src/main/res/layout"
 resources = "src/main/res/values"

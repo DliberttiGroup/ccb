@@ -194,17 +194,24 @@ int ccb_cmd_check(ccb_args *a) {
   // Project warnings (Phase B): the analysis runs on the static
   // project model only, so it needs no toolchain and runs before
   // SDK resolution — warnings print even when the toolchain is
-  // missing. Errors fail (exit 1); warnings do not. A project
-  // with no usable [preview] section is not applicable, not a
-  // failure, and stays silent.
+  // missing. Errors fail (exit 1); warnings do not, unless
+  // --warnings-as-errors is set (strict CI: any warning fails).
+  // A project with no usable [preview] section is not applicable,
+  // not a failure, and stays silent.
   an_analysis *analysis = NULL;
   long analysis_errors = 0;
+  long analysis_warnings = 0;
   if (an_preview_applicable(cfg)) {
     ccb_diag_list adl;
     ccb_diag_list_init(&adl);
     if (ccb_analyze_project(cfg, &adl, &analysis) == CCB_OK &&
         analysis != NULL) {
       analysis_errors = an_project_diagnose(analysis);
+      // Every diagnostic is an error (P1005/P1008) or a warning;
+      // the count after diagnose is final (nothing appends to the
+      // analysis list later in this command).
+      analysis_warnings =
+        (long)analysis->diags.count - analysis_errors;
     } else {
       ccb_diag_list_free(&adl);
     }
@@ -264,7 +271,8 @@ int ccb_cmd_check(ccb_args *a) {
     ccb_str_append_c(&s, '{');
     int first = 1;
     ccb_json_field_str(&s, &first, "event", "check");
-    ccb_json_field_bool(&s, &first, "ok", analysis_errors == 0);
+    ccb_json_field_bool(&s, &first, "ok", analysis_errors == 0 &&
+      !(a->warnings_as_errors && analysis_warnings > 0));
     ccb_json_field_str(&s, &first, "project", cfg->name);
     ccb_json_field_str(&s, &first, "package", cfg->package);
     ccb_json_field_str(&s, &first, "variant", cfg->variant);
@@ -467,7 +475,8 @@ int ccb_cmd_check(ccb_args *a) {
   ccb_config_free(cfg);
   ccb_diag_list_free(&diags);
   ccb_maven_result_free(&mv);
-  return analysis_errors > 0 ? 1 : 0;
+  return analysis_errors > 0 ||
+      (a->warnings_as_errors && analysis_warnings > 0) ? 1 : 0;
 }
 
 int ccb_cmd_build(ccb_args *a) {
