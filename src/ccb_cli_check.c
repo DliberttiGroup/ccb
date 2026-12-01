@@ -270,6 +270,13 @@ int ccb_cmd_check(ccb_args *a) {
     ccb_json_field_str(&s, &first, "variant", cfg->variant);
     ccb_json_field_str(&s, &first, "sdk", sdk->sdk_home);
     ccb_json_field_str(&s, &first, "build_tools", sdk->build_tools_version);
+    {
+      ccb_str pf;
+      ccb_str_init(&pf);
+      ccb_str_appendf(&pf, "android-%ld", sdk->platform_sdk);
+      ccb_json_field_str(&s, &first, "platform", pf.buf);
+      ccb_str_free(&pf);
+    }
     ccb_json_field_str(&s, &first, "aapt2", sdk->aapt2);
     ccb_json_field_str(&s, &first, "aapt2_source",
       sdk->aapt2_source == NULL ? "default" : sdk->aapt2_source);
@@ -368,12 +375,16 @@ int ccb_cmd_check(ccb_args *a) {
     }
   } else {
     printf("ok: %s (%s, variant %s)\n", cfg->name, cfg->package, cfg->variant);
-    printf("  sdk: %s\n  build-tools: %s\n  aapt2: %s (%s)\n  zipalign: %s (%s)\n  kotlinc: %s\n  java: %d\n",
-      sdk->sdk_home, sdk->build_tools_version,
+    printf("  sdk: %s\n  build-tools: %s\n  platform: android-%ld\n  aapt2: %s (%s)\n  zipalign: %s (%s)\n  kotlinc: %s\n  java: %d\n",
+      sdk->sdk_home, sdk->build_tools_version, sdk->platform_sdk,
       sdk->aapt2, sdk->aapt2_source == NULL ? "default" : sdk->aapt2_source,
       sdk->zipalign, sdk->zipalign_source == NULL ? "default" : sdk->zipalign_source,
       sdk->kotlin_version[0] == '\0' ? "none" : sdk->kotlin_version,
       sdk->java_major);
+    if (sdk->platform_sdk != cfg->compile_sdk) {
+      printf("  note: compile_sdk %ld is not installed; using newest installed platform android-%ld\n",
+        cfg->compile_sdk, sdk->platform_sdk);
+    }
     if (cfg->has_ndk) {
       printf("  ndk: %s\n", sdk->ndk_home);
     }

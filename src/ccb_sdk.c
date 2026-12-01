@@ -7,6 +7,7 @@
 #include "ccb_json.h"
 #include "ccb_sdk.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -659,19 +660,88 @@ static void resolve_build_tools(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list
   resolve_build_tool(s, "zipalign", &s->zipalign, &s->zipalign_source, zipalign_override, diags);
 }
 
-// Platform android.jar for the configured compile_sdk.
-static void resolve_platform(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags) {
-  ccb_str plat;
-  ccb_str_init(&plat);
-  ccb_str_append(&plat, s->sdk_home);
-  ccb_str_append(&plat, "/platforms/android-");
-  ccb_str_appendf(&plat, "%ld", cfg->compile_sdk);
-  char *plat_dir = ccb_str_steal(&plat);
-  s->android_jar = ccb_path_join(plat_dir, "android.jar");
-  if (!ccb_path_exists(s->android_jar)) {
-    ccb_sdk_diagf(diags, "CCB-E2003", "platform android.jar not found", s->android_jar);
+// "<sdk_home>/platforms/android-<level>/android.jar" (owned).
+static char *platform_jar_path(const char *sdk_home, long level) {
+  ccb_str s;
+  ccb_str_init(&s);
+  ccb_str_appendf(&s, "%s/platforms/android-%ld/android.jar", sdk_home,
+    level);
+  return ccb_str_steal(&s);
+}
+
+// "android-<digits>" -> level; 0 when the name is not a platform dir.
+static long platform_dir_level(const char *name) {
+  const char *prefix = "android-";
+  size_t n = strlen(prefix);
+  if (strncmp(name, prefix, n) != 0) {
+    return 0;
   }
-  free(plat_dir);
+  const char *digits = name + n;
+  if (*digits == '\0') {
+    return 0;
+  }
+  char *end = NULL;
+  long level = strtol(digits, &end, 10);
+  if (*end != '\0' || level <= 0) {
+    return 0;
+  }
+  return level;
+}
+
+// Newest installed platform above min_level that ships android.jar,
+// or 0 when none exists. A newer platform compiles the same code:
+// its android.jar is a superset for javac/d8 purposes, and the jar
+// path is fingerprinted, so a later exact install invalidates the
+// cache. An older platform never satisfies a newer compile_sdk.
+static long newest_platform_above(const char *sdk_home, long min_level) {
+  char *dir = ccb_path_join(sdk_home, "platforms");
+  DIR *d = opendir(dir);
+  if (d == NULL) {
+    free(dir);
+    return 0;
+  }
+  long best = 0;
+  struct dirent *e = NULL;
+  while ((e = readdir(d)) != NULL) {
+    long level = platform_dir_level(e->d_name);
+    if (level <= min_level || level <= best) {
+      continue;
+    }
+    char *plat = ccb_path_join(dir, e->d_name);
+    char *jar = ccb_path_join(plat, "android.jar");
+    if (ccb_path_exists(jar)) {
+      best = level;
+    }
+    free(jar);
+    free(plat);
+  }
+  closedir(d);
+  free(dir);
+  return best;
+}
+
+// Platform android.jar for the configured compile_sdk. A machine
+// with only a newer platform (android-36 for a compile_sdk 35
+// project) still resolves: the newest installed platform above
+// compile_sdk is used and recorded in s->platform_sdk.
+static void resolve_platform(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags) {
+  s->android_jar = platform_jar_path(s->sdk_home, cfg->compile_sdk);
+  if (ccb_path_exists(s->android_jar)) {
+    s->platform_sdk = cfg->compile_sdk;
+    return;
+  }
+  free(s->android_jar);
+  s->android_jar = NULL;
+  long level = newest_platform_above(s->sdk_home, cfg->compile_sdk);
+  if (level == 0) {
+    char *want = platform_jar_path(s->sdk_home, cfg->compile_sdk);
+    ccb_sdk_diagf(diags, "CCB-E2003", "platform android.jar not found",
+      want);
+    free(want);
+    return;
+  }
+  s->android_jar = platform_jar_path(s->sdk_home, level);
+  s->platform_sdk = level;
 }
 
 // java major version, from the probe cache when the binary is

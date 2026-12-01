@@ -28,6 +28,10 @@ typedef struct {
   // release+minify builds need r8, so that is not a resolve error.
   char *r8_source;
   char *android_jar;
+  // API level of the android.jar actually resolved: compile_sdk when
+  // the exact platform is installed, else the newest installed
+  // platform above it (see resolve_platform). 0 when unset.
+  long platform_sdk;
   char *java;
   char *javac;
   int java_major;

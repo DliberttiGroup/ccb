@@ -36,6 +36,19 @@ resolution.
   `"diagnostics"` key at all: analysis is not applicable, not a
   failure.
 
+## Platform fallback
+
+`check` resolves `android.jar` for `compile_sdk` first. When that
+platform is not installed, it uses the newest installed platform
+above it (android-36 for a compile_sdk 35 project) and reports it:
+
+- Human mode: a `platform: android-36` line, plus a note naming the
+  missing compile_sdk.
+- `--json`: `"platform":"android-36"`.
+
+An older platform never satisfies a newer compile_sdk. No platform
+at or above compile_sdk fails with `CCB-E2003` (exit 3).
+
 ## Warnings
 
 Every warning is one diagnostic in the shared `ccb_diag_list` —

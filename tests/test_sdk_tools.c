@@ -216,6 +216,9 @@ int main(int argc, char **argv) {
       CHECK_STR_EQ(sdk->aapt2_source, "default");
       CHECK_STR_EQ(sdk->zipalign, B("sdk/build-tools/35.0.0/zipalign"));
       CHECK_STR_EQ(sdk->zipalign_source, "default");
+      CHECK_STR_EQ(sdk->android_jar,
+        B("sdk/platforms/android-35/android.jar"));
+      CHECK(sdk->platform_sdk == 35);
       ccb_sdk_free(sdk);
     }
     ccb_diag_list_free(&diags);
@@ -585,6 +588,49 @@ int main(int argc, char **argv) {
       ccb_str_free(&good);
       free(bin);
     }
+  }
+
+  // Platform fallback: with only android-36 installed, a compile_sdk
+  // 35 project still resolves, on the android-36 jar. An older-only
+  // platform never satisfies it, and no platform at all fails E2003.
+  {
+    write_config(NULL, NULL);
+    set_env("CCB_AAPT2", NULL);
+    set_env("CCB_ZIPALIGN", NULL);
+    CHECK(ccb_mkdir_p(B("sdk/platforms/android-36")) == CCB_OK);
+    write_text(B("sdk/platforms/android-36/android.jar"), "fake-jar");
+    remove(B("sdk/platforms/android-35/android.jar"));
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    ccb_sdk *sdk = NULL;
+    CHECK(resolve_proj(&sdk, &diags) == CCB_OK);
+    if (sdk != NULL) {
+      CHECK_STR_EQ(sdk->android_jar,
+        B("sdk/platforms/android-36/android.jar"));
+      CHECK(sdk->platform_sdk == 36);
+      ccb_sdk_free(sdk);
+    }
+    ccb_diag_list_free(&diags);
+    // Older-only: android-34 does not satisfy compile_sdk 35.
+    remove(B("sdk/platforms/android-36/android.jar"));
+    CHECK(ccb_mkdir_p(B("sdk/platforms/android-34")) == CCB_OK);
+    write_text(B("sdk/platforms/android-34/android.jar"), "fake-jar");
+    ccb_diag_list_init(&diags);
+    sdk = NULL;
+    CHECK(resolve_proj(&sdk, &diags) == CCB_ERR_TOOLCHAIN);
+    CHECK(sdk == NULL);
+    CHECK(diag_contains(&diags, "CCB-E2003",
+      B("sdk/platforms/android-35/android.jar")));
+    ccb_diag_list_free(&diags);
+    // No platform at all: same failure, naming the expected jar.
+    remove(B("sdk/platforms/android-34/android.jar"));
+    ccb_diag_list_init(&diags);
+    sdk = NULL;
+    CHECK(resolve_proj(&sdk, &diags) == CCB_ERR_TOOLCHAIN);
+    CHECK(sdk == NULL);
+    CHECK(has_code(&diags, "CCB-E2003"));
+    ccb_diag_list_free(&diags);
+    write_text(B("sdk/platforms/android-35/android.jar"), "fake-jar");
   }
 
   restore_env("JAVA_HOME", save_java);

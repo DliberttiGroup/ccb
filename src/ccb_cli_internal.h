@@ -31,6 +31,14 @@
 
 #define CCB_KOTLIN_VERSION "2.4.21"
 
+// Default SDK for `ccb init` scaffolds and `ccb version` output.
+// Single source of truth; the setup default (ccb_cli_setup_run.c)
+// carries its own copy until the setup path shares this header.
+#define CCB_DEFAULT_COMPILE_SDK 35
+
+// Config format written by `ccb init` and reported by `ccb version`.
+#define CCB_CONFIG_FORMAT 1
+
 #define CCB_KOTLIN_URL "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip"
 
 #define CCB_KOTLIN_SHA256 "7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd"
@@ -61,6 +69,7 @@ typedef struct {
   const char *trace;
   int kotlinc_daemon_on;
   int kotlinc_daemon_off;
+  int help;
 } ccb_args;
 
 typedef struct {

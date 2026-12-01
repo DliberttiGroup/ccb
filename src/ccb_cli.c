@@ -50,7 +50,23 @@ const char *CCB_USAGE =
   "  logcat                                    stream device logs\n"
   "  lsp [--trace FILE]                      logic-tree server\n"
   "                                            (JSON-RPC over stdio)\n"
-  "  version                                   print the version\n";
+  "  version                                   print the version\n"
+  "  help [command]                            print help for a command\n";
+
+const char *CCB_INIT_USAGE =
+  "usage: ccb init [dir] [--package PKG] [--name NAME]\n"
+  "\n"
+  "Scaffold a new project in dir (default: the current directory).\n"
+  "\n"
+  "  --package PKG  application id (default: com.example.hello)\n"
+  "  --name NAME    display name (default: hello)\n"
+  "  --json         print one init JSON object instead of created lines\n"
+  "\n"
+  "Defaults: min_sdk 26, target_sdk 35, compile_sdk 35.\n"
+  "The scaffold layout sets android:fitsSystemWindows=\"true\" on the\n"
+  "root view, so content does not draw under the status bar.\n"
+  "Existing files are left untouched; a directory with ccb.toml\n"
+  "already in it fails instead of overwriting.\n";
 
 void ccb_print_diags_human(ccb_diag_list *diags) {
   for (size_t i = 0; i < diags->count; i++) {
@@ -195,8 +211,10 @@ static void build_scaffold_texts(scaffold_texts *t, const char *package, const c
   ccb_str_append(&t->toml, name);
   ccb_str_append(&t->toml, "\"\npackage = \"");
   ccb_str_append(&t->toml, package);
-  ccb_str_append(&t->toml, "\"\nversion = \"1.0\"\nversion_code = 1\nmin_sdk = 26\n"
-    "target_sdk = 35\ncompile_sdk = 35\n\n[paths]\nmanifest = \"src/main/AndroidManifest.xml\"\n"
+  ccb_str_append(&t->toml, "\"\nversion = \"1.0\"\nversion_code = 1\nmin_sdk = 26\n");
+  ccb_str_appendf(&t->toml, "target_sdk = %d\ncompile_sdk = %d\n",
+    CCB_DEFAULT_COMPILE_SDK, CCB_DEFAULT_COMPILE_SDK);
+  ccb_str_append(&t->toml, "\n[paths]\nmanifest = \"src/main/AndroidManifest.xml\"\n"
     "res = \"src/main/res\"\nkotlin = \"src/main/kotlin\"\n");
   ccb_str_init(&t->manifest);
   ccb_str_append(&t->manifest, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
@@ -261,6 +279,7 @@ static int ccb_cmd_init(ccb_args *a) {
     "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
     "  android:layout_width=\"match_parent\"\n"
     "  android:layout_height=\"match_parent\"\n"
+    "  android:fitsSystemWindows=\"true\"\n"
     "  android:gravity=\"center\"\n"
     "  android:orientation=\"vertical\">\n"
     "  <TextView android:layout_width=\"wrap_content\"\n"
@@ -349,6 +368,7 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
     { "--aab", &a->aab },
     { "--kotlinc-daemon", &a->kotlinc_daemon_on },
     { "--no-kotlinc-daemon", &a->kotlinc_daemon_off },
+    { "--help", &a->help },
   };
   const struct {
     const char *flag;
@@ -450,15 +470,23 @@ static int ccb_cmd_lsp(ccb_args *a) {
 
 static int ccb_cmd_version(ccb_args *a) {
   if (a->json) {
-    printf("{\"event\":\"version\",\"version\":\"%s\"}\n", CCB_VERSION);
+    printf("{\"event\":\"version\",\"version\":\"%s\",\"config_format\":%d,"
+      "\"default_compile_sdk\":%d,\"kotlinc\":\"%s\"}\n", CCB_VERSION,
+      CCB_CONFIG_FORMAT, CCB_DEFAULT_COMPILE_SDK, CCB_KOTLIN_VERSION);
   } else {
     printf("ccb %s\n", CCB_VERSION);
+    printf("config format: ccb_version %d\n", CCB_CONFIG_FORMAT);
+    printf("default compile SDK: android-%d\n", CCB_DEFAULT_COMPILE_SDK);
+    printf("kotlinc: %s\n", CCB_KOTLIN_VERSION);
   }
   return 0;
 }
 
 static int ccb_cmd_help(ccb_args *a) {
-  (void)a;
+  if (a->positional != NULL && strcmp(a->positional, "init") == 0) {
+    fputs(CCB_INIT_USAGE, stdout);
+    return 0;
+  }
   fputs(CCB_USAGE, stdout);
   return 0;
 }
@@ -468,6 +496,14 @@ int ccb_cli_main(int argc, char **argv) {
   if (ccb_parse_args(argc, argv, &a) != 0) {
     fputs(CCB_USAGE, stderr);
     return 2;
+  }
+  if (a.help) {
+    if (a.command != NULL && strcmp(a.command, "init") == 0) {
+      fputs(CCB_INIT_USAGE, stdout);
+    } else {
+      fputs(CCB_USAGE, stdout);
+    }
+    return 0;
   }
   if (a.command == NULL) {
     fputs(CCB_USAGE, stderr);

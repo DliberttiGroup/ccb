@@ -33,7 +33,7 @@ meantime.
 ```sh
 cmake --preset dev
 cmake --build build
-./build/ccb version        # ccb 0.1.0
+./build/ccb version        # ccb 0.1.0 + config format, default SDK, kotlinc
 ```
 
 ## Quickstart
@@ -47,7 +47,10 @@ ccb install                # needs a connected device
 ```
 
 Without `--package` / `--name`, `init` scaffolds name `hello` and package
-`com.example.hello` regardless of the directory name. The same hello
+`com.example.hello` regardless of the directory name. The scaffold layout
+sets `android:fitsSystemWindows="true"` on the root view, so content does
+not draw under the status bar. `ccb init --help` (or `ccb help init`)
+prints the init options. The same hello
 project ships in the repo as [`examples/hello`](examples/hello) —
 `cd examples/hello && ccb build` builds it.
 
