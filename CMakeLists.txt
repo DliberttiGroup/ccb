@@ -108,6 +108,12 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # Runs `ccb apk` (human + JSON) on synthetic fixture APKs;
     # no SDK needed, fast.
     add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
+  elseif(test_name STREQUAL "test_watch_build")
+    # Spawns `ccb watch` on a hello project, touches a layout file
+    # then a Kotlin file, and asserts each rebuild ran only its own
+    # tasks; needs the toolchain, so it skips when the SDK is missing.
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
   else()
     add_test(NAME ${test_name} COMMAND ${test_name})
   endif()
@@ -129,17 +135,17 @@ add_test(NAME fuzz_analyze_flow
 # Test labels: speed (fast/slow) + area. Every test gets exactly one of
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
-# fast counts: config 2, setup 2, pipeline 9, analyze 18, tui 1,
-# misc 7, graph 2, apk 1 (= 42).
-# slow counts: pipeline 5, dexcheck 1, daemon 1, maven 1, modules 1,
-# library 1, native 1, analyze 1 (= 12).
+# fast counts: config 2, setup 2, pipeline 10, analyze 18, tui 1,
+# misc 7, graph 2, apk 1 (= 43).
+# slow counts: pipeline 6, dexcheck 1, daemon 1, maven 1, modules 1,
+# library 1, native 1, analyze 1 (= 13).
 set_tests_properties(test_config test_toml
   PROPERTIES LABELS "fast;config")
 set_tests_properties(test_sdk_tools test_setup
   PROPERTIES LABELS "fast;setup")
 set_tests_properties(test_bundle test_cache test_cache_meta test_d8_heap
   test_manifest_merge test_pipeline_shared test_probes test_resns
-  test_resolved
+  test_resolved test_watch
   PROPERTIES LABELS "fast;pipeline")
 set_tests_properties(test_analyze_checks test_analyze_check
   test_analyze_correctness_a
@@ -156,7 +162,7 @@ set_tests_properties(test_graph test_sched PROPERTIES LABELS "fast;graph")
 set_tests_properties(test_tui PROPERTIES LABELS "fast;tui")
 set_tests_properties(test_apk PROPERTIES LABELS "fast;apk")
 set_tests_properties(test_aab test_dex_contents test_r8_minify
-  test_cache_outputs test_cache_regression
+  test_cache_outputs test_cache_regression test_watch_build
   PROPERTIES LABELS "slow;pipeline")
 set_tests_properties(test_dexcheck PROPERTIES LABELS "slow;dexcheck")
 set_tests_properties(test_kotlinc_daemon PROPERTIES LABELS "slow;daemon")

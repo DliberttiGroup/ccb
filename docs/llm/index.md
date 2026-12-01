@@ -28,10 +28,11 @@
 | [library.md](library.md) | 独立库项目：`[library]`、路径/Maven 消费、资源命名空间、`check` 报告 |
 | [maven.md](maven.md) | 远程 Maven 依赖、缓存、锁文件 |
 | [device-setup.md](device-setup.md) | 通过无线调试连接设备 |
+| [watch.md](watch.md) | `ccb watch`：按保存重建 |
 
 ## 事实的归属
 
-每个事实只有一个归属。工具链 → [setup.md](setup.md)。安装工具 → [setup-tools.md](setup-tools.md)。构建命令 → [README](../../README.md)。流水线 → [build.md](build.md)。Daemon → [build-daemon.md](build-daemon.md)。发布二进制 → [build-release.md](build-release.md)。测试数量 → [build-tests.md](build-tests.md)。APK 检查 → [apk.md](apk.md)。错误代码含义与退出码 → [diagnostics.md](diagnostics.md)。实测数字 → [build.md](build.md)。
+每个事实只有一个归属。工具链 → [setup.md](setup.md)。安装工具 → [setup-tools.md](setup-tools.md)。构建命令 → [README](../../README.md)。流水线 → [build.md](build.md)。Daemon → [build-daemon.md](build-daemon.md)。发布二进制 → [build-release.md](build-release.md)。测试数量 → [build-tests.md](build-tests.md)。APK 检查 → [apk.md](apk.md)。错误代码含义与退出码 → [diagnostics.md](diagnostics.md)。实测数字 → [build.md](build.md)。按保存重建 → [watch.md](watch.md)。
 
 ## 标签
 
@@ -106,3 +107,4 @@
 | `*ccb-json-commands*` | json-protocol.md | 其他命令 |
 | `*ccb-json-explain*` | json-protocol.md | --explain 与 --dry-run |
 | `*ccb-mcp*` | mcp.md | 面向 LLM 的 MCP 服务器 |
+| `*ccb-watch*` | watch.md | `ccb watch` 按保存重建 |

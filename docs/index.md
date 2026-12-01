@@ -36,6 +36,7 @@ Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
 | [maven-troubleshooting.md](maven-troubleshooting.md) | Maven troubleshooting by diagnostic code |
 | [tui.md](tui.md) | Terminal UI library: cells, diffing, input, terminal |
 | [device-setup.md](device-setup.md) | Connecting a device over wireless debugging |
+| [watch.md](watch.md) | `ccb watch`: rebuild on save |
 
 ## Where facts live
 
@@ -49,7 +50,8 @@ APK inspection → [apk.md](apk.md). Error-code meanings and exit codes →
 Maven resolution → [maven-resolve.md](maven-resolve.md). Maven cache and
 lockfile → [maven-cache.md](maven-cache.md). Maven troubleshooting →
 [maven-troubleshooting.md](maven-troubleshooting.md). MCP server →
-[mcp.md](mcp.md).
+[mcp.md](mcp.md). Rebuild on save →
+[watch.md](watch.md).
 
 ## Tags
 
@@ -147,3 +149,4 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-tui-resize*` | tui.md | Resize and signals |
 | `*ccb-tui-limits*` | tui.md | What it does not do |
 | `*ccb-tui-tests*` | tui.md | Tests |
+| `*ccb-watch*` | watch.md | `ccb watch` rebuild on save |

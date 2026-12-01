@@ -54,6 +54,9 @@ const char *CCB_USAGE =
   "                                            (JSON-RPC over stdio)\n"
   "  mcp                                       MCP server for LLMs\n"
   "                                            (JSON-RPC over stdio)\n"
+  "  watch                                     rebuild on save: watch the\n"
+  "                                            build inputs and rebuild the\n"
+  "                                            affected tasks on change\n"
   "  version                                   print the version\n"
   "  help [command]                            print help for a command\n";
 
@@ -567,6 +570,7 @@ int ccb_cli_main(int argc, char **argv) {
     { "logcat", ccb_cmd_logcat },
     { "lsp", ccb_cmd_lsp },
     { "mcp", ccb_cmd_mcp },
+    { "watch", ccb_cmd_watch },
     { "version", ccb_cmd_version },
     { "help", ccb_cmd_help },
   };
