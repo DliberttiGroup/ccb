@@ -7,13 +7,13 @@
 先构建 CCB（[README](../../README.md#install-from-source)）。然后：
 
 ```
-ctest --test-dir build -L fast     # quick gate: 40 tests, ~16s quiet
-                                   # (~45s when the VM is busy)
+ctest --test-dir build -L fast     # quick gate: 41 tests, ~33s
+                                   # (longer when the VM is busy)
 ctest --test-dir build -L <area>   # one area: config, setup, pipeline,
                                    # analyze, misc, dexcheck, daemon,
                                    # maven, modules, library
 ctest --test-dir build -LE slow    # same as -L fast
-ctest --test-dir build             # full suite: 52 tests; runs in CI
+ctest --test-dir build             # full suite: 53 tests; runs in CI
 ```
 
 每个测试有两个标签：速度（`fast` / `slow`）和领域。Fast 表示没有真实的 Android 构建，每个只需数秒。Slow 表示一次真实的 `ccb build` 或一次超时等待。每次改动后，运行 fast 加受影响的领域。推送之前，完整套件在 GitHub Actions（`.github/workflows/ci.yml`，plain + sanitizer 两个 job）中运行——不要在虚拟机上运行它。

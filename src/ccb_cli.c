@@ -50,6 +50,8 @@ const char *CCB_USAGE =
   "  logcat                                    stream device logs\n"
   "  lsp [--trace FILE]                      logic-tree server\n"
   "                                            (JSON-RPC over stdio)\n"
+  "  mcp                                       MCP server for LLMs\n"
+  "                                            (JSON-RPC over stdio)\n"
   "  version                                   print the version\n"
   "  help [command]                            print help for a command\n";
 
@@ -468,6 +470,42 @@ static int ccb_cmd_lsp(ccb_args *a) {
   return rc;
 }
 
+// `ccb mcp`: run the MCP server on stdio for the project found by
+// upward search. Exit 0 on shutdown+exit, 1 on exit/EOF without
+// shutdown, 2 on usage/config errors (no ccb.toml, unreadable
+// config).
+static int ccb_cmd_mcp(ccb_args *a) {
+  char cwd[4096];
+  char *path = NULL;
+  char *err = NULL;
+  ccb_mcp_server *s = NULL;
+  int rc = 0;
+  if (a->positional != NULL) {
+    fprintf(stderr, "error: mcp takes no arguments\n");
+    return 2;
+  }
+  if (getcwd(cwd, sizeof(cwd)) == NULL) {
+    fprintf(stderr, "error: cannot determine working directory\n");
+    return 2;
+  }
+  if (ccb_config_discover(cwd, a->config_path, &path) != CCB_OK) {
+    fprintf(stderr,
+      "error: no ccb.toml found in this directory or any parent\n");
+    return 2;
+  }
+  s = ccb_mcp_open(path, &err);
+  free(path);
+  if (s == NULL) {
+    fprintf(stderr, "error: %s\n",
+      err != NULL ? err : "cannot start mcp server");
+    free(err);
+    return 2;
+  }
+  rc = ccb_mcp_run(s, STDIN_FILENO, STDOUT_FILENO);
+  ccb_mcp_close(s);
+  return rc;
+}
+
 static int ccb_cmd_version(ccb_args *a) {
   if (a->json) {
     printf("{\"event\":\"version\",\"version\":\"%s\",\"config_format\":%d,"
@@ -525,6 +563,7 @@ int ccb_cli_main(int argc, char **argv) {
     { "run", ccb_cmd_run },
     { "logcat", ccb_cmd_logcat },
     { "lsp", ccb_cmd_lsp },
+    { "mcp", ccb_cmd_mcp },
     { "version", ccb_cmd_version },
     { "help", ccb_cmd_help },
   };

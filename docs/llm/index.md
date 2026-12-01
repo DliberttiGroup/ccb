@@ -22,6 +22,7 @@
 | [diagnostics.md](diagnostics.md) | 每个 `CCB-E` / `CCB-P` 代码与退出码 |
 | [check.md](check.md) | `ccb check`：配置 + 工具链校验与项目告警 |
 | [json-protocol.md](json-protocol.md) | `--json` 输出、`--explain`、`--dry-run` |
+| [mcp.md](mcp.md) | `ccb mcp`：面向 LLM 的 MCP 服务器（stdio 上的 JSON-RPC） |
 | [modules.md](modules.md) | `ccb.toml` 中的库模块 |
 | [library.md](library.md) | 独立库项目：`[library]`、路径/Maven 消费、资源命名空间、`check` 报告 |
 | [maven.md](maven.md) | 远程 Maven 依赖、缓存、锁文件 |
@@ -102,3 +103,4 @@
 | `*ccb-json-diagnostics*` | json-protocol.md | 诊断 |
 | `*ccb-json-commands*` | json-protocol.md | 其他命令 |
 | `*ccb-json-explain*` | json-protocol.md | --explain 与 --dry-run |
+| `*ccb-mcp*` | mcp.md | 面向 LLM 的 MCP 服务器 |

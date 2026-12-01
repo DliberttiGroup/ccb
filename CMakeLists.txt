@@ -99,6 +99,11 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # Runs `ccb check` (human + JSON) on three fixture projects;
     # needs the toolchain, so it skips when the SDK is missing.
     add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
+  elseif(test_name STREQUAL "test_mcp")
+    # Drives `ccb mcp` over a socketpair; the build tool's dry-run
+    # and explain calls spawn a child `ccb build`, so they skip
+    # without a toolchain.
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
   else()
     add_test(NAME ${test_name} COMMAND ${test_name})
   endif()
@@ -120,8 +125,8 @@ add_test(NAME fuzz_analyze_flow
 # Test labels: speed (fast/slow) + area. Every test gets exactly one of
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
-# fast counts: config 2, setup 2, pipeline 9, analyze 17, tui 1,
-# misc 7, graph 2 (= 40).
+# fast counts: config 2, setup 2, pipeline 9, analyze 18, tui 1,
+# misc 7, graph 2 (= 41).
 # slow counts: pipeline 5, dexcheck 1, daemon 1, maven 1, modules 1,
 # library 1, native 1, analyze 1 (= 12).
 set_tests_properties(test_config test_toml
@@ -138,7 +143,7 @@ set_tests_properties(test_analyze_checks test_analyze_check
   test_analyze_flow test_analyze_handlers test_analyze_lsp
   test_analyze_phase2 test_analyze_project test_analyze_resources
   test_analyze_slices23 test_analyze_trace test_analyze_tree
-  test_analyze_watch fuzz_analyze_flow
+  test_analyze_watch test_mcp fuzz_analyze_flow
   PROPERTIES LABELS "fast;analyze")
 set_tests_properties(test_hash test_json test_proc test_str test_zip test_repro
   test_init_gaps

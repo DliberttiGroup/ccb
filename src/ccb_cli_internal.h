@@ -23,6 +23,7 @@
 #include "ccb_pipeline_graph.h"
 #include "ccb_zip.h"
 #include "ccb_lsp.h"
+#include "ccb_mcp.h"
 #include "ccb_cli.h"
 #include <unistd.h>
 #include <sys/stat.h>

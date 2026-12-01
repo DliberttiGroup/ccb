@@ -26,6 +26,7 @@ Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
 | [diagnostics.md](diagnostics.md) | Every `CCB-E` / `CCB-P` code and exit code |
 | [check.md](check.md) | `ccb check`: config + toolchain validation and project warnings |
 | [json-protocol.md](json-protocol.md) | `--json` output, `--explain`, `--dry-run` |
+| [mcp.md](mcp.md) | `ccb mcp`: MCP server for LLMs (JSON-RPC over stdio) |
 | [modules.md](modules.md) | Library modules in `ccb.toml` |
 | [library.md](library.md) | Standalone library projects: `[library]`, path/Maven consumption, resource namespacing, `check` report |
 | [maven.md](maven.md) | Remote Maven dependencies: declare, plugins, repos, packaging |
@@ -45,7 +46,8 @@ Release binary → [build-release.md](build-release.md). Test counts →
 [diagnostics.md](diagnostics.md). Measured numbers → [build.md](build.md).
 Maven resolution → [maven-resolve.md](maven-resolve.md). Maven cache and
 lockfile → [maven-cache.md](maven-cache.md). Maven troubleshooting →
-[maven-troubleshooting.md](maven-troubleshooting.md).
+[maven-troubleshooting.md](maven-troubleshooting.md). MCP server →
+[mcp.md](mcp.md).
 
 ## Tags
 
@@ -132,6 +134,7 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-json-diagnostics*` | json-protocol.md | Diagnostics |
 | `*ccb-json-commands*` | json-protocol.md | Other commands |
 | `*ccb-json-explain*` | json-protocol.md | --explain and --dry-run |
+| `*ccb-mcp*` | mcp.md | MCP server for LLMs |
 | `*ccb-tui*` | tui.md | Terminal UI library |
 | `*ccb-tui-model*` | tui.md | Frame model |
 | `*ccb-tui-modules*` | tui.md | Modules |
