@@ -846,11 +846,13 @@ not met and stays open work.
 - Process management: `posix_spawn` (or `fork`/`exec` with careful fd
   hygiene). No `system()` calls. Every spawned tool's argv, cwd, and
   environment must be constructible in `--dry-run` output.
-- No threads in the pipeline itself: it runs sequentially; the
-  parallel task executor (`ccb_sched`, Step 8) exists as opt-in
-  API only and no build path calls it yet, because real steps
-  still share one log, one diag list, one cache, and one pipe.
-  Parallelism of real builds is a later step's work, not a v1
+- No threads in the pipeline itself by default: it runs
+  sequentially; the parallel task executor (`ccb_sched`, Step 8)
+  runs real builds behind the `CCB_PARALLEL_MODULES=1` opt-in
+  (stage 6), with workers = module count. Module tasks own their
+  outputs outright; the shared log and diag list are
+  mutex-guarded, and the kotlinc daemon stays off for parallel
+  builds. Parallelism of real builds by default is not a v1
   requirement.
 - Test strategy:
   - Unit tests for the TOML parser, path resolution, hashing, ZIP

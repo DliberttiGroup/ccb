@@ -705,14 +705,21 @@ static ccb_status ccb_run_task(ccb_graph *g, void *ctx, ccb_log *log,
   // task's own run; clear any reason an earlier task left behind
   // so a skip without its own reason reports none, not a stale one.
   if (log != NULL) {
-    log->last_cache_reason = NULL;
+    ccb_log_clear_cache_reason(log);
   }
   size_t diag_before = diags != NULL ? diags->count : 0;
+  // Diags pushed during the run are stamped with this task (stage
+  // 6 (d)); clear it after, so driver-thread pushes stay unstamped.
+  ccb_diag_set_current_task(t->id);
   ccb_status rc = t->run != NULL ? t->run(ctx, t) : CCB_OK;
+  ccb_diag_set_current_task(NULL);
   t->duration_ms = ccb_graph_now_ms() - t0;
   if (rc == CCB_OK) {
     t->state = CCB_TASK_DONE;
-    if (t->skipped && log != NULL) {
+    // A run function that reports its own skip reason (stage 6
+    // (c)) keeps it; the stash is only the fallback for a run
+    // function that sets skipped without one.
+    if (t->skipped && t->skip_reason == NULL && log != NULL) {
       t->skip_reason = log->last_cache_reason;
     }
     ccb_log_task_done(log, t->id, t->duration_ms, t->skipped,

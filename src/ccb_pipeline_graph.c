@@ -11,7 +11,11 @@
 // ---------- thin wrappers over the existing step functions ----------
 
 // Run one step, marking the task skipped when the step's cache hit
-// bumped the pipe's skip counter.
+// bumped the pipe's skip counter, and recording the reason the step
+// itself logged (stage 6 (c)). The read happens here, on the
+// executor thread, right after the step returns: the step ran
+// alone (non-module tasks never overlap), so no concurrent task
+// can have overwritten the stash in between.
 static ccb_status ccb_run_step(void *ctx, ccb_task *t,
     ccb_status (*fn)(ccb_pipe *)) {
   ccb_pipe *p = ctx;
@@ -19,6 +23,7 @@ static ccb_status ccb_run_step(void *ctx, ccb_task *t,
   ccb_status rc = fn(p);
   if (rc == CCB_OK && p->steps_skipped > before) {
     t->skipped = 1;
+    t->skip_reason = p->log.last_cache_reason;
   }
   return rc;
 }
@@ -79,7 +84,12 @@ static ccb_status ccb_task_step(void *ctx, ccb_task *t) {
 // creates one task per configured module). The step returns its
 // task-owned artifact and cache delta; the driver holds them in the
 // pending list until the join (merge-manifest) merges them, so the
-// task body never touches the shared cache or AAR lists.
+// task body never touches the shared cache or AAR lists. The
+// result goes into the module's reserved pending slot (stage 6):
+// the task never appends to the shared list, so two module tasks
+// finishing at once cannot race on its grow — and the drain still
+// merges in config order. Run/skip comes from the task's own
+// report, not from a shared counter delta (stage 6 (c)).
 static ccb_status ccb_task_module(void *ctx, ccb_task *t) {
   ccb_pipe *p = ctx;
   const char *name = t->id + strlen("module-");
@@ -87,7 +97,6 @@ static ccb_status ccb_task_module(void *ctx, ccb_task *t) {
   if (m == NULL) {
     return CCB_ERR_CONFIG;
   }
-  int before = p->steps_skipped;
   ccb_str key;
   ccb_str_init(&key);
   ccb_str_appendf(&key, "module-%s", m->name);
@@ -95,17 +104,18 @@ static ccb_status ccb_task_module(void *ctx, ccb_task *t) {
   ccb_cache_delta delta;
   memset(&artifact, 0, sizeof(artifact));
   memset(&delta, 0, sizeof(delta));
+  ccb_mod_result res;
+  memset(&res, 0, sizeof(res));
   ccb_status rc = ccb_build_module_at(p, m, p->modules_dir, NULL,
-    key.buf, "module", 1, &artifact, &delta);
+    key.buf, "module", 1, &artifact, &delta, &res);
   ccb_str_free(&key);
   if (rc == CCB_OK) {
-    ccb_mod_pending_push(p, &artifact, &delta, 1);
+    ccb_mod_pending_set(p, m, &artifact, &delta, 1);
+    t->skipped = res.ran ? 0 : 1;
+    t->skip_reason = res.skip_reason;
   } else {
     ccb_mod_artifact_free(&artifact);
     ccb_cache_delta_free(&delta);
-  }
-  if (rc == CCB_OK && p->steps_skipped > before) {
-    t->skipped = 1;
   }
   return rc;
 }

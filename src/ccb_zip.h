@@ -11,6 +11,12 @@
 
 uint32_t ccb_zip_crc32(const void *data, size_t len);
 
+// Build the CRC table once, before any worker starts (stage 6
+// (e)): the lazy init inside ccb_zip_crc32 races when two module
+// tasks write their AARs at once. Idempotent; safe to call on
+// every build.
+void ccb_zip_crc32_init(void);
+
 // Raw DEFLATE (RFC 1951) decompression. in_len is the exact compressed
 // size; out must be exactly out_len bytes when the stream ends.
 ccb_status ccb_inflate(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_len);

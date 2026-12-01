@@ -32,14 +32,16 @@
 // sign step generates when absent, so it is not a declared input.
 //
 // What this does NOT do: it does not split ccb_pipe (the shared
-// context the step functions read — that is Phase 4), it does not
-// change any step's fingerprint or skip decision, and it does not
-// run anything in parallel: the pipeline driver still executes the
-// graph sequentially. The parallel executor (ccb_sched) exists and
-// is proven on synthetic graphs (Step 8, stages 1–5), but no build
-// path calls it yet — real steps still share one log, one diag
-// list, one cache, and one pipe, so parallel execution of real
-// build tasks stays off until per-task ownership of those exists.
+// context the step functions read — that is Phase 4), and it does
+// not change any step's fingerprint or skip decision. The pipeline
+// driver executes the graph sequentially by default; behind the
+// CCB_PARALLEL_MODULES=1 opt-in it runs the graph through the
+// parallel executor (ccb_sched), which is proven on synthetic
+// graphs (Step 8, stages 1–5) and on real builds (stage 6, the
+// sequential-vs-parallel equivalence test). Only module tasks can
+// overlap, and they own their outputs outright — see docs/graph.md,
+// Parallel execution — so the rest of the graph still runs one
+// task at a time.
 // Modules already fan out in the graph itself: one task per module
 // ("module-<name>", output "module-aar-<name>"), each depending on
 // deps + libraries and on its own upstream modules, with

@@ -5,6 +5,24 @@
 #include "ccb_json.h"
 #include "ccb_str.h"
 #include "ccb_diag.h"
+#include <pthread.h>
+
+// Guards ccb_diag_list_push: two module tasks failing at once push
+// onto the shared list, whose grow reallocates it (stage 6 (d)).
+// A process-wide lock is enough — pushes are rare next to compile
+// time — and it needs no lifecycle: static init, never destroyed.
+static pthread_mutex_t ccb_diag_mu = PTHREAD_MUTEX_INITIALIZER;
+
+// Task running on this thread (stage 6 (d), see the header).
+static _Thread_local const char *ccb_diag_task = NULL;
+
+void ccb_diag_set_current_task(const char *task_id) {
+  ccb_diag_task = task_id;
+}
+
+const char *ccb_diag_current_task(void) {
+  return ccb_diag_task;
+}
 
 void ccb_diag_init(ccb_diag *d) {
   memset(d, 0, sizeof(*d));
@@ -133,11 +151,19 @@ void ccb_diag_list_free(ccb_diag_list *l) {
 }
 
 void ccb_diag_list_push(ccb_diag_list *l, ccb_diag *d) {
+  pthread_mutex_lock(&ccb_diag_mu);
   if (l->count == l->cap) {
     l->items = ccb_xgrow(l->items, &l->cap, sizeof(*l->items), 8);
   }
   l->items[l->count] = *d;
+  // Stamp from the running task (stage 6 (d)): a push-time stamp
+  // is the only correct one under concurrency — a post-run range
+  // stamp cannot tell two failing tasks' diags apart.
+  if (l->items[l->count].task_id == NULL && ccb_diag_task != NULL) {
+    l->items[l->count].task_id = ccb_xstrdup(ccb_diag_task);
+  }
   l->count++;
+  pthread_mutex_unlock(&ccb_diag_mu);
   memset(d, 0, sizeof(*d));
   d->line = -1;
   d->col = -1;

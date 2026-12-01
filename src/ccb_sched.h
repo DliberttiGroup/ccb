@@ -6,31 +6,26 @@
 // no priorities, no adaptive heuristics.
 //
 // The sequential executor (ccb_graph_execute) stays the correctness
-// reference and the default: the pipeline driver still calls it.
-// This executor is opt-in API only; no build path calls it yet, and
-// no CLI flag or config option enables parallel builds, because
-// real pipeline steps are not yet safe to run concurrently (see the
-// contract below). Stage 6 — parallel execution of real build
-// tasks — is NOT reached: it needs per-task diag/log/cache state
-// first, which is Step 11 work.
+// reference and the default: the pipeline driver calls it unless
+// CCB_PARALLEL_MODULES=1 opts in (stage 6 (f)). The driver runs the
+// graph through this executor with workers = module count (min 1);
+// module tasks are the only tasks that can overlap (the overlap
+// invariant, docs/graph.md), and they own every piece of state they
+// mutate, so the rest of the graph still runs one task at a time.
 //
 // Parallel-run contract for task run functions. A run function
 // executed by this scheduler must own every piece of state it
-// mutates: it must NOT write the shared ccb_log (not even
-// ccb_log_cache — the log's last_cache_reason stash is shared),
-// the shared ccb_diag_list, the shared ccb_cache, or the pipeline
-// pipe. It may read shared immutable state (config, resolved
-// toolchain) and write only its own outputs (its own work dir, its
-// own artifact struct, its own cache delta). The scheduler itself
-// serializes task lifecycle logging (task start/done/failed events)
-// under its mutex. Consequences, by design: in parallel mode a
-// skipped task's skip_reason is NULL (the sequential executor reads
-// it from the shared log stash, which has no per-task owner here),
-// and diagnostics a failed task adds are not stamped with its task
-// ID (stamping reads the shared list, which workers must not push
-// to concurrently) — the failing status is still returned, and
-// every task that never ran is marked CANCELLED with its state
-// visible in the summary.
+// mutates: it must NOT write the shared ccb_cache or the pipeline
+// pipe (its outputs go in its own artifact struct and cache
+// delta, merged by the driver at the join). The shared ccb_log and
+// ccb_diag_list are mutex-guarded, so a task may log and push diags
+// from a worker thread — but it must NOT rely on the log's
+// last_cache_reason stash, which is shared: a task that skips
+// reports its own reason in t->skip_reason (stage 6 (c)), and the
+// executor passes that to the task-done event. Diagnostics a task
+// pushes are stamped with its ID at push time, from the
+// thread-local current task (stage 6 (d)). A run function may read
+// shared immutable state (config, resolved toolchain).
 //
 // Failure semantics: the first failure wins (its status is
 // returned). WAITING and READY tasks are marked CANCELLED and never

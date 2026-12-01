@@ -45,7 +45,18 @@ typedef struct {
 void ccb_diag_list_init(ccb_diag_list *l);
 void ccb_diag_list_free(ccb_diag_list *l);
 // Moves ownership of *d into the list; the caller must not clear *d after.
+// A diagnostic pushed while a task runs (see below) is stamped
+// with that task's ID when it has none.
 void ccb_diag_list_push(ccb_diag_list *l, ccb_diag *d);
+// The task currently running on this thread, for diag stamping
+// (stage 6 (d)). Both executors set it around a task's run
+// function and clear it after, so a diagnostic pushed from inside
+// the run — from any worker thread — carries its task's ID. NULL
+// outside a task run (driver thread, validation): those diags stay
+// unstamped, and the sequential executor's range stamp still
+// covers them on failure.
+void ccb_diag_set_current_task(const char *task_id);
+const char *ccb_diag_current_task(void);
 void ccb_diag_list_emit_human(const ccb_diag_list *l, FILE *f);
 void ccb_diag_list_emit_json(const ccb_diag_list *l, FILE *f);
 

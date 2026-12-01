@@ -101,7 +101,9 @@ struct ccb_task {
   // Why the task skipped, when it did. Borrowed: either a string
   // literal or the log's last cache reason, both outliving the
   // task; never freed. NULL when the task ran or when its skip
-  // logged no reason. Set by the executor, not the run function.
+  // logged no reason. A run function that skips sets it itself
+  // from its own outcome (stage 6 (c)); the executor fills it
+  // from the log stash only when the run function left it NULL.
   const char *skip_reason;
 };
 

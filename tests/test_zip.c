@@ -13,6 +13,13 @@ int main(void) {
   CHECK(ccb_zip_crc32("", 0) == 0);
   CHECK(ccb_zip_crc32("123456789", 9) == 0xCBF43926u);
   CHECK(ccb_zip_crc32("hello", 5) == 0x3610A686u);
+  // One-time CRC init (stage 6 (e)): the driver pre-builds the
+  // table before workers start; the vectors still hold after it,
+  // and a second init is a no-op.
+  ccb_zip_crc32_init();
+  CHECK(ccb_zip_crc32("123456789", 9) == 0xCBF43926u);
+  ccb_zip_crc32_init();
+  CHECK(ccb_zip_crc32("hello", 5) == 0x3610A686u);
 
   // Inflate: stored block for "hello".
   {

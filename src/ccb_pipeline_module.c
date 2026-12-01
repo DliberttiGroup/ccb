@@ -130,13 +130,16 @@ static int ccb_mod_fp_dep(ccb_pipe *p, ccb_fp_builder *b, ccb_module *d) {
 // classes are hashed only when present: in dry-run on a fresh tree
 // they do not exist yet, and their absence must not fail planning (a
 // missing jar still fails the build at dex time with a clear error).
+// The hashed files also land in the task-owned delta (stage 6),
+// not in the shared cache: the driver merges them at the join.
 // Sets *fp_out (owned, NULL on failure) and *old_out (borrowed cache
 // fingerprint, NULL on failure). Returns 0 on success, -1 when an
 // input cannot be read.
 static int ccb_mod_fingerprint(ccb_pipe *p, ccb_module *m, char **fp_out,
-    const char **old_out, const char *key) {
+    const char **old_out, const char *key, ccb_cache_delta *delta) {
   ccb_fp_builder b;
   memset(&b, 0, sizeof(b));
+  b.file_delta = delta;
   ccb_fp_add_aapt2_tools(p, &b);
   ccb_fp_add_kotlin_tools(p, &b);
   int failed = 0;
@@ -451,7 +454,6 @@ static ccb_status ccb_mod_run(ccb_mod_ctx *c, const char *fp,
   if (!p->opts->dry_run) {
     ccb_cache_delta_set_step(delta, key, fp);
   }
-  p->steps_run++;
   return CCB_OK;
 }
 
@@ -465,7 +467,8 @@ int ccb_mod_plan_init(ccb_pipe *p, ccb_module *m,
   ccb_mod_ctx_init_at(&plan->ctx, p, m,
     ccb_path_join(work_root, m->name), aar_path);
   const char *old = NULL;
-  if (ccb_mod_fingerprint(p, m, &plan->fp, &old, key) != 0) {
+  if (ccb_mod_fingerprint(p, m, &plan->fp, &old, key,
+      &plan->delta) != 0) {
     return -1;
   }
   plan->run = 1;
@@ -501,7 +504,8 @@ void ccb_mod_plan_free(ccb_mod_plan *plan) {
 ccb_status ccb_build_module_at(ccb_pipe *p, ccb_module *m,
     const char *work_root, char *aar_path, const char *key,
     const char *kind, int do_register,
-    ccb_mod_artifact *artifact_out, ccb_cache_delta *delta_out) {
+    ccb_mod_artifact *artifact_out, ccb_cache_delta *delta_out,
+    ccb_mod_result *result_out) {
   if (do_register && ccb_mod_name_clash(p, m)) {
     return CCB_ERR_BUILD;
   }
@@ -512,6 +516,17 @@ ccb_status ccb_build_module_at(ccb_pipe *p, ccb_module *m,
     return CCB_ERR_BUILD;
   }
   ccb_status rc = CCB_OK;
+  // The outcome is the task's own report (stage 6 (c)): the
+  // driver aggregates the counters from it, so a skip here never
+  // touches the shared counters. The reason is the same literal
+  // the skip path logs, so the task summary and the log agree.
+  const char *reason = plan.run ? NULL :
+    (strcmp(kind, "library") == 0 ? "library inputs unchanged" :
+      "module inputs unchanged");
+  if (result_out != NULL) {
+    result_out->ran = plan.run;
+    result_out->skip_reason = reason;
+  }
   if (p->opts->explain) {
     printf("%s %s: %s\n", kind, m->name,
       plan.run ? "run (inputs changed)" : "skip (inputs unchanged)");
@@ -520,9 +535,8 @@ ccb_status ccb_build_module_at(ccb_pipe *p, ccb_module *m,
       rc = CCB_ERR_BUILD;
     }
   } else {
-    p->steps_skipped++;
     ccb_log_cache(&p->log, strcmp(kind, "library") == 0 ? "libraries" : "modules",
-      1, strcmp(kind, "library") == 0 ? "library inputs unchanged" : "module inputs unchanged");
+      1, reason);
   }
   if (rc == CCB_OK) {
     if (do_register && artifact_out != NULL) {

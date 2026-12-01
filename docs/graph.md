@@ -187,18 +187,23 @@ another task fails runs to completion (no preemption). The
 scheduler object (`ccb_sched_create` / `ccb_sched_cancel` /
 `ccb_sched_run`) also lets another thread cancel a running build.
 `workers == 0` is CCB-E1016. There is no work stealing, no
-distributed scheduling, no priorities, and no CLI flag or config
-option: parallel execution of real builds is OFF, and no build
-path calls the parallel executor yet.
+distributed scheduling, no priorities, and no `--jobs` flag: the
+opt-in is the `CCB_PARALLEL_MODULES=1` environment variable, read
+by the driver (`ccb_pipeline_build`). With it set, the driver runs
+the graph through the parallel executor with workers = module
+count (min 1); without it, or in dry-run / explain mode, or with
+the kotlinc daemon on, the sequential executor runs instead.
 
-That last point is deliberate, not an oversight. A run function
-executed in parallel must own every piece of state it mutates; it
-must not write the shared `ccb_log` (not even `ccb_log_cache` —
-the log's `last_cache_reason` stash is shared), the shared
-`ccb_diag_list`, the shared `ccb_cache`, or the pipeline pipe.
-Real pipeline steps still share all four, so they are not safe to
-run concurrently. What is closed instead, so a later step can
-wire real tasks in:
+A run function executed in parallel must own every piece of
+state it mutates; it must not write the shared `ccb_cache` or the
+pipeline pipe. The shared `ccb_log` and `ccb_diag_list` are
+mutex-guarded, so a task may log and push diags from a worker
+thread — but it must not rely on the log's `last_cache_reason`
+stash, which is shared: a task that skips reports its own reason
+in `t->skip_reason`, and diags a task pushes are stamped with its
+ID at push time, from the thread-local current task. Module tasks
+own their outputs outright (below); every other task runs alone
+by the overlap invariant, so it never overlaps anything.
 
 - Per-task artifact ownership: a module build fills a
   task-owned `ccb_mod_artifact` (AAR path, classes jar, manifest
@@ -207,9 +212,10 @@ wire real tasks in:
   `ccb_mod_register_artifact`, in topological order, from the
   single driver thread, at the join (`merge-manifest`).
 - Single-writer cache publication: a completed task records its
-  step fingerprint in a task-owned `ccb_cache_delta`; the driver
-  merges it into the shared cache at the join after the task
-  succeeds, and a failed task's delta is discarded with the task,
+  step fingerprint and its fingerprint's file hashes in a
+  task-owned `ccb_cache_delta`; the driver merges it into the
+  shared cache at the join after the task succeeds, and a failed
+  task's delta is discarded with the task,
   so a failed step never publishes a cache entry. When no join
   runs — a failed build, or a library graph — the driver merges
   pending deltas after execution instead, so a retry still resumes
@@ -219,6 +225,15 @@ wire real tasks in:
   changed (`cache_dirty` — a no-op build leaves the file
   untouched). A failed build still saves the completed steps'
   deltas, so a retry resumes them.
+- Per-task results: a module build reports run/skip and its reason
+  itself (`ccb_mod_result`); the driver aggregates `steps_run` /
+  `steps_skipped` from the reports, and holds each result in its
+  own reserved pending slot, so concurrent tasks never share a
+  write — and the drain still merges in topological order, no
+  matter which task finished first.
+- One-time zip CRC init: the driver builds the CRC table once
+  (`ccb_zip_crc32_init`), before either executor runs, so
+  concurrent AAR writes never race on the lazy init.
 - Per-module graph tasks (above): the fan-out unit exists in the
   graph, with per-module dependency edges and per-task outputs.
 
@@ -230,42 +245,37 @@ spawns), stage 2 (two independent tasks provably concurrent),
 stage 3 (dependency gating, failure propagation at 1 and 4
 workers), stage 4 (cancellation mid-run and before run, 64-task
 stress at 4 workers), stage 5 (cache deltas: invisible until
-merged, later merge wins, failed delta discarded). Stage 6 —
-parallel execution of real build tasks, with sequential-vs-parallel
-byte-identical APK equivalence — is NOT reached: (a) and (b) below
-have landed (scoped module classpath and fingerprint, driver-owned
-merge at the join), but (c)–(f) are still missing, so per-task
-diag/log/cache/pipe state is not complete yet. Two known
-parallel-mode limits follow from the shared state above: a skipped
-task's `skip_reason` is `null` (the sequential executor reads it
-from the shared log stash), and diagnostics a failed task adds are
-not stamped with its task ID.
+merged, later merge wins, failed delta discarded; file hashes
+ride the same delta). Stage 6 — parallel execution of real build
+tasks — is reached: (a)–(f) all landed, and
+`tests/test_modules.c` proves the sequential-vs-parallel
+byte-identical APK equivalence. A skipped task's `skip_reason` is
+its own report, and a failed task's diagnostics carry its task ID
+(`tests/test_sched.c`, stage 6 (c)–(d)).
 
-### Stage 6 audit: what exactly is missing
+### Stage 6: the audit, closed
 
 The module-task path (the only path that can overlap — see the
-invariant below) was audited instead of wiring parallel
-execution in, and the audit stopped there: the missing work is a
-full step on its own, and a rushed parallel executor would trade a
+invariant below) was audited before parallel execution was wired
+in, and the audit stopped there: the missing work was a full step
+on its own, and a rushed parallel executor would have traded a
 measured scaling record for an unproven one. Every item below was
-read in the tree as audited.
+read in the tree as audited, then closed by the stage 6 (c)–(f)
+step.
 
-**Verdict: STOP.** Stage 6 is not reached. No parallel
-execution of real builds is wired in, and no `--jobs` flag
-exists: the scheduler (`src/ccb_sched.{h,c}`) stays unused by
-any build path, and the sequential executor remains the only
-way a real build runs. What is missing is (c)–(f) in
-"What remains for stage 6" below, in that order — (a) and (b)
-have landed (scoped module classpath and fingerprint,
-task-owned delta and artifact merged at the join); what is left
-is per-task diag/log/cache/pipe state (driver-aggregated
-run/skip counts, per-task log and diag lists, one-time zip CRC
-init), then the driver opt-in, then the
-sequential-vs-parallel byte-identical APK equivalence test
-against an independent-modules fixture (the scaling
-matrix chains its modules, so it cannot exercise concurrency).
-Until (a)–(f) land and that equivalence test passes, parallel
-module builds must not be enabled, by flag or by default.
+**Verdict: reached.** Stage 6 landed (c)–(f) in order, on top of
+(a) and (b): per-task run/skip reports with driver-aggregated
+counters, mutex-guarded shared log and diag list with push-time
+task stamping, one-time zip CRC init, and the driver opt-in
+(`CCB_PARALLEL_MODULES=1`) with the sequential-vs-parallel
+byte-identical APK equivalence test against an independent-modules
+fixture (`tests/test_modules.c`: `extra` declared first, `extra`
+and `base` independent — the scaling matrix chains its modules,
+so it cannot exercise concurrency). The scheduler
+(`src/ccb_sched.{h,c}`) now runs real builds behind that opt-in;
+the sequential executor stays the default and the correctness
+reference. No `--jobs` flag exists. The kotlinc daemon stays off
+for parallel builds: it needs its own concurrency audit first.
 
 **The overlap invariant.** In the app graph, every non-module
 task depends (transitively) on the previous non-module task in
@@ -284,40 +294,45 @@ why the test exists.
 
 **Shared state a module task touches** (all of it written from
 inside `ccb_task_module` → `ccb_build_module_at`,
-`src/ccb_pipeline_module.c`, on the executor's thread):
+`src/ccb_pipeline_module.c`, on the executor's thread) — and how
+each item is closed:
 
 1. `ccb_log`: `ccb_log_cache` on the skip path, `ccb_log_phase_*`
    / `ccb_log_tool_output` via `ccb_run_tool` /
-   `ccb_run_kotlinc`, warnings and info — all write the shared
-   `last_cache_reason` stash and stdout/stderr with no locking
-   (`src/ccb_log.c`).
+   `ccb_run_kotlinc`, warnings and info — all guarded by one
+   process-wide log mutex (`src/ccb_log.c`), one lock per event,
+   so each event lands whole. The `last_cache_reason` stash is
+   written under the same lock and read only for a task that ran
+   alone; module tasks report their own skip reason instead.
 2. `ccb_diag_list`: `ccb_pipe_diag` / `ccb_tool_diag` /
    `ccb_run_tool` failure path push onto the shared list, whose
-   `ccb_diag_list_push` reallocs it (`src/ccb_diag.c`, no mutex).
+   `ccb_diag_list_push` reallocs it under a process-wide mutex
+   (`src/ccb_diag.c`) and stamps the diag with the running task's
+   ID at push time, from the thread-local current task.
 3. `ccb_cache`: the fingerprint reads it
-   (`ccb_cache_step_fp`, a linear scan) and writes the file map
-   (`ccb_cache_set_file`, via `ccb_fp_add_file`) from inside the
-   task. Delta merges no longer happen in tasks — the driver merges
-   them at the join — but the fingerprint's cache read and file-map
-   write are still shared-state access from task context.
+   (`ccb_cache_step_fp`, a linear scan — read-only, so safe under
+   concurrent reads) and records its file hashes in the
+   task-owned delta (`ccb_cache_delta.files`, via
+   `ccb_fp_add_file` with `b->file_delta`), which the driver
+   merges at the join. Delta merges never happen in tasks.
 4. Pipe AAR lists: closed by (b) — `ccb_mod_register_artifact`
    runs only at the join, from the driver thread, and the module
    classpath and fingerprint no longer read the lists at all (they
    are scoped to the module's upstream set, from paths plus the
    declared-AAR prefix). The app steps still read the lists, but
    only after the join drained them.
-5. Pipe counters: `p->steps_run++` / `p->steps_skipped++`
-   (`src/ccb_pipeline_module.c:454,528`), read back by the
-   `ccb_task_module` wrapper as a before/after skip detector —
-   wrong under concurrency even with atomic increments, because
-   another task's skip lands between the two reads.
-6. stdout directly: the explain-mode `printf` in
-   `ccb_build_module_at` and the dry-run `printf` in
-   `ccb_run_tool` interleave with the JSON event stream.
-7. `ccb_zip.c:9`: the CRC table is lazily initialized under a
-   plain `ccb_crc_table_ready` flag — the values written are
-   identical, but it is still a data race under concurrent
-   module AAR writes.
+5. Pipe counters: closed by (c) — the module path never touches
+   `p->steps_run` / `p->steps_skipped`. The task reports run/skip
+   and its reason (`ccb_mod_result`); the driver aggregates the
+   counters after execution.
+6. stdout directly: closed by (f) — parallel runs only real
+   builds. The explain-mode `printf` in `ccb_build_module_at`
+   and the dry-run `printf` in `ccb_run_tool` stay sequential:
+   the opt-in falls back to the sequential executor in
+   explain/dry-run mode.
+7. `ccb_zip.c`: closed by (e) — the driver builds the CRC table
+   once (`ccb_zip_crc32_init`), before either executor runs, so
+   concurrent module AAR writes never race on the lazy init.
 
 Stage 6 (a) and (b) have landed, so the two comments that
 described the intended design are now true: the
@@ -333,29 +348,33 @@ topological order *and* the module classpath and fingerprint are
 scoped to the module's declared upstream set, so they do not
 depend on completion order at all.
 
-**What remains for stage 6**, in order: (a) scope the module
+**What stage 6 landed**, in order: (a) scope the module
 classpath and fingerprint to the module's upstream set — done;
 (b) return the task-owned delta and artifact from
 `ccb_build_module_at` instead of merging/registering inline,
 and have the driver merge both at the join in topological order
 — done (deltas also merge after execution when no join ran, so a
 failed build still resumes completed modules); (c) report
-run/skip and its reason from the task instead of the shared
-counter delta, and aggregate `steps_run` / `steps_skipped` in
-the driver; (d) give each task its own log and diag list (or
-mutex-guard the shared ones) and stamp diags / skip reasons
-from the task's own state, closing the two known parallel-mode
-limits; (e) initialize the zip CRC table once, before any
-worker starts; (f) wire the driver to run the module phase
-through `ccb_sched` behind an explicit opt-in, and run the
-sequential-vs-parallel byte-identical APK equivalence test. The
-equivalence test also needs an independent-modules fixture: the
+run/skip and its reason from the task (`ccb_mod_result`) instead
+of the shared counter delta, and aggregate `steps_run` /
+`steps_skipped` in the driver — done; (d) mutex-guard the shared
+log and diag list, stamp diags at push time from the task's own
+state, and report skip reasons from the task — done, closing the
+two known parallel-mode limits (a skipped task's `skip_reason`
+is no longer `null`, a failed task's diags carry its task ID);
+(e) initialize the zip CRC table once, before any worker starts
+— done (`ccb_zip_crc32_init`, called by the driver); (f) wire
+the driver to run the graph through `ccb_sched` behind the
+`CCB_PARALLEL_MODULES=1` opt-in, and run the
+sequential-vs-parallel byte-identical APK equivalence test — done
+(`tests/test_modules.c`, independent-modules fixture: the
 scaling matrix chains its modules, so at most one
 module task is ever READY there and it cannot exercise
-concurrency at all. The kotlinc daemon is off by default (each
+concurrency at all). The kotlinc daemon is off by default (each
 task spawns its own kotlinc JVM, ~550 MiB peak each); daemon-on
 mode needs its own concurrency audit before it is used with
-parallel module tasks.
+parallel module tasks — the opt-in falls back to sequential
+when the daemon is on.
 
 ## Inspecting the plan
 
@@ -442,14 +461,20 @@ The graph-driven build is proven equivalent to the old driver by:
    Baseline (pre-change binary): APK
    `9736bbae9c5bfdad383418d96ba8dddf6a10a96a68e7e3ffa809031e42ff5c3f`;
    the graph-driven build reproduces the same hash.
+3. Sequential-vs-parallel equivalence (stage 6): the same clean
+   multi-module tree built with `CCB_PARALLEL_MODULES=1` produces
+   byte-identical APKs and AARs, and the single-module hello
+   project reproduces its baseline hash under both executors
+   (`tests/test_modules.c`).
 
 ## What the graph deliberately does not do
 
 *ccb-graph-not-done*
 
-- No parallel real builds: the parallel executor exists (above)
-  but no build path calls it — real steps still share one
-  log, one diag list, one cache, and one pipe.
+- No parallel builds by default, and no `--jobs` flag: the
+  parallel executor runs real builds only behind
+  `CCB_PARALLEL_MODULES=1`. The kotlinc daemon stays off for
+  parallel builds (it needs its own concurrency audit).
 - No new cache design: skip decisions are still the steps' own
   fingerprint comparisons.
 - No provider extraction: Android stages are still `ccb_step_*`

@@ -11,13 +11,18 @@ typedef struct {
   int verbose;
   int explain;
   // Reason of the last cache event logged, borrowed (a string
-  // literal at the call site). The graph executor reads it after
-  // a skipped task to record the task's skip_reason, and clears it
-  // before each task so a reason never leaks across tasks.
+  // literal at the call site). Written under the log mutex; read
+  // only for a task that ran alone — the sequential executor and
+  // ccb_run_step read it right after a skipped step — and cleared
+  // before each task so a reason never leaks across tasks. Module
+  // tasks never read it: they report their own skip reason
+  // (stage 6 (c)), so concurrent cache events cannot misattribute
+  // one.
   const char *last_cache_reason;
 } ccb_log;
 
 void ccb_log_init(ccb_log *log, int json, int verbose);
+void ccb_log_clear_cache_reason(ccb_log *log);
 void ccb_log_phase_start(ccb_log *log, const char *phase);
 void ccb_log_phase_done(ccb_log *log, const char *phase, long duration_ms);
 void ccb_log_warning(ccb_log *log, const char *fmt, ...);

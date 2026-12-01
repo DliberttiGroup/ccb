@@ -156,6 +156,32 @@ static int task_result_is(const char *out, const char *task,
   return 0;
 }
 
+// True when the --json finished line for task id reports the
+// given skip reason. Same line-scoped search as task_result_is.
+static int task_reason_is(const char *out, const char *task,
+    const char *reason) {
+  char id[128];
+  snprintf(id, sizeof id, "\"task\":\"%s\",\"status\":\"finished\"",
+    task);
+  const char *line = strstr(out, id);
+  if (line == NULL) {
+    return 0;
+  }
+  const char *eol = strchr(line, '\n');
+  if (eol == NULL) {
+    eol = line + strlen(line);
+  }
+  char want[128];
+  snprintf(want, sizeof want, "\"reason\":\"%s\"", reason);
+  size_t wlen = strlen(want);
+  for (const char *q = line; q + wlen <= eol; q++) {
+    if (memcmp(q, want, wlen) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void write_app_scaffold(const char *proj) {
   char *p = NULL;
   ccb_str s;
@@ -420,6 +446,9 @@ int main(int argc, char **argv) {
     home_env = ccb_str_steal(&s);
   }
   char *const env_extra[] = { sdk_env, java_env, kotlin_env, home_env, NULL };
+  // Same environment plus the parallel opt-in (stage 6 (f)).
+  char *const par_env[] = { sdk_env, java_env, kotlin_env, home_env,
+    "CCB_PARALLEL_MODULES=1", NULL };
 
   // Multi-module fixture: app + base + core, core depends on base.
   // The app module reuses the single-module scaffold under app/.
@@ -710,6 +739,33 @@ int main(int argc, char **argv) {
     CHECK_STR_EQ(a1, a2);
   }
 
+  // Sequential-vs-parallel equivalence (stage 6 (f)): the same
+  // clean tree built with CCB_PARALLEL_MODULES=1 produces the
+  // byte-identical APK and AAR. extra and base are independent
+  // (extra is declared first, neither depends on the other), so
+  // both module tasks run at once here.
+  {
+    char s1[65];
+    char sa1[65];
+    char p1[65];
+    char pa1[65];
+    CHECK(ccb_sha256_file(APK_OUT, s1) == CCB_OK);
+    CHECK(ccb_sha256_file(
+      B("proj/build/intermediates/modules/base/base.aar"), sa1) == CCB_OK);
+    CHECK(ccb_remove_recursive(B("proj/build")) == CCB_OK);
+    CHECK(ccb_proc_run(build_args, PROJ, par_env, &r) == CCB_OK);
+    CHECK(r.exit_code == 0);
+    if (r.exit_code != 0) {
+      fprintf(stderr, "parallel module build failed: %s\n%s\n", r.out, r.err);
+    }
+    ccb_proc_result_free(&r);
+    CHECK(ccb_sha256_file(APK_OUT, p1) == CCB_OK);
+    CHECK(ccb_sha256_file(
+      B("proj/build/intermediates/modules/base/base.aar"), pa1) == CCB_OK);
+    CHECK_STR_EQ(s1, p1);
+    CHECK_STR_EQ(sa1, pa1);
+  }
+
   // Join merge, failure path (stage 6 (b)): base and extra change,
   // then core breaks — the build fails before the join, so their
   // deltas publish only through the failure drain. After core is
@@ -748,6 +804,14 @@ int main(int argc, char **argv) {
   CHECK(ccb_proc_run(build_args, PROJ, env_extra, &r) == CCB_OK);
   CHECK(r.exit_code != 0);
   ccb_proc_result_free(&r);
+  // Same failure under the parallel executor (stage 6 (d)): the
+  // kotlinc diagnostic is stamped with the failing task's ID.
+  // extra and base skip here (their deltas published through the
+  // sequential failure drain), so only module-core runs and fails.
+  CHECK(ccb_proc_run(build_args, PROJ, par_env, &r) == CCB_OK);
+  CHECK(r.exit_code != 0);
+  CHECK(str_contains(r.err, "[task module-core]"));
+  ccb_proc_result_free(&r);
   write_text(B("proj/libcore/src/main/kotlin/com/example/core/CoreHelper.kt"),
     "package com.example.core\n"
     "\n"
@@ -772,6 +836,25 @@ int main(int argc, char **argv) {
     ccb_proc_result_free(&r);
   }
 
+  // Parallel no-op rebuild (stage 6 (c)): every module task
+  // skips, and each skip carries its own reason — the limit the
+  // sequential executor's shared log stash used to hide.
+  {
+    char *json_args[] = { bin, "build", "--json", NULL };
+    CHECK(ccb_proc_run(json_args, PROJ, par_env, &r) == CCB_OK);
+    CHECK(r.exit_code == 0);
+    CHECK(task_result_is(r.out, "module-extra", "skipped"));
+    CHECK(task_result_is(r.out, "module-base", "skipped"));
+    CHECK(task_result_is(r.out, "module-core", "skipped"));
+    CHECK(task_reason_is(r.out, "module-extra",
+      "module inputs unchanged"));
+    CHECK(task_reason_is(r.out, "module-base",
+      "module inputs unchanged"));
+    CHECK(task_reason_is(r.out, "module-core",
+      "module inputs unchanged"));
+    ccb_proc_result_free(&r);
+  }
+
   // Single-module project: no modules phase, byte-identical rebuilds.
   ccb_remove_recursive(SINGLE_PROJ);
   write_app_scaffold(SINGLE_PROJ);
@@ -788,6 +871,28 @@ int main(int argc, char **argv) {
   ccb_proc_result_free(&r);
   CHECK(ccb_sha256_file(SINGLE_APK, h2) == CCB_OK);
   CHECK_STR_EQ(h1, h2);
+
+  // Hello baseline (docs/graph.md, Equivalence proof): this
+  // scaffold is byte-identical to examples/hello, so the
+  // sequential clean build reproduces its recorded APK hash.
+  CHECK_STR_EQ(h1,
+    "9736bbae9c5bfdad383418d96ba8dddf6a10a96a68e7e3ffa809031e42ff5c3f");
+  // Sequential-vs-parallel equivalence (stage 6 (f)) for the
+  // single-module project: no module tasks overlap, but the
+  // parallel executor (1 worker) must still produce the identical
+  // APK.
+  {
+    char h3[65];
+    CHECK(ccb_remove_recursive(B("single/build")) == CCB_OK);
+    CHECK(ccb_proc_run(build_args, SINGLE_PROJ, par_env, &r) == CCB_OK);
+    CHECK(r.exit_code == 0);
+    if (r.exit_code != 0) {
+      fprintf(stderr, "parallel hello build failed: %s\n%s\n", r.out, r.err);
+    }
+    ccb_proc_result_free(&r);
+    CHECK(ccb_sha256_file(SINGLE_APK, h3) == CCB_OK);
+    CHECK_STR_EQ(h1, h3);
+  }
 
   free(bin);
   free(sdk_home);

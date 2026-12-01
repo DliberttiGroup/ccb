@@ -17,6 +17,7 @@
 #include "ccb_daemon.h"
 #include "ccb_pipeline.h"
 #include "ccb_graph.h"
+#include "ccb_sched.h"
 #include "ccb_pipeline_graph.h"
 #include <sys/stat.h>
 #include <unistd.h>
@@ -147,7 +148,9 @@ void ccb_fp_free(ccb_fp_builder *b) {
 }
 
 // Hash a file and record it in the fingerprint + cache file map.
-// Returns 0 on success, -1 on read failure.
+// Returns 0 on success, -1 on read failure. A task-owned delta
+// (b->file_delta, module tasks) takes the record instead of the
+// shared cache: the driver merges it at the join (stage 6).
 int ccb_fp_add_file(ccb_pipe *p, ccb_fp_builder *b, const char *path) {
   char *hash = ccb_cache_hash_file(path);
   if (hash == NULL) {
@@ -155,7 +158,11 @@ int ccb_fp_add_file(ccb_pipe *p, ccb_fp_builder *b, const char *path) {
   }
   char *key = ccb_rel_key(p, path);
   ccb_fp_add(b, key, hash);
-  ccb_cache_set_file(p->cache, key, hash);
+  if (b->file_delta != NULL) {
+    ccb_cache_delta_set_file(b->file_delta, key, hash);
+  } else {
+    ccb_cache_set_file(p->cache, key, hash);
+  }
   free(key);
   free(hash);
   return 0;
@@ -655,6 +662,58 @@ void ccb_build_result_free(ccb_build_result *r) {
   r->task_summary = NULL;
 }
 
+// Stage 6 (f): parallel module execution, opt-in only.
+// CCB_PARALLEL_MODULES=1 runs the graph through the parallel
+// executor; anything else stays sequential. Dry-run and explain
+// builds stay sequential too: their steps print to stdout, and
+// concurrent prints would interleave. A build with the kotlinc
+// daemon on also stays sequential (with a warning): the daemon
+// shares one JVM across tasks and needs its own concurrency audit
+// before parallel use.
+static int ccb_parallel_opt_in(ccb_pipe *p) {
+  const char *v = getenv("CCB_PARALLEL_MODULES");
+  if (v == NULL || strcmp(v, "1") != 0) {
+    return 0;
+  }
+  if (p->opts->dry_run || p->opts->explain) {
+    return 0;
+  }
+  int daemon = p->cfg->kotlinc_daemon;
+  if (p->opts->kotlinc_daemon_on) {
+    daemon = 1;
+  }
+  if (p->opts->kotlinc_daemon_off) {
+    daemon = 0;
+  }
+  if (daemon) {
+    ccb_log_warning(&p->log,
+      "parallel modules disabled: kotlinc daemon is on");
+    return 0;
+  }
+  return 1;
+}
+
+// Stage 6 (c): module tasks report run/skip themselves; aggregate
+// their counts here, from the tasks' own reports, instead of
+// reading a shared counter delta (which is wrong when module tasks
+// overlap). App steps count themselves during execution; library
+// steps count from the same per-task report. Failed or cancelled
+// module tasks count nothing: a failed build reports no counts.
+static void ccb_aggregate_module_counts(ccb_graph *g, ccb_pipe *p) {
+  for (size_t i = 0; i < g->count; i++) {
+    ccb_task *t = g->tasks[i];
+    if (strncmp(t->id, "module-", 7) != 0 ||
+        t->state != CCB_TASK_DONE) {
+      continue;
+    }
+    if (t->skipped) {
+      p->steps_skipped++;
+    } else {
+      p->steps_run++;
+    }
+  }
+}
+
 // The driver: stage 0 loads the project (bootstrap), then the task
 // graph (one task per stage, docs/build.md stages 0–14, in the same
 // order the old hardcoded driver ran them) executes the rest.
@@ -688,7 +747,24 @@ ccb_status ccb_pipeline_build(const ccb_build_opts *opts, ccb_build_result *resu
       ccb_graph_emit_plan_human(g, stdout);
     }
   }
-  rc = ccb_graph_execute(g, &p, &p.log, diags);
+  // Stage 6: one pending slot per module/library result, reserved
+  // before any task runs, so module tasks write their own slots.
+  ccb_mod_pending_reserve(&p);
+  // Stage 6 (e): the zip CRC table is built once, here, before
+  // either executor runs — never lazily under a worker.
+  ccb_zip_crc32_init();
+  if (ccb_parallel_opt_in(&p)) {
+    // One worker per module task (min 1): only module tasks can
+    // overlap, so more workers cannot help, and each task spawns
+    // its own kotlinc JVM.
+    size_t workers = p.cfg->modules_count;
+    if (workers == 0) {
+      workers = 1;
+    }
+    rc = ccb_graph_execute_parallel(g, &p, &p.log, diags, workers);
+  } else {
+    rc = ccb_graph_execute(g, &p, &p.log, diags);
+  }
   // Pending module deltas publish here when no join ran: a failed
   // build (the join never runs, so its deltas would otherwise be
   // lost and a retry would rebuild completed modules) and a library
@@ -697,6 +773,9 @@ ccb_status ccb_pipeline_build(const ccb_build_opts *opts, ccb_build_result *resu
   // successful app build the join already drained everything, so
   // this is a no-op.
   ccb_mod_drain_pending(&p, 0);
+  // Stage 6 (c): module run/skip counts, from the tasks' own
+  // reports — after the drain, before the result reads them.
+  ccb_aggregate_module_counts(g, &p);
   {
     ccb_str sum;
     ccb_str_init(&sum);

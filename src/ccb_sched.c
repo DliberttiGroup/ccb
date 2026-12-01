@@ -94,14 +94,27 @@ static void *ccb_sched_worker(void *arg) {
     }
     pthread_mutex_unlock(&s->mu);
     long t0 = ccb_graph_now_ms();
+    // Mirror the sequential executor: clear any reason an earlier
+    // task left in the stash, so a skip without its own reason
+    // reports none, not a stale one — and stamp diags pushed
+    // during the run with this task (stage 6 (d)). The clear runs
+    // under the log mutex; the stamp is per-thread state. A task
+    // that reads the stash (a chained step, via ccb_run_step)
+    // never runs while another task is running, so no concurrent
+    // cache event can land between the clear and the read.
+    if (s->log != NULL) {
+      ccb_log_clear_cache_reason(s->log);
+    }
+    ccb_diag_set_current_task(t->id);
     ccb_status rc = t->run != NULL ? t->run(s->ctx, t) : CCB_OK;
+    ccb_diag_set_current_task(NULL);
     t->duration_ms = ccb_graph_now_ms() - t0;
     pthread_mutex_lock(&s->mu);
     if (rc == CCB_OK) {
       t->state = CCB_TASK_DONE;
       if (s->log != NULL) {
         ccb_log_task_done(s->log, t->id, t->duration_ms, t->skipped,
-          NULL);
+          t->skip_reason);
       }
       // Wake dependents whose last pending dependency just landed.
       // A failure elsewhere may already have cancelled them; only

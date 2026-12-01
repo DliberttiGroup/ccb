@@ -190,6 +190,7 @@ void ccb_cache_delta_free(ccb_cache_delta *d) {
     return;
   }
   strmap_free(&d->steps);
+  strmap_free(&d->files);
 }
 
 void ccb_cache_delta_set_step(ccb_cache_delta *d, const char *step,
@@ -197,9 +198,17 @@ void ccb_cache_delta_set_step(ccb_cache_delta *d, const char *step,
   strmap_set(&d->steps, step, fp);
 }
 
+void ccb_cache_delta_set_file(ccb_cache_delta *d, const char *relpath,
+    const char *hash) {
+  strmap_set(&d->files, relpath, hash);
+}
+
 void ccb_cache_delta_merge(ccb_cache *c, const ccb_cache_delta *d) {
   for (size_t i = 0; i < d->steps.count; i++) {
     ccb_cache_set_step(c, d->steps.keys[i], d->steps.vals[i]);
+  }
+  for (size_t i = 0; i < d->files.count; i++) {
+    ccb_cache_set_file(c, d->files.keys[i], d->files.vals[i]);
   }
 }
 

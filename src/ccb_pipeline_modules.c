@@ -125,8 +125,13 @@ void ccb_mod_pending_push(ccb_pipe *p, ccb_mod_artifact *artifact,
     ccb_cache_delta *delta, int has_artifact) {
   if (p->mod_pending_count == p->mod_pending_cap) {
     size_t ncap = p->mod_pending_cap == 0 ? 4 : p->mod_pending_cap * 2;
+    size_t old_cap = p->mod_pending_cap;
     p->mod_pending = ccb_xrealloc(p->mod_pending,
       ncap * sizeof(*p->mod_pending));
+    // New slots are zeroed: the drain iterates every reserved
+    // slot and must see unwritten ones as empty, never garbage.
+    memset(&p->mod_pending[old_cap], 0,
+      (ncap - old_cap) * sizeof(*p->mod_pending));
     p->mod_pending_cap = ncap;
   }
   ccb_mod_pending *r = &p->mod_pending[p->mod_pending_count++];
@@ -137,8 +142,64 @@ void ccb_mod_pending_push(ccb_pipe *p, ccb_mod_artifact *artifact,
   memset(delta, 0, sizeof(*delta));
 }
 
+// Slots the serialized libraries step pushes: one per path
+// library that builds (a built .aar file needs no build and
+// pushes nothing). Module slots start after these.
+static size_t ccb_mod_lib_slots(ccb_pipe *p) {
+  size_t n = 0;
+  for (size_t i = 0; i < p->cfg->libraries_count; i++) {
+    if (!p->cfg->libraries[i].is_file) {
+      n++;
+    }
+  }
+  return n;
+}
+
+void ccb_mod_pending_reserve(ccb_pipe *p) {
+  // One slot per result: path libraries, modules, and the
+  // standalone library build (whose step pushes one entry with
+  // no artifact). Zeroed, so an unwritten slot drains as nothing.
+  // Called once per build, on a fresh pipe.
+  size_t total = ccb_mod_lib_slots(p) + p->cfg->modules_count + 1;
+  p->mod_pending = ccb_xcalloc(total, sizeof(*p->mod_pending));
+  p->mod_pending_cap = total;
+  p->mod_pending_count = 0;
+}
+
+void ccb_mod_pending_set(ccb_pipe *p, ccb_module *m,
+    ccb_mod_artifact *artifact, ccb_cache_delta *delta,
+    int has_artifact) {
+  size_t idx = ccb_mod_lib_slots(p);
+  int found = 0;
+  for (size_t i = 0; i < p->cfg->modules_count; i++) {
+    if (&p->cfg->modules[i] == m || strcmp(p->cfg->modules[i].name,
+        m->name) == 0) {
+      idx += i;
+      found = 1;
+      break;
+    }
+  }
+  if (!found) {
+    // Not a configured module: drop the result rather than
+    // overwrite another slot. Unreachable from the module task,
+    // which looks its module up in the config.
+    ccb_mod_artifact_free(artifact);
+    ccb_cache_delta_free(delta);
+    return;
+  }
+  ccb_mod_pending *r = &p->mod_pending[idx];
+  r->artifact = *artifact;
+  r->delta = *delta;
+  r->has_artifact = has_artifact;
+  memset(artifact, 0, sizeof(*artifact));
+  memset(delta, 0, sizeof(*delta));
+}
+
 void ccb_mod_pending_free_all(ccb_pipe *p) {
-  for (size_t i = 0; i < p->mod_pending_count; i++) {
+  // Every reserved slot, not just the pushed prefix: module
+  // tasks write slots past the push count, and a zeroed slot
+  // frees as nothing.
+  for (size_t i = 0; i < p->mod_pending_cap; i++) {
     ccb_mod_artifact_free(&p->mod_pending[i].artifact);
     ccb_cache_delta_free(&p->mod_pending[i].delta);
   }
@@ -149,7 +210,7 @@ void ccb_mod_pending_free_all(ccb_pipe *p) {
 }
 
 void ccb_mod_drain_pending(ccb_pipe *p, int merge_artifacts) {
-  for (size_t i = 0; i < p->mod_pending_count; i++) {
+  for (size_t i = 0; i < p->mod_pending_cap; i++) {
     ccb_mod_pending *r = &p->mod_pending[i];
     if (r->delta.steps.count > 0) {
       ccb_cache_delta_merge(p->cache, &r->delta);
@@ -376,16 +437,25 @@ ccb_status ccb_step_libraries(ccb_pipe *p) {
     ccb_cache_delta delta;
     memset(&artifact, 0, sizeof(artifact));
     memset(&delta, 0, sizeof(delta));
+    ccb_mod_result res;
+    memset(&res, 0, sizeof(res));
     ccb_status rc = ccb_build_module_at(p, m, p->libraries_dir, NULL,
-      key.buf, "library", 1, &artifact, &delta);
+      key.buf, "library", 1, &artifact, &delta, &res);
     ccb_str_free(&key);
     if (rc != CCB_OK) {
       ccb_mod_artifact_free(&artifact);
       ccb_cache_delta_free(&delta);
       return rc;
     }
-    // The libraries step is the driver for its own loop: hold the
-    // result for the join, in declaration order.
+    // The libraries step is the driver for its own loop: count
+    // from the task's own report (stage 6 (c)), as the module
+    // task does, and hold the result for the join, in declaration
+    // order.
+    if (res.ran) {
+      p->steps_run++;
+    } else {
+      p->steps_skipped++;
+    }
     ccb_mod_pending_push(p, &artifact, &delta, 1);
   }
   return CCB_OK;
@@ -427,11 +497,18 @@ ccb_status ccb_step_library(ccb_pipe *p) {
   ccb_cache_delta delta;
   memset(&artifact, 0, sizeof(artifact));
   memset(&delta, 0, sizeof(delta));
+  ccb_mod_result res;
+  memset(&res, 0, sizeof(res));
   ccb_status rc = ccb_build_module_at(p, &m, p->libraries_dir, aar_path,
-    "library", "library", 0, NULL, &delta);
+    "library", "library", 0, NULL, &delta, &res);
   if (rc != CCB_OK) {
     ccb_cache_delta_free(&delta);
     return rc;
+  }
+  if (res.ran) {
+    p->steps_run++;
+  } else {
+    p->steps_skipped++;
   }
   ccb_mod_pending_push(p, &artifact, &delta, 0);
   return CCB_OK;

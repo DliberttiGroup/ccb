@@ -6,13 +6,35 @@
 #include "ccb_json.h"
 #include "ccb_str.h"
 #include "ccb_log.h"
+#include <pthread.h>
 #include <stdarg.h>
+
+// Guards every event write (stage 6 (d)): module tasks share one
+// log, and an unguarded fprintf/fputs from two workers interleaves
+// mid-line — and, in JSON mode, corrupts the event stream. One
+// lock per event, held for the whole formatted write, so each event
+// lands whole. Process-wide, static init, never destroyed: log
+// writes are rare next to compile time, and the lock needs no
+// lifecycle. The last_cache_reason stash is written under the same
+// lock, so concurrent cache events cannot tear the pointer.
+static pthread_mutex_t ccb_log_mu = PTHREAD_MUTEX_INITIALIZER;
 
 void ccb_log_init(ccb_log *log, int json, int verbose) {
   log->json = json;
   log->verbose = verbose;
   log->explain = 0;
   log->last_cache_reason = NULL;
+}
+
+// Clear the last cache reason, under the log mutex (stage 6
+// (d)): an executor calls this before a task runs, so a skip
+// without its own reason reports none, not a stale one. The
+// mutex matters in the parallel executor, where another worker's
+// cache event could otherwise interleave with the clear.
+void ccb_log_clear_cache_reason(ccb_log *log) {
+  pthread_mutex_lock(&ccb_log_mu);
+  log->last_cache_reason = NULL;
+  pthread_mutex_unlock(&ccb_log_mu);
 }
 
 // Start a JSONL event object: `{"event":"<event>"`.
@@ -46,6 +68,7 @@ static void log_json_emit(ccb_str *out) {
 }
 
 void ccb_log_phase_start(ccb_log *log, const char *phase) {
+  pthread_mutex_lock(&ccb_log_mu);
   if (log->json) {
     ccb_str out;
     log_json_start(&out, "phase");
@@ -55,9 +78,11 @@ void ccb_log_phase_start(ccb_log *log, const char *phase) {
   } else {
     fprintf(stderr, "ccb: %s...\n", phase);
   }
+  pthread_mutex_unlock(&ccb_log_mu);
 }
 
 void ccb_log_phase_done(ccb_log *log, const char *phase, long duration_ms) {
+  pthread_mutex_lock(&ccb_log_mu);
   if (log->json) {
     ccb_str out;
     log_json_start(&out, "phase");
@@ -67,6 +92,7 @@ void ccb_log_phase_done(ccb_log *log, const char *phase, long duration_ms) {
   } else {
     fprintf(stderr, "ccb: %s done (%ld ms)\n", phase, duration_ms);
   }
+  pthread_mutex_unlock(&ccb_log_mu);
 }
 
 void ccb_log_warning(ccb_log *log, const char *fmt, ...) {
@@ -75,6 +101,7 @@ void ccb_log_warning(ccb_log *log, const char *fmt, ...) {
   char buf[1024];
   vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
+  pthread_mutex_lock(&ccb_log_mu);
   if (log->json) {
     ccb_str out;
     log_json_start(&out, "warning");
@@ -83,6 +110,7 @@ void ccb_log_warning(ccb_log *log, const char *fmt, ...) {
   } else {
     fprintf(stderr, "ccb: warning: %s\n", buf);
   }
+  pthread_mutex_unlock(&ccb_log_mu);
 }
 
 void ccb_log_info(ccb_log *log, const char *fmt, ...) {
@@ -91,13 +119,16 @@ void ccb_log_info(ccb_log *log, const char *fmt, ...) {
   }
   va_list ap;
   va_start(ap, fmt);
+  pthread_mutex_lock(&ccb_log_mu);
   fprintf(stderr, "ccb: ");
   vfprintf(stderr, fmt, ap);
   fprintf(stderr, "\n");
+  pthread_mutex_unlock(&ccb_log_mu);
   va_end(ap);
 }
 
 void ccb_log_cache(ccb_log *log, const char *stage, int hit, const char *reason) {
+  pthread_mutex_lock(&ccb_log_mu);
   // Record the reason for the executor's skip_reason, even in
   // explain mode (where the event itself is suppressed): the
   // reason is task-result data, not chatter.
@@ -105,6 +136,7 @@ void ccb_log_cache(ccb_log *log, const char *stage, int hit, const char *reason)
   // In explain mode the stdout step table is the product; cache chatter
   // on stderr would only be noise.
   if (log->explain) {
+    pthread_mutex_unlock(&ccb_log_mu);
     return;
   }
   if (log->json) {
@@ -117,17 +149,20 @@ void ccb_log_cache(ccb_log *log, const char *stage, int hit, const char *reason)
   } else {
     fprintf(stderr, "ccb: cache %s: %s (%s)\n", stage, hit ? "hit" : "miss", reason);
   }
+  pthread_mutex_unlock(&ccb_log_mu);
 }
 
 void ccb_log_task_start(ccb_log *log, const char *task_id) {
   if (!log->json) {
     return;
   }
+  pthread_mutex_lock(&ccb_log_mu);
   ccb_str out;
   log_json_start(&out, "task");
   log_json_field(&out, "task", task_id);
   ccb_str_append(&out, ",\"status\":\"started\"");
   log_json_emit(&out);
+  pthread_mutex_unlock(&ccb_log_mu);
 }
 
 void ccb_log_task_done(ccb_log *log, const char *task_id,
@@ -135,6 +170,7 @@ void ccb_log_task_done(ccb_log *log, const char *task_id,
   if (!log->json) {
     return;
   }
+  pthread_mutex_lock(&ccb_log_mu);
   ccb_str out;
   log_json_start(&out, "task");
   log_json_field(&out, "task", task_id);
@@ -142,6 +178,7 @@ void ccb_log_task_done(ccb_log *log, const char *task_id,
     duration_ms, skipped ? "skipped" : "done");
   log_json_field_opt(&out, "reason", skip_reason);
   log_json_emit(&out);
+  pthread_mutex_unlock(&ccb_log_mu);
 }
 
 void ccb_log_task_failed(ccb_log *log, const char *task_id,
@@ -149,18 +186,21 @@ void ccb_log_task_failed(ccb_log *log, const char *task_id,
   if (!log->json) {
     return;
   }
+  pthread_mutex_lock(&ccb_log_mu);
   ccb_str out;
   log_json_start(&out, "task");
   log_json_field(&out, "task", task_id);
   ccb_str_appendf(&out, ",\"status\":\"finished\",\"duration_ms\":%ld,\"result\":\"failed\"",
     duration_ms);
   log_json_emit(&out);
+  pthread_mutex_unlock(&ccb_log_mu);
 }
 
 void ccb_log_tool_output(ccb_log *log, const char *phase, const char *out, const char *err) {
   if (!log->verbose) {
     return;
   }
+  pthread_mutex_lock(&ccb_log_mu);
   if (log->json) {
     ccb_str s;
     log_json_start(&s, "tool_output");
@@ -168,8 +208,10 @@ void ccb_log_tool_output(ccb_log *log, const char *phase, const char *out, const
     log_json_field(&s, "stdout", out == NULL ? "" : out);
     log_json_field(&s, "stderr", err == NULL ? "" : err);
     log_json_emit(&s);
+    pthread_mutex_unlock(&ccb_log_mu);
     return;
   }
   fprintf(stderr, "ccb: --- %s stdout ---\n%s", phase, out != NULL ? out : "");
   fprintf(stderr, "ccb: --- %s stderr ---\n%s", phase, err != NULL ? err : "");
+  pthread_mutex_unlock(&ccb_log_mu);
 }

@@ -28,6 +28,13 @@ static void ccb_crc_init(void) {
   ccb_crc_table_ready = 1;
 }
 
+// One-time init for the driver (stage 6 (e)): same table the lazy
+// path builds, called on the driver thread before any worker
+// starts, so concurrent AAR writes never race on it.
+void ccb_zip_crc32_init(void) {
+  ccb_crc_init();
+}
+
 // One CRC step over buf; c is the running (pre-inversion) state.
 static uint32_t ccb_crc32_update(uint32_t c, const uint8_t *buf, size_t n) {
   for (size_t i = 0; i < n; i++) {

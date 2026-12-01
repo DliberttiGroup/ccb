@@ -119,12 +119,17 @@ typedef struct {
   // Completed module/library results awaiting the join: each task
   // returns its task-owned artifact + cache delta, and the driver
   // merges them at merge-manifest (artifacts + deltas) or after
-  // execution (deltas only, when no join ran). Append order is
-  // topological — libraries in declaration order, then modules in
-  // config order — so the drain merges in that order.
+  // execution (deltas only, when no join ran). One slot per
+  // result, reserved by the driver before execution: path
+  // libraries in declaration order, then modules in config order,
+  // then the standalone library build (stage 6). A module task
+  // writes only its own slot, so concurrent tasks never share a
+  // write — and the drain still merges in topological order no
+  // matter which task finished first. A slot stays zeroed when
+  // its task failed or never ran; the drain skips it.
   ccb_mod_pending *mod_pending;
-  size_t mod_pending_count;
-  size_t mod_pending_cap;
+  size_t mod_pending_count; // next append index (push only)
+  size_t mod_pending_cap; // reserved slots (drain/free bound)
 } ccb_pipe;
 
 typedef struct {
@@ -139,6 +144,13 @@ typedef struct {
   char **vals;
   size_t count;
   size_t cap;
+  // Where ccb_fp_add_file records a hashed file (stage 6): NULL
+  // records it in the shared cache's files map (app steps, which
+  // run alone), a delta records it in the task-owned delta
+  // instead (module tasks, which may run concurrently — the
+  // driver merges it at the join). The fingerprint itself is
+  // unaffected either way: it is built from keys/vals only.
+  ccb_cache_delta *file_delta;
 } ccb_fp_builder;
 
 typedef struct {
@@ -211,14 +223,33 @@ int ccb_mod_is_upstream(ccb_pipe *p, ccb_module *m, ccb_module *d);
 void ccb_mod_scoped_jars(ccb_pipe *p, ccb_module *m, ccb_strlist *out);
 // Hold one completed module/library result for the join: moves the
 // artifact and delta into the pending list (the caller's structs are
-// zeroed, so it owns nothing after the call).
+// zeroed, so it owns nothing after the call). Serialized paths only
+// (the libraries/library steps, which run alone): the append
+// reallocates, so a module task must not call this — it uses
+// ccb_mod_pending_set on its reserved slot instead.
 void ccb_mod_pending_push(ccb_pipe *p, ccb_mod_artifact *artifact,
     ccb_cache_delta *delta, int has_artifact);
-// Merge every pending result, in append (topological) order. Deltas
+// Reserve one pending slot per result the build can produce
+// (stage 6): path libraries in declaration order, modules in
+// config order, plus the standalone library build. Called by the
+// driver before execution; slots are zeroed, so an unwritten slot
+// drains as nothing. Count stays 0: push still appends from the
+// head, and set writes slots past it.
+void ccb_mod_pending_reserve(ccb_pipe *p);
+// Write one completed module's result into its reserved slot
+// (stage 6): slot of module m — path-library slots first, then
+// modules in config order. The caller's structs are zeroed, as in
+// push. A worker thread writes only its own slot, so no lock and
+// no realloc are needed; the drain merges slots in order.
+void ccb_mod_pending_set(ccb_pipe *p, ccb_module *m,
+    ccb_mod_artifact *artifact, ccb_cache_delta *delta,
+    int has_artifact);
+// Merge every pending result, in slot (topological) order. Deltas
 // publish into the shared cache; artifacts register in the pipe's
 // AAR lists only when merge_artifacts is set — a failed build merges
 // deltas so a retry resumes, but registers nothing: no later step
-// reads the lists. The list is empty afterwards.
+// reads the lists. Zeroed slots (a failed or unrun task) merge
+// nothing. The list is empty afterwards.
 void ccb_mod_drain_pending(ccb_pipe *p, int merge_artifacts);
 // Free every pending result without merging (pipe teardown).
 void ccb_mod_pending_free_all(ccb_pipe *p);
@@ -330,6 +361,20 @@ int ccb_mod_plan_init(ccb_pipe *p, ccb_module *m,
     const char *work_root, char *aar_path, const char *key,
     ccb_mod_plan *plan);
 void ccb_mod_plan_free(ccb_mod_plan *plan);
+// One module build's outcome, reported by the task that ran it
+// (stage 6 (c)): whether the module ran or skipped, and why it
+// skipped. The driver aggregates steps_run / steps_skipped from
+// these reports instead of reading a shared counter delta, so the
+// report is correct no matter how many module tasks run at once.
+// skip_reason is a borrowed string literal, NULL when the module
+// ran. Set in every mode, including explain (the plan's decision)
+// and dry-run. On failure ran is 1 (the build was attempted) and
+// the caller ignores the report: a failed build counts nothing.
+typedef struct {
+  int ran;
+  const char *skip_reason;
+} ccb_mod_result;
+
 // Build one module (or path library, or the standalone library
 // project): plan, run or skip. work_root is the parent of the <name>
 // work dir; aar_path NULL means <work>/<name>.aar. kind is "module"
@@ -341,11 +386,15 @@ void ccb_mod_plan_free(ccb_mod_plan *plan);
 // is non-NULL) move to the caller, which holds them for the driver
 // join — nothing is merged or registered here. On failure nothing is
 // returned and the delta is discarded with the plan, so a failed
-// module never publishes a cache entry.
+// module never publishes a cache entry. The outcome (when
+// result_out is non-NULL) reports run/skip for the driver's
+// counters; the run never touches the pipe's steps_run /
+// steps_skipped itself, so overlapping tasks cannot miscount.
 ccb_status ccb_build_module_at(ccb_pipe *p, ccb_module *m,
     const char *work_root, char *aar_path, const char *key,
     const char *kind, int do_register,
-    ccb_mod_artifact *artifact_out, ccb_cache_delta *delta_out);
+    ccb_mod_artifact *artifact_out, ccb_cache_delta *delta_out,
+    ccb_mod_result *result_out);
 ccb_status ccb_step_libraries(ccb_pipe *p);
 char *ccb_library_aar_path(const ccb_config *cfg);
 ccb_status ccb_step_library(ccb_pipe *p);

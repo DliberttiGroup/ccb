@@ -51,14 +51,29 @@ char *ccb_cache_fingerprint(const char **keys, const char **values, size_t count
 // failed step's fingerprint is never published; the cache file
 // itself is published once per build, atomically, by
 // ccb_cache_save (temp file + rename) from that same thread.
+//
+// The delta also carries the file hashes the task's fingerprint
+// recorded (stage 6): ccb_fp_add_file hashes a file into the
+// fingerprint and records it in the cache's files map, and that
+// map write is shared-state mutation from task context — two
+// module tasks fingerprinting at once would race on the map's
+// grow. A module task records its file hashes in its own delta
+// instead (ccb_fp_builder.file_delta); the driver merges them
+// with the step fingerprints at the join, so the files map keeps
+// the same entries, published by the same single writer. A
+// skipped module's files still land (its delta merges); a failed
+// module's never do — the same rule as its step fingerprint.
 typedef struct {
   ccb_strmap steps;
+  ccb_strmap files;
 } ccb_cache_delta;
 
 void ccb_cache_delta_init(ccb_cache_delta *d);
 void ccb_cache_delta_free(ccb_cache_delta *d);
 void ccb_cache_delta_set_step(ccb_cache_delta *d, const char *step,
   const char *fp);
+void ccb_cache_delta_set_file(ccb_cache_delta *d, const char *relpath,
+  const char *hash);
 void ccb_cache_delta_merge(ccb_cache *c, const ccb_cache_delta *d);
 
 #endif

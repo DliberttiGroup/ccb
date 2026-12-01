@@ -19,9 +19,10 @@
 //   5. cache behavior under concurrent execution: deltas are
 //      per-task, merged once by a single writer, and a failed
 //      task's delta is discarded, never published.
-// Stage 6 — parallel execution of real build tasks — is NOT
-// reached and has no test here: real steps still share one log,
-// one diag list, one cache, and one pipe (see ccb_sched.h).
+//   6. stage 6 (c)–(d): a skipping task reports its own reason
+//      (no shared log stash), a failing task's diagnostics are
+//      stamped with its task ID, and file hashes ride the task's
+//      delta into the cache at the merge.
 #include "test.h"
 #include "ccb_cache.h"
 #include "ccb_graph.h"
@@ -44,6 +45,7 @@ typedef struct {
   int release; // gate task may proceed (cancel test)
   pthread_barrier_t barrier; // rendezvous (concurrency tests)
   int use_barrier;
+  ccb_diag_list *diags; // list a failing task pushes to (stage 6)
 } sched_ctx;
 
 static void sched_ctx_init(sched_ctx *c) {
@@ -99,7 +101,25 @@ static ccb_status skip_run(void *ctx, ccb_task *t) {
   record_locked(c, t->id);
   pthread_mutex_unlock(&c->mu);
   t->skipped = 1;
+  // Stage 6 (c): a run function that skips reports its own reason;
+  // the executor passes it through to the task event instead of
+  // reading the shared log stash.
+  t->skip_reason = "inputs unchanged";
   return CCB_OK;
+}
+
+// Fails after pushing one diagnostic: the push must be stamped
+// with this task's ID (stage 6 (d)).
+static ccb_status fail_diag_run(void *ctx, ccb_task *t) {
+  sched_ctx *c = ctx;
+  pthread_mutex_lock(&c->mu);
+  record_locked(c, t->id);
+  pthread_mutex_unlock(&c->mu);
+  if (c->diags != NULL) {
+    ccb_diag d = ccb_diag_make("CCB-E3004", "kotlinc", "boom");
+    ccb_diag_list_push(c->diags, &d);
+  }
+  return CCB_ERR_BUILD;
 }
 
 // Blocks on the ctx gate until the helper thread cancels the
@@ -275,9 +295,10 @@ int main(void) {
       CCB_OK);
     CHECK(ccb_graph_find(g, "only")->state == CCB_TASK_DONE);
     CHECK(ccb_graph_find(g, "only")->skipped == 1);
-    // Parallel mode has no shared log stash to read a skip reason
-    // from (see ccb_sched.h): skip_reason stays NULL.
-    CHECK(ccb_graph_find(g, "only")->skip_reason == NULL);
+    // Stage 6 (c): the task's own skip reason survives the
+    // parallel run — it no longer depends on the shared log stash.
+    CHECK_STR_EQ(ccb_graph_find(g, "only")->skip_reason,
+      "inputs unchanged");
     ccb_graph_free(g);
     sched_ctx_free(&c);
   }
@@ -470,6 +491,68 @@ int main(void) {
     sched_ctx_free(&c);
   }
 
+  // --- stage 6 (d): a failing task's diag is stamped with its ID ---
+  // Parallel, 1 worker (deterministic): a runs, b fails after
+  // pushing one diag, c depends on b and never starts. The stamp
+  // happens at push time, from the thread-local current task — a
+  // post-run range stamp could not tell two failing tasks apart.
+  {
+    sched_ctx c;
+    sched_ctx_init(&c);
+    ccb_diag_list dl;
+    ccb_diag_list_init(&dl);
+    c.diags = &dl;
+    ccb_graph *g = ccb_graph_create();
+    ccb_task *a = ccb_graph_add_task(g, "a", "test",
+      CCB_TASK_CACHE_FINGERPRINT, record_run, NULL);
+    ccb_task *b = ccb_graph_add_task(g, "b", "test",
+      CCB_TASK_CACHE_FINGERPRINT, fail_diag_run, NULL);
+    ccb_task *cc = ccb_graph_add_task(g, "c", "test",
+      CCB_TASK_CACHE_FINGERPRINT, record_run, NULL);
+    CCB_UNUSED(a);
+    CCB_UNUSED(b);
+    CCB_UNUSED(cc);
+    ccb_task_add_dep(b, "a");
+    ccb_task_add_dep(cc, "b");
+    CHECK(ccb_graph_execute_parallel(g, &c, &log, &dl, 1) ==
+      CCB_ERR_BUILD);
+    CHECK(dl.count == 1);
+    CHECK_STR_EQ(dl.items[0].code, "CCB-E3004");
+    CHECK_STR_EQ(dl.items[0].task_id, "b");
+    CHECK(cc->state == CCB_TASK_CANCELLED);
+    ccb_diag_list_free(&dl);
+    ccb_graph_free(g);
+    sched_ctx_free(&c);
+  }
+
+  // --- stage 6 (d): same stamp through the sequential executor ---
+  {
+    sched_ctx c;
+    sched_ctx_init(&c);
+    ccb_diag_list dl;
+    ccb_diag_list_init(&dl);
+    c.diags = &dl;
+    ccb_graph *g = ccb_graph_create();
+    ccb_task *a = ccb_graph_add_task(g, "a", "test",
+      CCB_TASK_CACHE_FINGERPRINT, record_run, NULL);
+    ccb_task *b = ccb_graph_add_task(g, "b", "test",
+      CCB_TASK_CACHE_FINGERPRINT, fail_diag_run, NULL);
+    ccb_task *cc = ccb_graph_add_task(g, "c", "test",
+      CCB_TASK_CACHE_FINGERPRINT, record_run, NULL);
+    CCB_UNUSED(a);
+    CCB_UNUSED(b);
+    CCB_UNUSED(cc);
+    ccb_task_add_dep(b, "a");
+    ccb_task_add_dep(cc, "b");
+    CHECK(ccb_graph_execute(g, &c, &log, &dl) == CCB_ERR_BUILD);
+    CHECK(dl.count == 1);
+    CHECK_STR_EQ(dl.items[0].task_id, "b");
+    CHECK(cc->state == CCB_TASK_CANCELLED);
+    ccb_diag_list_free(&dl);
+    ccb_graph_free(g);
+    sched_ctx_free(&c);
+  }
+
   // --- stage 5: cache deltas are per-task, merged once, by one writer ---
   {
     ccb_cache *cache = ccb_xcalloc(1, sizeof(*cache));
@@ -496,6 +579,15 @@ int main(void) {
     ccb_cache_delta_set_step(&d3, "module-broken", "fpX");
     ccb_cache_delta_free(&d3);
     CHECK(ccb_cache_step_fp(cache, "module-broken") == NULL);
+    // File hashes ride the same delta (stage 6): a task's
+    // fingerprint records land in the cache only when merged.
+    ccb_cache_delta d4;
+    ccb_cache_delta_init(&d4);
+    ccb_cache_delta_set_file(&d4, "src/Main.kt", "aa");
+    CHECK(ccb_cache_file_hash(cache, "src/Main.kt") == NULL);
+    ccb_cache_delta_merge(cache, &d4);
+    CHECK_STR_EQ(ccb_cache_file_hash(cache, "src/Main.kt"), "aa");
+    ccb_cache_delta_free(&d4);
     ccb_cache_delta_free(&d1);
     ccb_cache_delta_free(&d2);
     ccb_cache_free(cache);

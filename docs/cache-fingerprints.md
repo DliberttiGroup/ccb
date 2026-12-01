@@ -486,12 +486,14 @@ present and both must hold.
   shared cache after the task succeeds (a failed task's delta is
   discarded, never published), and the cache file is published at
   most once per build, atomically, from the driver thread only.
-  Fingerprinting/planning still runs single-threaded before any
-  worker starts, so the file-hash map writes in `ccb_fp_add_file`
-  stay single-writer; the remaining steps still write their step
+  Stage 6 extended the delta with the file hashes the task's
+  fingerprint records (`ccb_cache_delta.files`): a module task
+  fingerprints inside its own run, so its file-hash map writes go
+  to its delta, not the shared cache — the driver merges them at
+  the join. The remaining steps still write their step
   fingerprints straight into the shared cache (the module path is
-  the first delta adopter), which is why parallel execution of
-  real build tasks stays off until every step adopts deltas.
+  the first delta adopter); they run alone by the overlap
+  invariant, so they never race a module task.
 - **`tool-probes.json`.** `build/intermediates/tool-probes.json`
   (tool version probes, keyed by path + mtime + size) still writes
   non-atomically — a Step 2 follow-up (D-5 convergence). It feeds
