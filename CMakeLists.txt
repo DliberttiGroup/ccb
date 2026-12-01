@@ -123,6 +123,10 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # tasks; needs the toolchain, so it skips when the SDK is missing.
     add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
+  elseif(test_name STREQUAL "test_tui_cli")
+    # Runs `ccb tui` with piped stdio (non-TTY refusal) and arg
+    # validation only; no toolchain, no build.
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
   else()
     add_test(NAME ${test_name} COMMAND ${test_name})
   endif()
@@ -144,8 +148,8 @@ add_test(NAME fuzz_analyze_flow
 # Test labels: speed (fast/slow) + area. Every test gets exactly one of
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
-# fast counts: config 2, setup 2, pipeline 10, analyze 18, tui 1,
-# misc 7, graph 2, apk 1, profiler 1 (= 44).
+# fast counts: config 2, setup 2, pipeline 10, analyze 18, tui 2,
+# misc 7, graph 2, apk 1, profiler 1 (= 45).
 # slow counts: pipeline 6, dexcheck 1, daemon 1, maven 1, modules 1,
 # library 1, native 1, analyze 1, profiler 1 (= 14).
 set_tests_properties(test_config test_toml
@@ -168,7 +172,7 @@ set_tests_properties(test_hash test_json test_proc test_str test_zip test_repro
   test_init_gaps
   PROPERTIES LABELS "fast;misc")
 set_tests_properties(test_graph test_sched PROPERTIES LABELS "fast;graph")
-set_tests_properties(test_tui PROPERTIES LABELS "fast;tui")
+set_tests_properties(test_tui test_tui_cli PROPERTIES LABELS "fast;tui")
 set_tests_properties(test_apk PROPERTIES LABELS "fast;apk")
 set_tests_properties(test_profiler PROPERTIES LABELS "fast;profiler")
 set_tests_properties(test_profiler_build PROPERTIES LABELS "slow;profiler")

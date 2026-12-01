@@ -5,7 +5,8 @@
 A minimal terminal UI library in C, libc only, no ncurses, no
 terminfo database. It has no shipped consumer yet: the preview
 render engine that used it is deleted, and the `ccb tui` panel
-that will use it is a later phase. The caller owns layout;
+renders plain text instead of using this library — see
+[panel.md](panel.md). The caller owns layout;
 this library only paints cells.
 
 ## Model

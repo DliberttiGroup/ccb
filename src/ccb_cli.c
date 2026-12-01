@@ -63,6 +63,8 @@ const char *CCB_USAGE =
   "                                            (JSON-RPC over stdio)\n"
   "  mcp                                       MCP server for LLMs\n"
   "                                            (JSON-RPC over stdio)\n"
+  "  tui [--trace FILE] [--screen NAME]      open the live logic-tree panel\n"
+  "                                            (needs a terminal; q quits)\n"
   "  watch                                     rebuild on save: watch the\n"
   "                                            build inputs and rebuild the\n"
   "                                            affected tasks on change\n"
@@ -399,6 +401,7 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
     { "--package", &a->init_package },
     { "--name", &a->init_name },
     { "--trace", &a->trace },
+    { "--screen", &a->tui_screen },
   };
   for (int i = 1; i < argc; i++) {
     const char *arg = argv[i];
@@ -587,6 +590,7 @@ int ccb_cli_main(int argc, char **argv) {
     { "logcat", ccb_cmd_logcat },
     { "lsp", ccb_cmd_lsp },
     { "mcp", ccb_cmd_mcp },
+    { "tui", ccb_cmd_tui },
     { "watch", ccb_cmd_watch },
     { "version", ccb_cmd_version },
     { "help", ccb_cmd_help },

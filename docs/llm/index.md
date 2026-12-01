@@ -23,6 +23,7 @@
 | [check.md](check.md) | `ccb check`：配置 + 工具链校验与项目告警 |
 | [apk.md](apk.md) | `ccb apk`：检查一个 APK——大小、manifest、签名、对齐、dex |
 | [profiler.md](profiler.md) | 构建性能分析与解释器：`--profile`、`explain`、`cache explain`、`bench` |
+| [panel.md](panel.md) | `ccb tui`：实时逻辑树面板 |
 | [json-protocol.md](json-protocol.md) | `--json` 输出、`--explain`、`--dry-run` |
 | [mcp.md](mcp.md) | `ccb mcp`：面向 LLM 的 MCP 服务器（stdio 上的 JSON-RPC） |
 | [modules.md](modules.md) | `ccb.toml` 中的库模块 |
@@ -89,6 +90,7 @@
 | `*ccb-profiler-record*` | profiler.md | 上次构建记录 |
 | `*ccb-profiler-limits*` | profiler.md | 限制 |
 | `*ccb-profiler-tests*` | profiler.md | 测试 |
+| `*ccb-panel*` | panel.md | `ccb tui` 实时逻辑树面板 |
 | `*ccb-diagnostics-config*` | diagnostics.md | 配置 |
 | `*ccb-diagnostics-toolchain*` | diagnostics.md | 工具链 |
 | `*ccb-diagnostics-build*` | diagnostics.md | 构建 |

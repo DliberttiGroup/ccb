@@ -72,6 +72,8 @@ typedef struct {
   const char *init_name;
   // --trace FILE (lsp only: apply the trace overlay).
   const char *trace;
+  // --screen NAME (tui only: the screen selected at open).
+  const char *tui_screen;
   int kotlinc_daemon_on;
   int kotlinc_daemon_off;
   int help;
@@ -175,6 +177,7 @@ char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags);
 int ccb_cmd_install(ccb_args *a);
 int ccb_cmd_run(ccb_args *a);
 int ccb_cmd_logcat(ccb_args *a);
+int ccb_cmd_tui(ccb_args *a);
 int ccb_cmd_watch(ccb_args *a);
 
 // Runs argv, printing its stderr on failure. Returns 1 on success.
