@@ -120,8 +120,9 @@ static void lsp_extra_add_inputs(char ***paths_io, size_t *n_io,
     for (i = 0; i < nfiles; i++) {
       lsp_str_array_add(paths_io, n_io, cap_io, files[i]);
     }
-    // Strings moved into the list; free the array only.
-    free(files);
+    // lsp_str_array_add copies each string, so free the collected
+    // strings as well as the array.
+    ccb_free_str_array(files, nfiles);
   } else {
     lsp_str_array_add(paths_io, n_io, cap_io, base);
   }
