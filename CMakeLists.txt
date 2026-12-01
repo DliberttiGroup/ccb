@@ -104,6 +104,10 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # `ccb explain` (Phase E acceptance).
     add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
+  elseif(test_name STREQUAL "test_deps")
+    # Runs `ccb deps` (+ --why) on a fixture project; offline
+    # (file:// fixture repo), needs no SDK.
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
   elseif(test_name STREQUAL "test_check_cli")
     # Runs `ccb check` (human + JSON) on three fixture projects;
     # needs the toolchain, so it skips when the SDK is missing.
@@ -149,7 +153,7 @@ add_test(NAME fuzz_analyze_flow
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
 # fast counts: config 2, setup 2, pipeline 10, analyze 18, tui 3,
-# misc 7, graph 2, apk 1, profiler 1 (= 46).
+# misc 7, graph 2, apk 1, profiler 1, maven 1 (= 47).
 # slow counts: pipeline 6, dexcheck 1, daemon 1, maven 1, modules 1,
 # library 1, native 1, analyze 1, profiler 1 (= 14).
 set_tests_properties(test_config test_toml
@@ -176,6 +180,7 @@ set_tests_properties(test_tui test_tui_cli test_panel PROPERTIES LABELS "fast;tu
 set_tests_properties(test_apk PROPERTIES LABELS "fast;apk")
 set_tests_properties(test_profiler PROPERTIES LABELS "fast;profiler")
 set_tests_properties(test_profiler_build PROPERTIES LABELS "slow;profiler")
+set_tests_properties(test_deps PROPERTIES LABELS "fast;maven")
 set_tests_properties(test_aab test_dex_contents test_r8_minify
   test_cache_outputs test_cache_regression test_watch_build
   PROPERTIES LABELS "slow;pipeline")

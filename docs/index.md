@@ -36,6 +36,7 @@ Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
 | [maven-resolve.md](maven-resolve.md) | Maven resolution: transitive dependencies, profiles |
 | [maven-cache.md](maven-cache.md) | Maven cache, hermeticity, lockfile |
 | [maven-troubleshooting.md](maven-troubleshooting.md) | Maven troubleshooting by diagnostic code |
+| [deps.md](deps.md) | `ccb deps`: resolved dependency tree, conflicts, `--why` |
 | [tui.md](tui.md) | Terminal UI library: cells, diffing, input, terminal |
 | [device-setup.md](device-setup.md) | Connecting a device over wireless debugging |
 | [watch.md](watch.md) | `ccb watch`: rebuild on save |
@@ -53,7 +54,8 @@ Maven resolution → [maven-resolve.md](maven-resolve.md). Maven cache and
 lockfile → [maven-cache.md](maven-cache.md). Maven troubleshooting →
 [maven-troubleshooting.md](maven-troubleshooting.md). MCP server →
 [mcp.md](mcp.md). Rebuild on save →
-[watch.md](watch.md).
+[watch.md](watch.md). Dependency tree,
+conflicts, `--why` → [deps.md](deps.md).
 
 ## Tags
 
@@ -111,6 +113,7 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-maven-lockfile*` | maven-cache.md | Lockfile |
 | `*ccb-maven-limits*` | maven.md | Limitations |
 | `*ccb-maven-troubleshooting*` | maven-troubleshooting.md | Troubleshooting |
+| `*ccb-deps*` | deps.md | `ccb deps` |
 | `*ccb-diagnostics*` | diagnostics.md | Diagnostic codes |
 | `*ccb-check*` | check.md | `ccb check` and project warnings |
 | `*ccb-apk*` | apk.md | `ccb apk` and APK inspection |

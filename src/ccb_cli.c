@@ -52,6 +52,8 @@ const char *CCB_USAGE =
   "                                            fingerprint, inputs, toolchain\n"
   "  bench [all|hello|showcase|modules N] [FILE]\n"
   "                                            run the benchmark suite\n"
+  "  deps [--why COORD]                        show the resolved dependency tree,\n"
+  "                                            conflicts, and heaviest dependency\n"
   "  clean                                     remove the build directory\n"
   "                                            (and stop the kotlinc daemon)\n"
   "  daemon stop                               stop the kotlinc daemon\n"
@@ -404,6 +406,7 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
     { "--name", &a->init_name },
     { "--trace", &a->trace },
     { "--screen", &a->tui_screen },
+    { "--why", &a->deps_why },
   };
   for (int i = 1; i < argc; i++) {
     const char *arg = argv[i];
@@ -583,6 +586,7 @@ int ccb_cli_main(int argc, char **argv) {
     { "build", ccb_cmd_build },
     { "cache", ccb_cmd_cache },
     { "graph", ccb_cmd_graph },
+    { "deps", ccb_cmd_deps },
     { "clean", ccb_cmd_clean },
     { "daemon", ccb_cmd_daemon },
     { "doctor", ccb_cmd_doctor },

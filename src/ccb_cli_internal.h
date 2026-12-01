@@ -65,6 +65,7 @@ typedef struct {
   const char *variant;
   const char *graph_affected; // --affected INPUT: list tasks affected by it
   const char *explain_why; // --why FILE (explain only: tasks fed by it)
+  const char *deps_why; // --why COORD (deps only: chain that brought it in)
   const char *command;
   const char *positional;
   const char *positional2; // second positional (cache explain task, bench arg)
@@ -170,6 +171,7 @@ int ccb_cmd_graph(ccb_args *a);
 int ccb_cmd_explain(ccb_args *a);
 int ccb_cmd_cache(ccb_args *a);
 int ccb_cmd_bench(ccb_args *a);
+int ccb_cmd_deps(ccb_args *a);
 int ccb_cmd_daemon(ccb_args *a);
 int ccb_cmd_clean(ccb_args *a);
 int ccb_cmd_doctor(ccb_args *a);

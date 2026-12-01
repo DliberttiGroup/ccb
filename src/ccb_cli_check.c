@@ -15,6 +15,7 @@
 #include "ccb_proc.h"
 #include "ccb_config.h"
 #include "ccb_daemon.h"
+#include "ccb_deps.h"
 #include "ccb_sdk.h"
 #include "ccb_pipeline.h"
 #include "ccb_zip.h"
@@ -615,4 +616,35 @@ int ccb_cmd_graph(ccb_args *a) {
   ccb_config_free(cfg);
   ccb_diag_list_free(&diags);
   return rc == CCB_OK ? 0 : 2;
+}
+
+// `ccb deps [--why COORD]`: resolved dependency tree, conflicts, and
+// heaviest dependency. Cache-only: fails with CCB-E3021 when the
+// project was never prefetched (`ccb setup` first). --json is not
+// supported yet (the JSON form lands with the MCP server, Phase I).
+int ccb_cmd_deps(ccb_args *a) {
+  ccb_diag_list diags;
+  ccb_config *cfg = NULL;
+  ccb_status rc = CCB_OK;
+  int code = 0;
+  ccb_diag_list_init(&diags);
+  if (a->json) {
+    fprintf(stderr, "error: ccb deps --json is not supported yet\n");
+    ccb_diag_list_free(&diags);
+    return 2;
+  }
+  cfg = ccb_load_config_or_die(a, &diags);
+  if (cfg == NULL) {
+    ccb_print_diags(a, &diags);
+    ccb_diag_list_free(&diags);
+    return 2;
+  }
+  rc = ccb_deps_run(cfg, a->deps_why, stdout, &diags);
+  if (rc != CCB_OK) {
+    ccb_print_diags(a, &diags);
+  }
+  code = ccb_exit_code(rc);
+  ccb_config_free(cfg);
+  ccb_diag_list_free(&diags);
+  return code;
 }
