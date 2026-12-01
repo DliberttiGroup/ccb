@@ -140,6 +140,10 @@ typedef struct {
 
 extern const char *CCB_USAGE;
 
+// Print one command's help page to stdout (ccb_cli_help.c).
+// Returns 1 when the command has a page, 0 when it does not.
+int ccb_print_help_for(const char *name);
+
 void ccb_print_diags_human(ccb_diag_list *diags);
 void ccb_print_diags(ccb_args *a, ccb_diag_list *diags);
 ccb_config *ccb_load_config_or_die(ccb_args *a, ccb_diag_list *diags);

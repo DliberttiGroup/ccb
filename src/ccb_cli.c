@@ -21,75 +21,6 @@
 
 // ccb_cli implementation, part 1: arg parsing, diag output, init, setup.
 
-// SHA-256 of the official cmdline-tools Linux zip used by `ccb setup`
-// to bootstrap an SDK. Verified against the complete download
-// (commandlinetools-linux-11076708_latest.zip, 153607504 bytes).
-
-const char *CCB_USAGE =
-  "usage: ccb [--json] [--verbose] [--config PATH] [--variant debug|release]\n"
-  "           [--dry-run] [--explain] <command> [args]\n"
-  "\n"
-  "commands:\n"
-  "  apk <file> [--json]                        report size, manifest,\n"
-  "                                            signature, alignment, dex\n"
-  "  init [dir] [--package PKG] [--name NAME]  scaffold a new project\n"
-  "  setup [--yes] [--upgrade] [--print-env]  install missing SDK components\n"
-  "  check [--warnings-as-errors]              validate config + toolchain\n"
-  "                                            and report project warnings\n"
-  "  build [--aab] [--profile]\n"
-  "        [--kotlinc-daemon] [--no-kotlinc-daemon]\n"
-  "                                            build the APK (or .aab with --aab);\n"
-  "                                            with --profile, print the per-task\n"
-  "                                            time table (see profiler.md)\n"
-  "  graph [--aab] [--affected INPUT]          print the build plan (task graph\n"
-  "                                            in execution order) without building;\n"
-  "                                            with --affected, list the tasks a\n"
-  "                                            changed input invalidates instead\n"
-  "  explain <task> [--why FILE]               why a task ran or skipped on the\n"
-  "                                            last build; with --why, list the\n"
-  "                                            tasks a file feeds instead\n"
-  "  cache explain <task>                      why a task is (or is not) cached:\n"
-  "                                            fingerprint, inputs, toolchain\n"
-  "  bench [all|hello|showcase|modules N] [FILE]\n"
-  "                                            run the benchmark suite\n"
-  "  deps [--why COORD]                        show the resolved dependency tree,\n"
-  "                                            conflicts, and heaviest dependency\n"
-  "  clean                                     remove the build directory\n"
-  "                                            (and stop the kotlinc daemon)\n"
-  "  daemon stop                               stop the kotlinc daemon\n"
-  "  doctor                                    report toolchain status\n"
-  "  install                                   adb install the built APK\n"
-  "  run                                       install + launch the app\n"
-  "  logcat                                    stream device logs\n"
-  "  lsp [--trace FILE]                      logic-tree server\n"
-  "                                            (JSON-RPC over stdio)\n"
-  "  mcp                                       MCP server for LLMs\n"
-  "                                            (JSON-RPC over stdio)\n"
-  "  tui [--trace FILE] [--screen NAME]      open the project panel\n"
-  "                                            (needs a terminal; q quits;\n"
-  "                                            --trace/--screen open the\n"
-  "                                            logic-tree view instead)\n"
-  "  watch                                     rebuild on save: watch the\n"
-  "                                            build inputs and rebuild the\n"
-  "                                            affected tasks on change\n"
-  "  version                                   print the version\n"
-  "  help [command]                            print help for a command\n";
-
-const char *CCB_INIT_USAGE =
-  "usage: ccb init [dir] [--package PKG] [--name NAME]\n"
-  "\n"
-  "Scaffold a new project in dir (default: the current directory).\n"
-  "\n"
-  "  --package PKG  application id (default: com.example.hello)\n"
-  "  --name NAME    display name (default: hello)\n"
-  "  --json         print one init JSON object instead of created lines\n"
-  "\n"
-  "Defaults: min_sdk 26, target_sdk 35, compile_sdk 35.\n"
-  "The scaffold layout sets android:fitsSystemWindows=\"true\" on the\n"
-  "root view, so content does not draw under the status bar.\n"
-  "Existing files are left untouched; a directory with ccb.toml\n"
-  "already in it fails instead of overwriting.\n";
-
 void ccb_print_diags_human(ccb_diag_list *diags) {
   for (size_t i = 0; i < diags->count; i++) {
     ccb_diag *d = &diags->items[i];
@@ -550,8 +481,7 @@ static int ccb_cmd_version(ccb_args *a) {
 }
 
 static int ccb_cmd_help(ccb_args *a) {
-  if (a->positional != NULL && strcmp(a->positional, "init") == 0) {
-    fputs(CCB_INIT_USAGE, stdout);
+  if (a->positional != NULL && ccb_print_help_for(a->positional)) {
     return 0;
   }
   fputs(CCB_USAGE, stdout);
@@ -565,11 +495,10 @@ int ccb_cli_main(int argc, char **argv) {
     return 2;
   }
   if (a.help) {
-    if (a.command != NULL && strcmp(a.command, "init") == 0) {
-      fputs(CCB_INIT_USAGE, stdout);
-    } else {
-      fputs(CCB_USAGE, stdout);
+    if (a.command != NULL && ccb_print_help_for(a.command)) {
+      return 0;
     }
+    fputs(CCB_USAGE, stdout);
     return 0;
   }
   if (a.command == NULL) {

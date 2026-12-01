@@ -131,6 +131,10 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # Runs `ccb tui` with piped stdio (non-TTY refusal) and arg
     # validation only; no toolchain, no build.
     add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
+  elseif(test_name STREQUAL "test_cli_help")
+    # Runs `ccb help` / `ccb <cmd> --help` for every command; no
+    # toolchain, no build.
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
   else()
     add_test(NAME ${test_name} COMMAND ${test_name})
   endif()
@@ -153,7 +157,7 @@ add_test(NAME fuzz_analyze_flow
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
 # fast counts: config 2, setup 2, pipeline 11, analyze 18, tui 3,
-# misc 7, graph 2, apk 1, profiler 1, maven 1 (= 48).
+# misc 8, graph 2, apk 1, profiler 1, maven 1 (= 49).
 # slow counts: pipeline 6, dexcheck 1, daemon 1, maven 1, modules 1,
 # library 1, native 1, analyze 1, profiler 1 (= 14).
 set_tests_properties(test_config test_toml
@@ -173,7 +177,7 @@ set_tests_properties(test_analyze_checks test_analyze_check
   test_analyze_watch test_mcp fuzz_analyze_flow
   PROPERTIES LABELS "fast;analyze")
 set_tests_properties(test_hash test_json test_proc test_str test_zip test_repro
-  test_init_gaps
+  test_init_gaps test_cli_help
   PROPERTIES LABELS "fast;misc")
 set_tests_properties(test_graph test_sched PROPERTIES LABELS "fast;graph")
 set_tests_properties(test_tui test_tui_cli test_panel PROPERTIES LABELS "fast;tui")
