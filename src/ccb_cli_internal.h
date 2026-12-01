@@ -55,6 +55,7 @@ typedef struct {
   int verbose;
   int dry_run;
   int explain;
+  int profile; // --profile (build only: print the per-task table)
   int yes;
   int upgrade;
   int print_env;
@@ -62,8 +63,10 @@ typedef struct {
   const char *config_path;
   const char *variant;
   const char *graph_affected; // --affected INPUT: list tasks affected by it
+  const char *explain_why; // --why FILE (explain only: tasks fed by it)
   const char *command;
   const char *positional;
+  const char *positional2; // second positional (cache explain task, bench arg)
   const char *init_package;
   const char *init_name;
   // --trace FILE (lsp only: apply the trace overlay).
@@ -161,6 +164,9 @@ int ccb_cmd_apk(ccb_args *a);
 int ccb_cmd_check(ccb_args *a);
 int ccb_cmd_build(ccb_args *a);
 int ccb_cmd_graph(ccb_args *a);
+int ccb_cmd_explain(ccb_args *a);
+int ccb_cmd_cache(ccb_args *a);
+int ccb_cmd_bench(ccb_args *a);
 int ccb_cmd_daemon(ccb_args *a);
 int ccb_cmd_clean(ccb_args *a);
 int ccb_cmd_doctor(ccb_args *a);

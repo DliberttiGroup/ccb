@@ -482,6 +482,7 @@ int ccb_cmd_build(ccb_args *a) {
   opts.verbose = a->verbose;
   opts.dry_run = a->dry_run;
   opts.explain = a->explain;
+  opts.profile = a->profile;
   opts.aab = a->aab;
   opts.kotlinc_daemon_on = a->kotlinc_daemon_on;
   opts.kotlinc_daemon_off = a->kotlinc_daemon_off;
@@ -495,8 +496,14 @@ int ccb_cmd_build(ccb_args *a) {
     // In JSON mode the machine-readable build summary goes out even
     // on failure: it names the failed task and the cancelled ones.
     if (a->json && result.task_summary != NULL) {
-      printf("{\"event\":\"build_summary\",\"tasks\":%s}\n",
+      printf("{\"event\":\"build_summary\",\"tasks\":%s",
         result.task_summary);
+      if (result.profile_json != NULL) {
+        printf(",\"profile\":%s", result.profile_json);
+      }
+      printf("}\n");
+    } else if (!a->json && result.profile_text != NULL) {
+      fputs(result.profile_text, stdout);
     }
     ccb_print_diags(a, &diags);
     ccb_build_result_free(&result);
@@ -521,6 +528,12 @@ int ccb_cmd_build(ccb_args *a) {
       if (result.task_summary != NULL) {
         ccb_json_field_raw(&s, &first, "tasks", result.task_summary);
       }
+      // Profile table (--profile): same rows as the human table,
+      // as a JSON array (see docs/profiler.md).
+      if (result.profile_json != NULL) {
+        ccb_json_field_raw(&s, &first, "profile",
+          result.profile_json);
+      }
       ccb_str_append(&s, "}");
       printf("%s\n", s.buf);
       ccb_str_free(&s);
@@ -528,6 +541,9 @@ int ccb_cmd_build(ccb_args *a) {
       printf("up to date: %s\n", result.apk_path);
     } else {
       printf("built %s\n", result.apk_path);
+    }
+    if (!a->json && result.profile_text != NULL) {
+      fputs(result.profile_text, stdout);
     }
   }
   ccb_build_result_free(&result);

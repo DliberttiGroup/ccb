@@ -116,6 +116,13 @@ typedef struct {
   int steps_run;
   int steps_skipped;
   char *tool_fingerprint;
+  // Inputs whose recorded hash differs from the previous build's
+  // (or were never recorded), in first-seen order. Recorded by
+  // ccb_fp_add_file; read by the last-build record. Empty on a
+  // first build: cache_had_steps says whether a previous build
+  // populated the cache at all.
+  ccb_strlist changed_inputs;
+  int cache_had_steps;
   // Completed module/library results awaiting the join: each task
   // returns its task-owned artifact + cache delta, and the driver
   // merges them at merge-manifest (artifacts + deltas) or after

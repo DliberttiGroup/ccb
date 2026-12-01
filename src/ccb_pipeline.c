@@ -19,6 +19,7 @@
 #include "ccb_graph.h"
 #include "ccb_sched.h"
 #include "ccb_pipeline_graph.h"
+#include "ccb_profiler.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #include "ccb_pipeline_internal.h"
@@ -147,6 +148,16 @@ void ccb_fp_free(ccb_fp_builder *b) {
   memset(b, 0, sizeof(*b));
 }
 
+// Record a changed input key once, in first-seen order.
+static void ccb_pipe_record_changed(ccb_pipe *p, const char *key) {
+  for (size_t i = 0; i < p->changed_inputs.n; i++) {
+    if (strcmp(p->changed_inputs.v[i], key) == 0) {
+      return;
+    }
+  }
+  ccb_strlist_push(&p->changed_inputs, ccb_xstrdup(key));
+}
+
 // Hash a file and record it in the fingerprint + cache file map.
 // Returns 0 on success, -1 on read failure. A task-owned delta
 // (b->file_delta, module tasks) takes the record instead of the
@@ -158,6 +169,22 @@ int ccb_fp_add_file(ccb_pipe *p, ccb_fp_builder *b, const char *path) {
   }
   char *key = ccb_rel_key(p, path);
   ccb_fp_add(b, key, hash);
+  // Changed-input evidence (Phase E): when the cache held a hash
+  // for this input, a different hash now means the input changed
+  // since the previous build. Recorded before the cache map is
+  // overwritten, and only when a previous build populated the
+  // cache — on a first build every input is new, which proves
+  // nothing. The record feeds the last-build file; it never
+  // affects any skip decision. Driver path only
+  // (b->file_delta == NULL): module tasks run on worker threads
+  // and must not touch the shared changed_inputs list; their
+  // hashes go to the task delta, merged at the join (stage 6).
+  if (b->file_delta == NULL && p->cache_had_steps) {
+    const char *old = ccb_cache_file_hash(p->cache, key);
+    if (old == NULL || strcmp(old, hash) != 0) {
+      ccb_pipe_record_changed(p, key);
+    }
+  }
   if (b->file_delta != NULL) {
     ccb_cache_delta_set_file(b->file_delta, key, hash);
   } else {
@@ -590,6 +617,12 @@ static ccb_status ccb_stage0(ccb_pipe *p) {
   } else {
     p->cache = ccb_xcalloc(1, sizeof(*p->cache));
   }
+  // Snapshot for the changed-input record: a cache with step
+  // fingerprints means a previous build ran, so a hash that differs
+  // now is a real change. A tool upgrade emptied the cache above,
+  // so this is 0 there too — everything rebuilds, nothing is
+  // blamed on a file.
+  p->cache_had_steps = p->cache->steps.count > 0;
   return CCB_OK;
 }
 
@@ -638,6 +671,7 @@ static void ccb_pipe_free(ccb_pipe *p) {
   free(p->unsigned_aab);
   free(p->classes_fp);
   free(p->tool_fingerprint);
+  ccb_strlist_free(&p->changed_inputs);
   free(p->merged_manifest);
   free(p->merge_fp);
   free(p->modules_dir);
@@ -660,6 +694,80 @@ void ccb_build_result_free(ccb_build_result *r) {
   r->apk_path = NULL;
   free(r->task_summary);
   r->task_summary = NULL;
+  free(r->profile_json);
+  r->profile_json = NULL;
+  free(r->profile_text);
+  r->profile_text = NULL;
+}
+
+// Compile classpath for a task, or NULL when the task does not
+// compile: the app classpath for compile-code, the scoped module
+// classpath for module-<name>.
+static char *ccb_profile_classpath(ccb_pipe *p, const char *task_id) {
+  if (strcmp(task_id, "compile-code") == 0) {
+    return ccb_build_classpath(p);
+  }
+  if (strncmp(task_id, "module-", 7) != 0) {
+    return NULL;
+  }
+  for (size_t i = 0; i < p->cfg->modules_count; i++) {
+    if (strcmp(p->cfg->modules[i].name, task_id + 7) != 0) {
+      continue;
+    }
+    return ccb_build_module_classpath(p, &p->cfg->modules[i]);
+  }
+  return NULL;
+}
+
+// Fill result->profile_json/profile_text from the graph: per-task
+// durations plus compile classpath size for compile tasks. Runs
+// only for real builds (never explain/dry-run: no task ran there).
+static void ccb_build_profile(ccb_pipe *p, ccb_graph *g,
+    ccb_build_result *r) {
+  ccb_task **order = NULL;
+  size_t norder = 0;
+  if (ccb_graph_plan(g, &order, &norder) != CCB_OK) {
+    return;
+  }
+  ccb_profile_row *rows =
+    ccb_xcalloc(norder == 0 ? 1 : norder, sizeof(*rows));
+  for (size_t i = 0; i < norder; i++) {
+    ccb_task *t = order[i];
+    rows[i].id = t->id;
+    rows[i].duration_ms = t->duration_ms;
+    rows[i].skipped = t->skipped;
+    rows[i].classpath_bytes = -1;
+    rows[i].classpath_entries = -1;
+    char *cp = ccb_profile_classpath(p, t->id);
+    if (cp != NULL) {
+      ccb_classpath_size(cp, &rows[i].classpath_bytes,
+        &rows[i].classpath_entries);
+      free(cp);
+    }
+  }
+  ccb_str js;
+  ccb_str_init(&js);
+  ccb_profile_render_json(rows, norder, &js);
+  r->profile_json = ccb_str_steal(&js);
+  ccb_str hs;
+  ccb_str_init(&hs);
+  ccb_profile_render_human(rows, norder, &hs);
+  r->profile_text = ccb_str_steal(&hs);
+  free(rows);
+  free(order);
+}
+
+// Publish the last-build record `ccb explain` reads: the task
+// summary, the inputs that changed since the previous build, and
+// the run/skip counts. A failed save is ignored: it must never fail
+// the build.
+static void ccb_save_last_build(ccb_pipe *p, ccb_build_result *r,
+    int up_to_date) {
+  char *path = ccb_path_join(p->cfg->build_dir, "ccb-last-build.json");
+  ccb_last_build_save(path, r->task_summary,
+    (const char **)p->changed_inputs.v, p->changed_inputs.n,
+    p->steps_run, p->steps_skipped, up_to_date, p->opts->aab);
+  free(path);
 }
 
 // Stage 6 (f): parallel module execution, opt-in only.
@@ -781,6 +889,16 @@ ccb_status ccb_pipeline_build(const ccb_build_opts *opts, ccb_build_result *resu
     ccb_str_init(&sum);
     ccb_graph_summary_json(g, &sum);
     result->task_summary = ccb_str_steal(&sum);
+  }
+  if (!opts->dry_run && !opts->explain) {
+    // The record and the profile describe this build; both are
+    // published on failure too, so `explain` can answer for the
+    // build that just failed.
+    ccb_save_last_build(&p, result,
+      rc == CCB_OK && p.steps_run == 0);
+    if (opts->profile) {
+      ccb_build_profile(&p, g, result);
+    }
   }
   if (rc != CCB_OK) {
     // Save progress: completed steps stay cached so a retry resumes.

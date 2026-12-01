@@ -95,6 +95,15 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # kotlinc/d8 subprocesses.
     add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
     set_tests_properties(${test_name} PROPERTIES TIMEOUT 900)
+  elseif(test_name STREQUAL "test_profiler")
+    # CLI half needs the binary (fixture records, no toolchain);
+    # unit half runs without it.
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
+  elseif(test_name STREQUAL "test_profiler_build")
+    # Cold + no-op + incremental hello builds with --profile and
+    # `ccb explain` (Phase E acceptance).
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 600)
   elseif(test_name STREQUAL "test_check_cli")
     # Runs `ccb check` (human + JSON) on three fixture projects;
     # needs the toolchain, so it skips when the SDK is missing.
@@ -136,9 +145,9 @@ add_test(NAME fuzz_analyze_flow
 # each. `ctest -L fast` is the quick gate (no real Android build, seconds);
 # `ctest -L <area>` runs one area; plain `ctest` runs the full suite.
 # fast counts: config 2, setup 2, pipeline 10, analyze 18, tui 1,
-# misc 7, graph 2, apk 1 (= 43).
+# misc 7, graph 2, apk 1, profiler 1 (= 44).
 # slow counts: pipeline 6, dexcheck 1, daemon 1, maven 1, modules 1,
-# library 1, native 1, analyze 1 (= 13).
+# library 1, native 1, analyze 1, profiler 1 (= 14).
 set_tests_properties(test_config test_toml
   PROPERTIES LABELS "fast;config")
 set_tests_properties(test_sdk_tools test_setup
@@ -161,6 +170,8 @@ set_tests_properties(test_hash test_json test_proc test_str test_zip test_repro
 set_tests_properties(test_graph test_sched PROPERTIES LABELS "fast;graph")
 set_tests_properties(test_tui PROPERTIES LABELS "fast;tui")
 set_tests_properties(test_apk PROPERTIES LABELS "fast;apk")
+set_tests_properties(test_profiler PROPERTIES LABELS "fast;profiler")
+set_tests_properties(test_profiler_build PROPERTIES LABELS "slow;profiler")
 set_tests_properties(test_aab test_dex_contents test_r8_minify
   test_cache_outputs test_cache_regression test_watch_build
   PROPERTIES LABELS "slow;pipeline")

@@ -22,6 +22,7 @@
 | [diagnostics.md](diagnostics.md) | 每个 `CCB-E` / `CCB-P` 代码与退出码 |
 | [check.md](check.md) | `ccb check`：配置 + 工具链校验与项目告警 |
 | [apk.md](apk.md) | `ccb apk`：检查一个 APK——大小、manifest、签名、对齐、dex |
+| [profiler.md](profiler.md) | 构建性能分析与解释器：`--profile`、`explain`、`cache explain`、`bench` |
 | [json-protocol.md](json-protocol.md) | `--json` 输出、`--explain`、`--dry-run` |
 | [mcp.md](mcp.md) | `ccb mcp`：面向 LLM 的 MCP 服务器（stdio 上的 JSON-RPC） |
 | [modules.md](modules.md) | `ccb.toml` 中的库模块 |
@@ -32,7 +33,7 @@
 
 ## 事实的归属
 
-每个事实只有一个归属。工具链 → [setup.md](setup.md)。安装工具 → [setup-tools.md](setup-tools.md)。构建命令 → [README](../../README.md)。流水线 → [build.md](build.md)。Daemon → [build-daemon.md](build-daemon.md)。发布二进制 → [build-release.md](build-release.md)。测试数量 → [build-tests.md](build-tests.md)。APK 检查 → [apk.md](apk.md)。错误代码含义与退出码 → [diagnostics.md](diagnostics.md)。实测数字 → [build.md](build.md)。按保存重建 → [watch.md](watch.md)。
+每个事实只有一个归属。工具链 → [setup.md](setup.md)。安装工具 → [setup-tools.md](setup-tools.md)。构建命令 → [README](../../README.md)。流水线 → [build.md](build.md)。Daemon → [build-daemon.md](build-daemon.md)。发布二进制 → [build-release.md](build-release.md)。测试数量 → [build-tests.md](build-tests.md)。APK 检查 → [apk.md](apk.md)。性能分析与解释器 → [profiler.md](profiler.md)。错误代码含义与退出码 → [diagnostics.md](diagnostics.md)。实测数字 → [build.md](build.md)。按保存重建 → [watch.md](watch.md)。
 
 ## 标签
 
@@ -79,6 +80,15 @@
 | `*ccb-diagnostics*` | diagnostics.md | 诊断代码 |
 | `*ccb-check*` | check.md | `ccb check` 与项目告警 |
 | `*ccb-apk*` | apk.md | `ccb apk` 与 APK 检查 |
+| `*ccb-profiler*` | profiler.md | 构建性能分析与解释器 |
+| `*ccb-profiler-profile*` | profiler.md | Profile |
+| `*ccb-profiler-explain*` | profiler.md | 解释一个任务 |
+| `*ccb-profiler-why*` | profiler.md | 解释一个文件 |
+| `*ccb-profiler-cache*` | profiler.md | 缓存解释 |
+| `*ccb-profiler-bench*` | profiler.md | Bench |
+| `*ccb-profiler-record*` | profiler.md | 上次构建记录 |
+| `*ccb-profiler-limits*` | profiler.md | 限制 |
+| `*ccb-profiler-tests*` | profiler.md | 测试 |
 | `*ccb-diagnostics-config*` | diagnostics.md | 配置 |
 | `*ccb-diagnostics-toolchain*` | diagnostics.md | 工具链 |
 | `*ccb-diagnostics-build*` | diagnostics.md | 构建 |

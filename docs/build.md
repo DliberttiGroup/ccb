@@ -157,7 +157,8 @@ stored; only the keystore path and the input APK hash are.
 
 Cache lives at `build/ccb-cache.json`. Missing or corrupt cache means
 "rebuild everything", never an error. `ccb clean` removes `build/`,
-cache included.
+cache included. Every build also writes `build/ccb-last-build.json`,
+the record `ccb explain` reads; see [profiler.md](profiler.md).
 
 ## Reproducible builds
 

@@ -56,7 +56,7 @@
 - `--explain` 会打印运行/跳过计划而不执行。它在 `link` 下游是保守的——见 [json-protocol.md](json-protocol.md)。
 - `--dry-run` 会打印确切的命令且不执行任何内容。
 
-缓存位于 `build/ccb-cache.json`。缺失或损坏的缓存意味着“全部重建”，绝不是错误。`ccb clean` 会删除 `build/`，包括缓存。
+缓存位于 `build/ccb-cache.json`。缺失或损坏的缓存意味着“全部重建”，绝不是错误。`ccb clean` 会删除 `build/`，包括缓存。每次构建还会写 `build/ccb-last-build.json`，即 `ccb explain` 读取的记录；见 [profiler.md](profiler.md)。
 
 ## 可复现构建
 

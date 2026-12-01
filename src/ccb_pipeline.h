@@ -17,6 +17,7 @@ typedef struct {
   int dry_run;
   int verbose;
   int explain;
+  int profile;
   int aab;
   int kotlinc_daemon_on;
   int kotlinc_daemon_off;
@@ -36,6 +37,12 @@ typedef struct {
   // {id, state, duration_ms, skipped}), in plan order. Owned; NULL
   // when the build never reached the graph (stage 0 failed).
   char *task_summary;
+  // Profile of the same build (--profile only): per-task wall time,
+  // share of total, and compile classpath size, as a JSON array
+  // (profile_json) and a human table (profile_text). Owned; NULL
+  // unless --profile was passed to a real build.
+  char *profile_json;
+  char *profile_text;
 } ccb_build_result;
 
 // d8 heap sizing (see ccb_d8_heap_mb in ccb_pipeline.c).

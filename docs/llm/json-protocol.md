@@ -34,9 +34,16 @@
 - `ccb --json clean` → `{"event":"clean","removed":true}`
 - `ccb --json doctor`（在项目内）→ `{"event":"doctor","project":"hello","package":"com.example.hello","sdk":"…","build_tools":"35.0.0","kotlin":"2.4.21","java":17,"ndk":null}`
 - `ccb --json doctor`（没有有效项目）→ `{"event":"doctor","config":null,"java":"…","kotlinc":"…","sdk":"…"}`（当存在 `ccb.toml` 但校验失败时，`"config":"invalid"`）
+- `ccb --json explain <task>` → `{"event":"explain","task":"compile-code","state":"done","duration_ms":5211,"skipped":false,"skip_reason":null,"changed_inputs":[…],"step":"compile-code","step_fingerprint":"aaaa…"}`
+- `ccb --json explain --why <file>` → `{"event":"explain_why","file":"…","tasks":["compile-code","dex"]}`
+- `ccb --json cache explain <task>` → `{"event":"cache_explain","task":"compile-code","cached":false,"tool":"match","reasons":[…],"changed_inputs":[…],"missing_inputs":[],"new_inputs":[],"steps":{…}}`
+
+`ccb build --profile` 时 `build_done` / `build_summary` 还会获得一个 `profile` 数组——与人类可读 profile 表相同的行，见 [profiler.md](profiler.md)。
 
 ## `--explain` 与 `--dry-run`
 
 `--explain` 在 stdout 上为每一步打印一行 `step: run|skip (reason)`（即使使用 `--json` 也不输出 JSON——它是一份人类可读的计划）。`--dry-run` 打印将要运行的、经过 shell 引用的确切命令，每行一条，不执行任何命令。
+
+`--explain` 是构建标志，不是 `ccb explain` 命令：标志预测下次构建，命令报告上次构建。见 [profiler.md](profiler.md)。
 
 Explain 在 `link` 的下游是保守的：当 link 将要运行时，后续步骤会报告 "will change"，即使它们的输入最终证明是相同的（例如字符串值变化会重新生成 `linked.ap_`，但 `R.java` 不变，因此实际构建会跳过 kotlinc，而 explain 预测的是一次运行）。Explain 从不把一次跳过承诺得过满；它可能多预测运行。

@@ -36,13 +36,22 @@ const char *CCB_USAGE =
   "  setup [--yes] [--upgrade] [--print-env]  install missing SDK components\n"
   "  check                                     validate config + toolchain\n"
   "                                            and report project warnings\n"
-  "  build [--aab]\n"
+  "  build [--aab] [--profile]\n"
   "        [--kotlinc-daemon] [--no-kotlinc-daemon]\n"
-  "                                            build the APK (or .aab with --aab)\n"
+  "                                            build the APK (or .aab with --aab);\n"
+  "                                            with --profile, print the per-task\n"
+  "                                            time table (see profiler.md)\n"
   "  graph [--aab] [--affected INPUT]          print the build plan (task graph\n"
   "                                            in execution order) without building;\n"
   "                                            with --affected, list the tasks a\n"
   "                                            changed input invalidates instead\n"
+  "  explain <task> [--why FILE]               why a task ran or skipped on the\n"
+  "                                            last build; with --why, list the\n"
+  "                                            tasks a file feeds instead\n"
+  "  cache explain <task>                      why a task is (or is not) cached:\n"
+  "                                            fingerprint, inputs, toolchain\n"
+  "  bench [all|hello|showcase|modules N] [FILE]\n"
+  "                                            run the benchmark suite\n"
   "  clean                                     remove the build directory\n"
   "                                            (and stop the kotlinc daemon)\n"
   "  daemon stop                               stop the kotlinc daemon\n"
@@ -369,6 +378,7 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
     { "--verbose", &a->verbose },
     { "--dry-run", &a->dry_run },
     { "--explain", &a->explain },
+    { "--profile", &a->profile },
     { "--yes", &a->yes },
     { "--upgrade", &a->upgrade },
     { "--print-env", &a->print_env },
@@ -382,6 +392,7 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
     const char **slot;
   } values[] = {
     { "--affected", &a->graph_affected },
+    { "--why", &a->explain_why },
     { "--config", &a->config_path },
     { "--variant", &a->variant },
     { "--package", &a->init_package },
@@ -430,6 +441,8 @@ static int ccb_parse_args(int argc, char **argv, ccb_args *a) {
       a->command = arg;
     } else if (a->positional == NULL) {
       a->positional = arg;
+    } else if (a->positional2 == NULL) {
+      a->positional2 = arg;
     } else {
       return -1;
     }
@@ -560,11 +573,14 @@ int ccb_cli_main(int argc, char **argv) {
     { "init", ccb_cmd_init },
     { "setup", ccb_cmd_setup },
     { "check", ccb_cmd_check },
+    { "bench", ccb_cmd_bench },
     { "build", ccb_cmd_build },
+    { "cache", ccb_cmd_cache },
     { "graph", ccb_cmd_graph },
     { "clean", ccb_cmd_clean },
     { "daemon", ccb_cmd_daemon },
     { "doctor", ccb_cmd_doctor },
+    { "explain", ccb_cmd_explain },
     { "install", ccb_cmd_install },
     { "run", ccb_cmd_run },
     { "logcat", ccb_cmd_logcat },

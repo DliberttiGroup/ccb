@@ -26,7 +26,9 @@ Task events carry the task ID and per-task timing; `result` is `done`,
 the skip logged no reason). `build_done` gains a `tasks` array with one
 `{id, state, duration_ms, skipped, skip_reason}` object per task in
 plan order (see [graph engine](graph.md)); `skip_reason` is the
-reason string for a skipped task, else `null`. On a failed
+reason string for a skipped task, else `null`. With `--profile` it
+also gains a `profile` array — same rows as the human profile table,
+see [profiler.md](profiler.md). On a failed
 build the same array goes out as a standalone
 `{"event":"build_summary","tasks":[...]}` object, before the
 diagnostics, so the failed and cancelled tasks are machine-readable
@@ -72,6 +74,9 @@ Verbose mode streams tool output as events:
 | `ccb --json clean` | `{"event":"clean","removed":true}` |
 | `ccb --json doctor` (in a project) | `{"event":"doctor","project":"hello","package":"com.example.hello","sdk":"…","build_tools":"35.0.0","kotlin":"2.4.21","java":17,"ndk":null}` |
 | `ccb --json doctor` (no valid project) | `{"event":"doctor","config":null,"java":"…","kotlinc":"…","sdk":"…"}` (`"config":"invalid"` when a `ccb.toml` exists but fails validation) |
+| `ccb --json explain <task>` | `{"event":"explain","task":"compile-code","state":"done","duration_ms":5211,"skipped":false,"skip_reason":null,"changed_inputs":[…],"step":"compile-code","step_fingerprint":"aaaa…"}` |
+| `ccb --json explain --why <file>` | `{"event":"explain_why","file":"…","tasks":["compile-code","dex"]}` |
+| `ccb --json cache explain <task>` | `{"event":"cache_explain","task":"compile-code","cached":false,"tool":"match","reasons":[…],"changed_inputs":[…],"missing_inputs":[],"new_inputs":[],"steps":{…}}` |
 
 ## `--explain` and `--dry-run`
 
@@ -81,6 +86,10 @@ Verbose mode streams tool output as events:
 (not JSON, even with `--json` — it is a human-readable plan).
 `--dry-run` prints the exact shell-quoted commands that would run, one per
 line, and executes nothing.
+
+`--explain` is a build flag, not the `ccb explain` command: the flag
+predicts the next build, the command reports on the last one. See
+[profiler.md](profiler.md).
 
 Explain is conservative downstream of `link`: when link will run, later
 steps report "will change" even if their inputs turn out identical (e.g. a
