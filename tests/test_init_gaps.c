@@ -9,10 +9,47 @@
 #include "ccb_fs.h"
 #include "ccb_proc.h"
 #include "ccb_str.h"
+#include <sys/stat.h>
 #include <unistd.h>
 
 static char BASE[256];
 #define B(rel) ccb_test_path(BASE, rel)
+
+// Dir of this test source (__FILE__-relative), for repo fixtures.
+static void test_dir(ccb_str *out) {
+  const char *file = __FILE__;
+  const char *slash = strrchr(file, '/');
+  if (slash != NULL && slash != file) {
+    ccb_str_append_n(out, file, (size_t)(slash - file));
+  } else {
+    ccb_str_append(out, ".");
+  }
+}
+
+// Resolve a repo file: __FILE__-relative first, then the
+// repo-relative fallback. Returns a malloc'd path, or NULL.
+static char *repo_file(const char *rel, const char *fallback) {
+  ccb_str dir;
+  ccb_str path;
+  struct stat st;
+  ccb_str_init(&dir);
+  test_dir(&dir);
+  ccb_str_init(&path);
+  ccb_str_append(&path, dir.buf != NULL ? dir.buf : ".");
+  ccb_str_append(&path, rel);
+  if (stat(path.buf != NULL ? path.buf : "", &st) == 0) {
+    char *out = ccb_xstrdup(path.buf);
+    ccb_str_free(&path);
+    ccb_str_free(&dir);
+    return out;
+  }
+  ccb_str_free(&path);
+  ccb_str_free(&dir);
+  if (stat(fallback, &st) == 0) {
+    return ccb_xstrdup(fallback);
+  }
+  return NULL;
+}
 
 static int contains(const char *hay, const char *needle) {
   return hay != NULL && needle != NULL && strstr(hay, needle) != NULL;
@@ -73,6 +110,25 @@ int main(int argc, char **argv) {
       CHECK(contains(toml, "target_sdk = 35"));
       CHECK(contains(toml, "compile_sdk = 35"));
       free(toml);
+    }
+  }
+
+  // examples/hello is the scaffold's shipped twin: its layout root
+  // carries fitsSystemWindows too, so the example matches the
+  // documented scaffold behavior.
+  {
+    char *hello_layout = repo_file(
+      "/../examples/hello/src/main/res/layout/activity_main.xml",
+      "examples/hello/src/main/res/layout/activity_main.xml");
+    CHECK(hello_layout != NULL);
+    if (hello_layout != NULL) {
+      char *layout = ccb_test_try_read(hello_layout);
+      CHECK(layout != NULL);
+      if (layout != NULL) {
+        CHECK(contains(layout, "android:fitsSystemWindows=\"true\""));
+        free(layout);
+      }
+      free(hello_layout);
     }
   }
 
