@@ -52,7 +52,10 @@ sets `android:fitsSystemWindows="true"` on the root view, so content does
 not draw under the status bar. `ccb init --help` (or `ccb help init`)
 prints the init options. The same hello
 project ships in the repo as [`examples/hello`](examples/hello) —
-`cd examples/hello && ccb build` builds it.
+`cd examples/hello && ccb build` builds it. The full configuration
+reference is the annotated [`examples/ccb.toml`](examples/ccb.toml):
+every field, its default, and its limits, with the same active core
+`ccb init` generates.
 
 ## Links
 

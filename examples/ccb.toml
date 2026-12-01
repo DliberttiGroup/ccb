@@ -1,0 +1,229 @@
+# Canonical annotated ccb.toml.
+# Copy to a project root as ccb.toml, then edit the active core.
+# Uncomment a section to use it: every field the loader accepts is shown.
+# Active (uncommented) core is exactly what `ccb init` generates.
+# If init changes, update this file to match: one canonical source.
+# Validate any edit with `ccb check`: config errors exit 2.
+# Unknown keys in a known table are a hard error (CCB-E1001).
+# Unknown top-level tables are ignored silently: check spelling.
+# Relative paths resolve against the project root, except [sdk]
+# aapt2 / zipalign / adb and the signing keystore paths, which stay
+# relative to the invocation cwd. Keystore paths get ~ expansion.
+# There is no build_dir key: output always goes to build/.
+# A field marked "default X" may be omitted: the loader fills it in.
+# A field marked "required" must be present or load fails (CCB-E1004).
+
+# Required. Only 1 is supported (CCB-E1003 otherwise).
+ccb_version = 1
+
+[project]
+# Required, non-empty. Display name, no format rule.
+name = "hello"
+# Required, non-empty. Must match the manifest package (build stage 0
+# rejects a mismatch: aapt2 takes the package from the manifest).
+package = "com.example.hello"
+# Required, non-empty. Free-form string, e.g. "1.0".
+version = "1.0"
+# Default 1. Must be >= 0.
+version_code = 1
+# Required. Range 21..36.
+min_sdk = 26
+# Required. Must satisfy min_sdk <= target_sdk <= compile_sdk.
+target_sdk = 35
+# Required. Only 34, 35, or 36.
+compile_sdk = 35
+
+[paths]
+# Required. File, must exist. Relative to the project root.
+manifest = "src/main/AndroidManifest.xml"
+# Optional. Directory, must exist when declared.
+res = "src/main/res"
+# Optional. Directory, must exist when declared.
+kotlin = "src/main/kotlin"
+# Optional. Directory, must exist when declared.
+# assets = "src/main/assets"
+# Optional. Java source root, directory, must exist when declared.
+# java = "src/main/java"
+# Optional. Extra Java source roots, e.g. a vendored SDL2 tree.
+# Each entry is a directory, must exist. Collected alongside java.
+# java_extra = ["third_party/SDL2/java"]
+
+# [sdk]
+# All keys optional. Omit the whole table to use env vars and defaults.
+# home and kotlin_home fall back to env vars (see below); build_tools
+# is config-or-default only; ndk_version has no default and is
+# required when [ndk] is present.
+# home: SDK directory. Order: config, ANDROID_HOME, ANDROID_SDK_ROOT,
+# ~/Android/Sdk.
+# home = "/opt/android-sdk"
+# build_tools: build-tools version directory name. Default "35.0.0".
+# build_tools = "35.0.0"
+# ndk_version: NDK version directory name under $sdk_home/ndk.
+# Required when [ndk] is present (CCB-E2007 otherwise).
+# ndk_version = "27.2.12479018"
+# kotlin_home: kotlinc install. Order: config, KOTLIN_HOME, then PATH.
+# kotlin_home = "/opt/kotlinc"
+# r8_jar: path to an r8 jar. Needed for release + minify (see [build]).
+# r8_jar = "tools/r8.jar"
+# Tool overrides. Stored exactly as written: a relative value stays
+# relative to the invocation cwd, never rebased to the project root.
+# No existence check at load: resolved at build stage 0.
+# aapt2 = "/opt/android-sdk/build-tools/35.0.0/aapt2"
+# zipalign = "/opt/android-sdk/build-tools/35.0.0/zipalign"
+# adb = "/opt/android-sdk/platform-tools/adb"
+
+# [signing.debug]
+# Both keys optional. Omit the table for the standard debug key.
+# store: keystore path, ~ expanded. Relative paths are cwd-relative,
+# not project-relative. Default ~/.android/debug.keystore,
+# auto-created by the build when missing. Must exist when declared.
+# store = "~/.android/debug.keystore"
+# alias: key alias. Default "androiddebugkey".
+# alias = "androiddebugkey"
+
+# [signing.release]
+# Present means the table exists: then all four keys are required.
+# Passwords are env var NAMES, never literal passwords in this file.
+# store: keystore path, ~ expanded. Relative paths are cwd-relative,
+# not project-relative. Must exist.
+# store = "~/release.keystore"
+# alias: key alias.
+# alias = "release"
+# store_password_env: env var holding the keystore password.
+# store_password_env = "CCB_RELEASE_STORE_PASSWORD"
+# key_password_env: env var holding the key password.
+# key_password_env = "CCB_RELEASE_KEY_PASSWORD"
+
+# [build]
+# All keys optional. Omit the whole table for debug defaults.
+# variant: "debug" (default) or "release". `ccb --variant` overrides it.
+# variant = "debug"
+# minify: default false. Release only (CCB-E1005 with debug).
+# Requires proguard_rules below. Uses r8 (see [sdk] r8_jar).
+# minify = true
+# shrink_resources: default false. true is rejected (CCB-E1005):
+# resource shrinking is not implemented, so it must stay false.
+# shrink_resources = false
+# jvm_target: default "17". Only "11" or "17".
+# jvm_target = "17"
+# proguard_rules: path to the ProGuard/R8 rules file, must exist.
+# Required when minify is true (CCB-E1004 otherwise).
+# proguard_rules = "proguard-rules.pro"
+# kotlinc_daemon: default false. Opt-in kotlinc compiler daemon.
+# kotlinc_daemon = true
+# kotlinc_daemon_idle_seconds: default 300. Range 60..3600.
+# kotlinc_daemon_idle_seconds = 300
+# kotlin_plugins: kotlinc compiler-plugin jars, resolved via Maven.
+# Coordinates must be exact versions: ranges, LATEST, RELEASE, and
+# -SNAPSHOT are rejected (the plugin must match the kotlinc version).
+# kotlin_plugins = ["org.jetbrains.kotlin:kotlin-serialization-compiler-plugin:2.4.21"]
+# kotlin_plugin_options: "plugin-id:key=value", passed as
+# -P plugin:<id>:<key>=<value>.
+# kotlin_plugin_options = ["kotlinx-serialization:json=enabled"]
+
+# [deps]
+# All keys optional. Omit the table for a dependency-free project.
+# jars: local .jar files. Paths resolve against the project root.
+# Each file must exist. Added to the compile classpath and dex input.
+# jars = ["libs/helper.jar"]
+# aars: local .aar files. Same path and existence rules as jars.
+# aars = ["libs/widget.aar"]
+# maven: remote coordinates "group:artifact:version". Exact versions,
+# version ranges "[1.0,2.0)", LATEST, RELEASE, and -SNAPSHOT are all
+# accepted. Resolved to cache paths later; `ccb setup` prefetches.
+# maven = ["com.google.code.gson:gson:2.10.1"]
+# maven_central: default false. Google Maven is always searched first;
+# true also searches Maven Central, before maven_repos.
+# maven_central = true
+# maven_exclude: "group:artifact" (every version) or
+# "group:artifact:version" (that version only). An excluded artifact
+# never resolves, even transitively. Excluding a direct dependency
+# is a config error (CCB-E1005): remove one of the two.
+# maven_exclude = ["com.example:old-lib"]
+# maven_repos: extra repositories, searched after Google Maven (and
+# Maven Central when enabled), in declared order. Each entry is "url"
+# or "url username password-source", where the password source is
+# "env:VAR" (read at resolve time) or a literal password. Prefer
+# env:VAR: a literal password in this file is stored in plain text.
+# maven_repos = ["https://repo.example.com/maven2"]
+# maven_profiles: profile ids activated explicitly (like mvn -P).
+# A profile with <activeByDefault> is active only when this list
+# is empty.
+# maven_profiles = ["with-ndk"]
+# maven_pgp_keys: path to an armored OpenPGP public-key file.
+# When set, every downloaded aar/jar must carry a valid .asc
+# signature from a key in this file (CCB-E3026 otherwise).
+# When unset, checksums only.
+# maven_pgp_keys = "keys/maven-pgp.asc"
+
+# [ndk]
+# Present means native code is built. Requires [sdk] ndk_version.
+# abis: required when [ndk] is present, must not be empty.
+# Only "arm64-v8a", "armeabi-v7a", "x86_64", "x86" are known.
+# abis = ["arm64-v8a"]
+# c_sources: explicit C/C++ source files, each must exist.
+# Must be empty when [cmake] is present (cmake replaces this step).
+# c_sources = ["src/main/cpp/native.c"]
+# cflags: extra flags passed verbatim to clang per source file.
+# cflags = ["-O2"]
+
+# [cmake]
+# Present means an existing CMakeLists.txt drives the native build
+# instead of CCB's own clang-per-source step. Built .so files are
+# packaged exactly like [ndk]-built libs.
+# Requires [ndk] abis (packaging needs to know which ABIs to include).
+# Forbids ndk.c_sources: [cmake] replaces the [ndk] clang step.
+# lists: required when [cmake] is present. Path to CMakeLists.txt,
+# must exist.
+# lists = "src/main/cpp/CMakeLists.txt"
+# args: extra arguments appended verbatim to the cmake configure
+# command, e.g. "-DFOO=ON".
+# args = ["-DFOO=ON"]
+
+# [modules.<name>]
+# One table per library module. The app module is the only APK output;
+# each module builds into an intermediate AAR. Modules build in
+# topological order, dependencies first.
+# dir: required. Module root, must exist. Standard layout under it,
+# mirroring [paths]: src/main/AndroidManifest.xml (required),
+# src/main/res, src/main/assets, src/main/kotlin, src/main/java
+# (each optional; absent means the module has no such input).
+# depends: optional, default []. Other module names this module
+# depends on. Names must be declared (CCB-E1011 otherwise).
+# Cycles are rejected (CCB-E1010, naming the cycle path).
+# A module manifest must declare a package, and it must differ from
+# the app package and from every other module/library package.
+# [modules.base]
+# dir = "libbase"
+# [modules.core]
+# dir = "libcore"
+# depends = ["base"]
+
+# [library]
+# Empty table: marks this project as a library, building an .aar
+# instead of an APK. Any key under it is a hard error (CCB-E1001).
+# [project] name and version become the AAR identity:
+# the build writes build/<name>-<version>.aar.
+# A library project cannot declare [modules.<name>], [ndk],
+# [deps] jars/aars/maven, or path libraries of its own (CCB-E1005):
+# it is built with the consuming app's toolchain and classpath.
+# [library]
+
+# [deps.library.<name>]
+# One table per path library the app consumes. Libraries build
+# before modules. The name must not collide with a module name.
+# path: required. A library project directory or a built .aar file.
+# A project directory must contain a ccb.toml declaring [library]
+# and [project] name/version/package, with a manifest whose package
+# matches [project] package. It must not declare its own deps,
+# modules, or NDK. An .aar file's package is read from the
+# AndroidManifest.xml inside it. Either way the package must differ
+# from the app package and from every other module/library package.
+# [deps.library.orbit]
+# path = "libs/orbit"
+# [deps.library.widget]
+# path = "libs/widget.aar"
+
+# Removed sections: rejected at load, do not re-add.
+# [preview] was removed (CCB-E1017): flow sketches now live in
+# <project>/flow and resources come from [paths] res.

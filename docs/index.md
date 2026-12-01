@@ -25,6 +25,7 @@ Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
 | --- | --- |
 | [diagnostics.md](diagnostics.md) | Every `CCB-E` / `CCB-P` code and exit code |
 | [check.md](check.md) | `ccb check`: config + toolchain validation and project warnings |
+| [examples/ccb.toml](../examples/ccb.toml) | Annotated `ccb.toml`: every field, default, and limit |
 | [apk.md](apk.md) | `ccb apk`: inspect one APK — size, manifest, signature, alignment, dex |
 | [profiler.md](profiler.md) | Build profiler and explainer: `--profile`, `explain`, `cache explain`, `bench` |
 | [panel.md](panel.md) | `ccb tui`: project panel (tasks, diagnostics, modules, dependencies, cache) |
@@ -55,7 +56,8 @@ lockfile → [maven-cache.md](maven-cache.md). Maven troubleshooting →
 [maven-troubleshooting.md](maven-troubleshooting.md). MCP server →
 [mcp.md](mcp.md). Rebuild on save →
 [watch.md](watch.md). Dependency tree,
-conflicts, `--why` → [deps.md](deps.md).
+conflicts, `--why` → [deps.md](deps.md). Config fields, defaults, and
+limits → [examples/ccb.toml](../examples/ccb.toml).
 
 ## Tags
 

@@ -23,6 +23,7 @@
 | --- | --- |
 | [diagnostics.md](diagnostics.md) | 每个 `CCB-E` / `CCB-P` 代码与退出码 |
 | [check.md](check.md) | `ccb check`：配置 + 工具链校验与项目告警 |
+| [examples/ccb.toml](../../examples/ccb.toml) | 带注释的 `ccb.toml`：全部字段、默认值与限制 |
 | [apk.md](apk.md) | `ccb apk`：检查一个 APK——大小、manifest、签名、对齐、dex |
 | [profiler.md](profiler.md) | 构建性能分析与解释器：`--profile`、`explain`、`cache explain`、`bench` |
 | [panel.md](panel.md) | `ccb tui`：项目面板（任务、诊断、模块、依赖、缓存） |
@@ -40,7 +41,7 @@
 
 ## 事实的归属
 
-每个事实只有一个归属。工具链 → [setup.md](setup.md)。安装工具 → [setup-tools.md](setup-tools.md)。构建命令 → [README](../../README.md)。流水线 → [build.md](build.md)。Daemon → [build-daemon.md](build-daemon.md)。发布二进制 → [build-release.md](build-release.md)。测试数量 → [build-tests.md](build-tests.md)。终端 UI 库 → [tui.md](tui.md)。APK 检查 → [apk.md](apk.md)。性能分析与解释器 → [profiler.md](profiler.md)。交互式面板 → [panel.md](panel.md)。错误代码含义与退出码 → [diagnostics.md](diagnostics.md)。实测数字 → [build.md](build.md)。Maven 解析 → [maven-resolve.md](maven-resolve.md)。Maven 故障排查 → [maven-troubleshooting.md](maven-troubleshooting.md)。MCP 服务器 → [mcp.md](mcp.md)。按保存重建 → [watch.md](watch.md)。依赖树、冲突、`--why` → [deps.md](deps.md)。
+每个事实只有一个归属。工具链 → [setup.md](setup.md)。安装工具 → [setup-tools.md](setup-tools.md)。构建命令 → [README](../../README.md)。流水线 → [build.md](build.md)。Daemon → [build-daemon.md](build-daemon.md)。发布二进制 → [build-release.md](build-release.md)。测试数量 → [build-tests.md](build-tests.md)。终端 UI 库 → [tui.md](tui.md)。APK 检查 → [apk.md](apk.md)。性能分析与解释器 → [profiler.md](profiler.md)。交互式面板 → [panel.md](panel.md)。错误代码含义与退出码 → [diagnostics.md](diagnostics.md)。实测数字 → [build.md](build.md)。Maven 解析 → [maven-resolve.md](maven-resolve.md)。Maven 故障排查 → [maven-troubleshooting.md](maven-troubleshooting.md)。MCP 服务器 → [mcp.md](mcp.md)。按保存重建 → [watch.md](watch.md)。依赖树、冲突、`--why` → [deps.md](deps.md)。配置字段、默认值与限制 → [examples/ccb.toml](../../examples/ccb.toml)。
 
 ## 标签
 
