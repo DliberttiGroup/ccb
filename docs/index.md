@@ -27,7 +27,7 @@ Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
 | [check.md](check.md) | `ccb check`: config + toolchain validation and project warnings |
 | [apk.md](apk.md) | `ccb apk`: inspect one APK — size, manifest, signature, alignment, dex |
 | [profiler.md](profiler.md) | Build profiler and explainer: `--profile`, `explain`, `cache explain`, `bench` |
-| [panel.md](panel.md) | `ccb tui`: live logic-tree panel |
+| [panel.md](panel.md) | `ccb tui`: project panel (tasks, diagnostics, modules, dependencies, cache) |
 | [json-protocol.md](json-protocol.md) | `--json` output, `--explain`, `--dry-run` |
 | [mcp.md](mcp.md) | `ccb mcp`: MCP server for LLMs (JSON-RPC over stdio) |
 | [modules.md](modules.md) | Library modules in `ccb.toml` |
@@ -123,7 +123,7 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-profiler-record*` | profiler.md | Last-build record |
 | `*ccb-profiler-limits*` | profiler.md | Limits |
 | `*ccb-profiler-tests*` | profiler.md | Tests |
-| `*ccb-panel*` | panel.md | `ccb tui` live logic-tree panel |
+| `*ccb-panel*` | panel.md | `ccb tui` project panel |
 | `*ccb-diagnostics-config*` | diagnostics.md | Config |
 | `*ccb-diagnostics-toolchain*` | diagnostics.md | Toolchain |
 | `*ccb-diagnostics-build*` | diagnostics.md | Build |

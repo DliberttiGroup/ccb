@@ -18,6 +18,7 @@
 #include "ccb_daemon.h"
 #include "ccb_sdk.h"
 #include "ccb_pipeline.h"
+#include "ccb_panel.h"
 #include "ccb_analyze_tree.h"
 #include "ccb_zip.h"
 #include "ccb_cli.h"
@@ -25,13 +26,15 @@
 #include <sys/stat.h>
 #include "ccb_cli_internal.h"
 
-// `ccb tui [--trace FILE] [--screen NAME]`: open the live
-// logic-tree panel for the project found by upward search. The
-// panel spawns `ccb lsp` as a child and renders the tree it
-// publishes; `q` quits and restores the terminal. Exit 0 on a
-// clean quit, 1 when the start screen names no screen or the
-// server ends without publishing, 2 on usage/config errors and
-// when stdin or stdout is not a TTY.
+// `ccb tui [--trace FILE] [--screen NAME]`: open the panel for
+// the project found by upward search. With no flags it opens the
+// five-view panel (tasks, diagnostics, modules, dependencies,
+// cache); with --trace or --screen it opens the live logic-tree
+// panel instead, which spawns `ccb lsp` as a child and renders
+// the tree it publishes. `q` quits and restores the terminal.
+// Exit 0 on a clean quit, 1 when the start screen names no screen
+// or the server ends without publishing, 2 on usage/config errors
+// and when stdin or stdout is not a TTY.
 int ccb_cmd_tui(ccb_args *a) {
   char cwd[4096];
   char *path = NULL;
@@ -51,8 +54,12 @@ int ccb_cmd_tui(ccb_args *a) {
     return 2;
   }
   root = ccb_dirname(path);
+  if (a->trace == NULL && a->tui_screen == NULL) {
+    rc = ccb_panel_run(root, path);
+  } else {
+    rc = an_tree_run(NULL, root, a->trace, a->tui_screen);
+  }
   free(path);
-  rc = an_tree_run(NULL, root, a->trace, a->tui_screen);
   free(root);
   return rc;
 }
