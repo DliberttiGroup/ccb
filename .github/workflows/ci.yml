@@ -4,6 +4,9 @@
 # matches when every changed file is docs, Markdown, or repo metadata).
 # Two jobs (plain + sanitizer), each with the full toolchain: JDK 17,
 # Android SDK, kotlinc 2.4.21.
+# SDK and kotlinc live under $HOME and are cached (actions/cache); the
+# install steps run only on a cache miss. Bump the cache-key version
+# suffix to invalidate a stale cache.
 # The full suite takes 15-30 minutes (each test does real Android builds).
 # For a quick check use the labels (see docs/build.md): -L fast, -L <area>.
 name: CI
@@ -16,6 +19,7 @@ on:
       - 'benchmarks/**'
       - 'llms.txt'
       - 'LICENSE'
+      - '.gitignore'
       - '.github/workflows/release.yml'
   pull_request:
     paths-ignore:
@@ -24,20 +28,18 @@ on:
       - 'benchmarks/**'
       - 'llms.txt'
       - 'LICENSE'
+      - '.gitignore'
       - '.github/workflows/release.yml'
 
 permissions:
   contents: read
+  actions: write # cache save needs it; restore works with read
 
 jobs:
   plain:
-    name: plain (49 tests)
+    name: plain (51 tests)
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      JAVA_HOME: /usr/lib/jvm/temurin-17-jdk-amd64
-      KOTLIN_HOME: /opt/kotlin-2.4.21/kotlinc
     steps:
       - uses: actions/checkout@v4
 
@@ -47,30 +49,60 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # SDK cache: platform 35, build-tools 35, platform-tools, NDK 27.
+      # Key pins the component list; bump v1 to invalidate.
+      - name: Cache Android SDK
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: ~/android-sdk
+          key: android-sdk-v1-35-ndk27-${{ runner.os }}
+
       # Manual install: android-actions/setup-android@v3 runs
       # `sdkmanager tools`, and the legacy "tools" package no longer exists
       # (sdkmanager exits 1, failing the whole job). Install cmdline-tools
       # directly instead; the step below it then installs the components.
       - name: Install Android SDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
         run: |
-          sudo mkdir -p /usr/local/lib/android/sdk/cmdline-tools
+          mkdir -p "$HOME/android-sdk/cmdline-tools"
           curl -sSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
-          sudo mv /tmp/cmdline-tools/cmdline-tools /usr/local/lib/android/sdk/cmdline-tools/latest
-          echo "/usr/local/lib/android/sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
+          mv /tmp/cmdline-tools/cmdline-tools "$HOME/android-sdk/cmdline-tools/latest"
+          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$HOME/android-sdk/platform-tools" >> "$GITHUB_PATH"
+          # GITHUB_PATH applies to later steps only; call sdkmanager
+          # by full path here.
+          SDKMANAGER="$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.0.12077973"
 
-      - name: Install SDK components
+      # Cache hit skips the install step, so set the paths here.
+      - name: Set SDK paths
+        if: steps.cache-sdk.outputs.cache-hit == 'true'
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.0.12077973"
+          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$HOME/android-sdk/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Cache kotlinc 2.4.21
+        id: cache-kotlinc
+        uses: actions/cache@v4
+        with:
+          path: ~/kotlin-2.4.21
+          key: kotlin-2.4.21-${{ runner.os }}
 
       - name: Install kotlinc 2.4.21
+        if: steps.cache-kotlinc.outputs.cache-hit != 'true'
         run: |
           curl -sSL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip
-          sudo mkdir -p /opt/kotlin-2.4.21
-          sudo unzip -q /tmp/kotlin.zip -d /opt/kotlin-2.4.21
-          /opt/kotlin-2.4.21/kotlinc/bin/kotlinc -version
+          mkdir -p "$HOME/kotlin-2.4.21"
+          unzip -q /tmp/kotlin.zip -d "$HOME/kotlin-2.4.21"
+          "$HOME/kotlin-2.4.21/kotlinc/bin/kotlinc" -version
+
+      - name: Set kotlinc path
+        run: echo "KOTLIN_HOME=$HOME/kotlin-2.4.21/kotlinc" >> "$GITHUB_ENV"
 
       - name: Build
         run: |
@@ -81,13 +113,9 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   sanitizer:
-    name: sanitizer (49 tests)
+    name: sanitizer (51 tests)
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      JAVA_HOME: /usr/lib/jvm/temurin-17-jdk-amd64
-      KOTLIN_HOME: /opt/kotlin-2.4.21/kotlinc
     steps:
       - uses: actions/checkout@v4
 
@@ -97,26 +125,53 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Cache Android SDK
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: ~/android-sdk
+          key: android-sdk-v1-35-ndk27-${{ runner.os }}
+
       - name: Install Android SDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
         run: |
-          sudo mkdir -p /usr/local/lib/android/sdk/cmdline-tools
+          mkdir -p "$HOME/android-sdk/cmdline-tools"
           curl -sSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
-          sudo mv /tmp/cmdline-tools/cmdline-tools /usr/local/lib/android/sdk/cmdline-tools/latest
-          echo "/usr/local/lib/android/sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "/usr/local/lib/android/sdk/platform-tools" >> "$GITHUB_PATH"
+          mv /tmp/cmdline-tools/cmdline-tools "$HOME/android-sdk/cmdline-tools/latest"
+          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$HOME/android-sdk/platform-tools" >> "$GITHUB_PATH"
+          # GITHUB_PATH applies to later steps only; call sdkmanager
+          # by full path here.
+          SDKMANAGER="$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.0.12077973"
 
-      - name: Install SDK components
+      - name: Set SDK paths
+        if: steps.cache-sdk.outputs.cache-hit == 'true'
         run: |
-          yes | sdkmanager --licenses
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.0.12077973"
+          echo "ANDROID_HOME=$HOME/android-sdk" >> "$GITHUB_ENV"
+          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$HOME/android-sdk/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Cache kotlinc 2.4.21
+        id: cache-kotlinc
+        uses: actions/cache@v4
+        with:
+          path: ~/kotlin-2.4.21
+          key: kotlin-2.4.21-${{ runner.os }}
 
       - name: Install kotlinc 2.4.21
+        if: steps.cache-kotlinc.outputs.cache-hit != 'true'
         run: |
           curl -sSL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip
-          sudo mkdir -p /opt/kotlin-2.4.21
-          sudo unzip -q /tmp/kotlin.zip -d /opt/kotlin-2.4.21
-          /opt/kotlin-2.4.21/kotlinc/bin/kotlinc -version
+          mkdir -p "$HOME/kotlin-2.4.21"
+          unzip -q /tmp/kotlin.zip -d "$HOME/kotlin-2.4.21"
+          "$HOME/kotlin-2.4.21/kotlinc/bin/kotlinc" -version
+
+      - name: Set kotlinc path
+        run: echo "KOTLIN_HOME=$HOME/kotlin-2.4.21/kotlinc" >> "$GITHUB_ENV"
 
       - name: Build
         run: |

@@ -53,6 +53,7 @@ project ships in the repo as [`examples/hello`](examples/hello) —
 
 ## Links
 
+- [Changelog](CHANGELOG.md)
 - [Documentation](docs/index.md)
 - [LLM docs](docs/llm/index.md)
 - [Specification](requirement.md)
