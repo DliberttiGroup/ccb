@@ -106,6 +106,7 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-maven-plugins*` | maven.md | Compiler plugins |
 | `*ccb-maven-repos*` | maven.md | Repositories |
 | `*ccb-maven-packaging*` | maven.md | Packaging |
+| `*ccb-maven-pgp*` | maven.md | PGP verification |
 | `*ccb-maven-transitive*` | maven-resolve.md | Transitive dependencies |
 | `*ccb-maven-profiles*` | maven-resolve.md | Profiles |
 | `*ccb-maven-cache*` | maven-cache.md | Cache and checksums |

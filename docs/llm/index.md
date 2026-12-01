@@ -90,6 +90,7 @@
 | `*ccb-maven-plugins*` | maven.md | 编译器插件 |
 | `*ccb-maven-repos*` | maven.md | 仓库 |
 | `*ccb-maven-packaging*` | maven.md | 打包类型 |
+| `*ccb-maven-pgp*` | maven.md | PGP 校验 |
 | `*ccb-maven-transitive*` | maven-resolve.md | 传递依赖 |
 | `*ccb-maven-profiles*` | maven-resolve.md | Profiles |
 | `*ccb-maven-cache*` | maven.md | 缓存与校验和 |

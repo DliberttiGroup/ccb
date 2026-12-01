@@ -66,7 +66,7 @@ Details, one per tool:
   `an_project_diagnose`) and returns its diagnostics — the same
   objects the LSP publishes, same codes, same order. It does not
   validate the toolchain: use [`ccb check`](check.md) for that.
-  A project with no usable `[preview]` section returns
+  A project with neither a `flow/` directory nor real Kotlin sources returns
   `"applicable":false` with an empty diagnostics array.
 - `explain` answers from the task graph, no toolchain needed.
   No arguments returns the `build_plan` object (as in

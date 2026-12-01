@@ -62,7 +62,7 @@ shutdown 后的请求。工具执行失败返回 `"isError":true` 的结果，
 - `check` 运行分析核心（`ccb_analyze_project` +
   `an_project_diagnose`），返回其诊断——与 LSP 发布的同一个对象、
   同样的代码、同样的顺序。它不校验工具链：工具链校验用
-  [`ccb check`](check.md)。没有可用 `[preview]` 小节的项目返回
+  [`ccb check`](check.md)。既没有 `flow/` 目录又没有真实 Kotlin 源码的项目返回
   `"applicable":false`，诊断数组为空。
 - `explain` 从任务图回答，不需要工具链。无参数返回 `build_plan`
   对象（与 `ccb graph --json` 相同）。`task` 返回单个任务，带
