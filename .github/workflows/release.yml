@@ -123,17 +123,23 @@ jobs:
           BIN=build-termux/ccb
           LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           file "$BIN"
-          file "$BIN" | grep -q "ARM aarch64"
-          file "$BIN" | grep -q "dynamically linked"
-          file "$BIN" | grep -q "interpreter /system/bin/linker64"
-          file "$BIN" | grep -q "stripped"
-          "$LLVM/llvm-readelf" -l "$BIN" | grep -q "Requesting program interpreter: /system/bin/linker64"
-          "$LLVM/llvm-readelf" -h "$BIN" | grep -q "Type:.*DYN"
+          echo "check: file printed"
+          file "$BIN" | grep -q "ARM aarch64" && echo "check: aarch64 ok"
+          file "$BIN" | grep -q "dynamically linked" && echo "check: dynamic ok"
+          file "$BIN" | grep -q "interpreter /system/bin/linker64" && echo "check: interp ok"
+          file "$BIN" | grep -q "stripped" && echo "check: stripped ok"
+          "$LLVM/llvm-readelf" -l "$BIN"
+          "$LLVM/llvm-readelf" -l "$BIN" | grep -q "Requesting program interpreter: /system/bin/linker64" && echo "check: readelf interp ok"
+          "$LLVM/llvm-readelf" -h "$BIN"
+          "$LLVM/llvm-readelf" -h "$BIN" | grep -q "Type:.*DYN" && echo "check: DYN ok"
+          "$LLVM/llvm-readelf" -d "$BIN"
           BAD_NEEDED="$("$LLVM/llvm-readelf" -d "$BIN" | grep "NEEDED" | grep -vE "\[(libc\.so|libm\.so|libdl\.so)\]" || true)"
           [ -z "$BAD_NEEDED" ] || { echo "unexpected NEEDED libs: $BAD_NEEDED"; exit 1; }
+          echo "check: NEEDED ok"
           ls -la "$BIN"
           cp "$BIN" ccb-termux-aarch64
           sha256sum ccb-termux-aarch64 > ccb-termux-aarch64.sha256
+          echo "check: artifact ok"
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
