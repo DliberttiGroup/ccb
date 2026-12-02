@@ -87,3 +87,67 @@ jobs:
             ccb-linux-aarch64
             ccb-linux-aarch64.sha256
           fail_on_unmatched_files: true
+
+  termux:
+    name: termux-aarch64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check preinstalled NDK
+        run: |
+          set -euo pipefail
+          test -n "${ANDROID_NDK_HOME:-}"
+          test -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          grep -E '^Pkg.Revision = 27\.' "$ANDROID_NDK_HOME/source.properties"
+          cat "$ANDROID_NDK_HOME/source.properties"
+
+      - name: Build dynamic Termux binary
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_NDK_HOME"
+          LLVM="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          cmake -S . -B build-termux \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=none \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCCB_STATIC_RELEASE=OFF
+          cmake --build build-termux -j4 --target ccb
+          "$LLVM/llvm-strip" build-termux/ccb
+
+      - name: Verify the binary
+        run: |
+          set -euo pipefail
+          BIN=build-termux/ccb
+          LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          file "$BIN"
+          file "$BIN" | grep -q "ARM aarch64"
+          file "$BIN" | grep -q "dynamically linked"
+          file "$BIN" | grep -q "interpreter /system/bin/linker64"
+          file "$BIN" | grep -q "stripped"
+          "$LLVM/llvm-readelf" -l "$BIN" | grep -q "Requesting program interpreter: /system/bin/linker64"
+          "$LLVM/llvm-readelf" -h "$BIN" | grep -q "Type:.*DYN"
+          BAD_NEEDED="$("$LLVM/llvm-readelf" -d "$BIN" | grep "NEEDED" | grep -vE "\[(libc\.so|libm\.so|libdl\.so)\]" || true)"
+          [ -z "$BAD_NEEDED" ] || { echo "unexpected NEEDED libs: $BAD_NEEDED"; exit 1; }
+          ls -la "$BIN"
+          cp "$BIN" ccb-termux-aarch64
+          sha256sum ccb-termux-aarch64 > ccb-termux-aarch64.sha256
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ccb-termux-aarch64
+          path: |
+            ccb-termux-aarch64
+            ccb-termux-aarch64.sha256
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ccb-termux-aarch64
+            ccb-termux-aarch64.sha256
+          fail_on_unmatched_files: true
