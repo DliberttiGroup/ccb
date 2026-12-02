@@ -34,10 +34,56 @@ jobs:
           cp build-release/ccb ccb-linux-x86_64
           sha256sum ccb-linux-x86_64 > ccb-linux-x86_64.sha256
 
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ccb-linux-x86_64
+          path: |
+            ccb-linux-x86_64
+            ccb-linux-x86_64.sha256
+
       - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             ccb-linux-x86_64
             ccb-linux-x86_64.sha256
+          fail_on_unmatched_files: true
+
+  linux-arm:
+    name: linux-aarch64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build static release binary
+        run: |
+          cmake --preset release
+          cmake --build build-release -j4
+
+      - name: Verify the binary
+        run: |
+          file build-release/ccb
+          ldd build-release/ccb 2>&1 | grep -q "not a dynamic executable"
+          ./build-release/ccb version
+          ls -la build-release/ccb
+          cp build-release/ccb ccb-linux-aarch64
+          sha256sum ccb-linux-aarch64 > ccb-linux-aarch64.sha256
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ccb-linux-aarch64
+          path: |
+            ccb-linux-aarch64
+            ccb-linux-aarch64.sha256
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ccb-linux-aarch64
+            ccb-linux-aarch64.sha256
           fail_on_unmatched_files: true
