@@ -95,6 +95,7 @@ Every section carries a `*ccb-<slug>*` tag. Find a section by tag here.
 | `*ccb-setup-upgrade*` | setup.md | --upgrade and --print-env |
 | `*ccb-setup-proxy*` | setup.md | Authenticated egress proxies |
 | `*ccb-setup-tools*` | setup-tools.md | Installing tools |
+| `*ccb-setup-rules*` | setup-tools.md | Rules that apply to every tool |
 | `*ccb-setup-jdk*` | setup-tools.md | Installing a missing JDK |
 | `*ccb-setup-kotlinc*` | setup-tools.md | Installing a missing kotlinc |
 | `*ccb-setup-ndk*` | setup-tools.md | Installing the NDK |

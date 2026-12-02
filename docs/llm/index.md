@@ -81,6 +81,7 @@
 | `*ccb-setup-upgrade*` | setup.md | --upgrade 与 --print-env |
 | `*ccb-setup-proxy*` | setup.md | 需要认证的出口代理 |
 | `*ccb-setup-tools*` | setup-tools.md | 安装工具 |
+| `*ccb-setup-rules*` | setup-tools.md | 适用于所有工具的规则 |
 | `*ccb-setup-jdk*` | setup-tools.md | 安装缺失的 JDK |
 | `*ccb-setup-kotlinc*` | setup-tools.md | 安装缺失的 kotlinc |
 | `*ccb-setup-ndk*` | setup-tools.md | 安装 NDK |
