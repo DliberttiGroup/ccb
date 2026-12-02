@@ -540,7 +540,7 @@ static tool_state check_tool(const ccb_config *cfg,
   ccb_diag_list diags;
   ccb_diag_list_init(&diags);
   ccb_sdk *sdk = NULL;
-  if (ccb_sdk_resolve(cfg, &sdk, &diags) != CCB_OK) {
+  if (ccb_sdk_resolve(cfg, &sdk, &diags, NULL) != CCB_OK) {
     ccb_diag_list_free(&diags);
     return TOOL_UNKNOWN;
   }

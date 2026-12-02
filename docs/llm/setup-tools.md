@@ -69,9 +69,9 @@ SDK 的原生工具可能存在却无法运行：在 Termux（aarch64）上，bu
 
 *ccb-setup-custom-paths*
 
-`aapt2`、`zipalign` 和 `adb` 不必来自 SDK。在 `ccb.toml` 中设置 `[sdk] aapt2` / `[sdk] zipalign` / `[sdk] adb`，或使用环境变量 `CCB_AAPT2` / `CCB_ZIPALIGN` / `CCB_ADB`。优先级，从高到低：`[sdk]` 键、环境变量、默认值（aapt2/zipalign 为 `<sdk-home>/build-tools/<version>/<tool>`，adb 为 `<sdk-home>/platform-tools/adb`），然后是 PATH 上可运行的副本。空的环境变量值视同未设置。相对值会按原样使用（相对于工具运行时的当前工作目录，而非项目根目录或 SDK home）。已设置但损坏的覆盖会在任何构建阶段之前失败，错误为 `CCB-E2009`，指明来源和路径——CCB 永远不会静默地从显式选择回退。但缺失或无法运行（架构错误）的默认 SDK 副本会回退到 PATH：“可运行”通过实际启动工具来证明（`aapt2 version`、`adb version`、`zipalign` 不带参数——除 127（执行失败退出码）之外的任何退出码都算数）。`ccb doctor` 和 `ccb check` 会以文本和 `--json` 输出打印 aapt2 和 zipalign 的有效路径及其来源（`config`、`env`、`default` 或 `path`）。
+`aapt2`、`zipalign` 和 `adb` 不必来自 SDK。在 `ccb.toml` 中设置 `[sdk] aapt2` / `[sdk] zipalign` / `[sdk] adb`，或使用环境变量 `CCB_AAPT2` / `CCB_ZIPALIGN` / `CCB_ADB`。优先级，从高到低：`[sdk]` 键、环境变量、默认值（aapt2/zipalign 为 `<sdk-home>/build-tools/<version>/<tool>`，adb 为 `<sdk-home>/platform-tools/adb`），然后是 PATH 上可运行的副本。空的环境变量值视同未设置。相对值会按原样使用（相对于工具运行时的当前工作目录，而非项目根目录或 SDK home）。已设置但损坏的覆盖会告警（`CCB-W2009`，指明来源和路径）并回退到下一个候选——回退是大声的，永不静默。只有当所有候选都不可用时，解析才会以 `CCB-E2009` 失败。覆盖会实际启动验证，而不只是检查可执行性：存在但无法运行的覆盖（架构错误）同样告警并回退。缺失或无法运行（架构错误）的默认 SDK 副本也会回退到 PATH，并在 PATH 副本实际替代它时告警：“可运行”通过实际启动工具来证明（`aapt2 version`、`adb version`、`zipalign` 不带参数——除 127（执行失败退出码）之外的任何退出码都算数）。同样的告警并回退规则适用于 `JAVA_HOME` 的 java（低于 17 或无法运行）和 `KOTLIN_HOME` / `[sdk] kotlin_home` 的 kotlinc（不是 2.x 或无法运行）：接下来尝试 PATH 上的副本。`ccb doctor` 和 `ccb check` 会以文本和 `--json` 输出打印 aapt2 和 zipalign 的有效路径及其来源（`config`、`env`、`default` 或 `path`）。回退告警在两种模式下都打印到 stderr（`--json` 时为 `{"event":"warning",...}`），且不计入 `check --warnings-as-errors`。
 
-例如：在 Termux（aarch64）上，SDK build-tools 的 `aapt2` 是仅 x86-64 的二进制，无法原生运行，而 Termux 软件包的 `aapt2` 可以原生运行。用 `[sdk] aapt2 = "/data/data/com.termux/files/usr/bin/aapt2"`（TOML 值不会经过 shell 展开）或在 shell 中设置 `CCB_AAPT2=$PREFIX/bin/aapt2` 把 CCB 指向它——或者直接安装 Termux 软件包，让 PATH 回退找到它。
+例如：在 Termux（aarch64）上，SDK build-tools 的 `aapt2` 是仅 x86-64 的二进制，无法原生运行，而 Termux 软件包的 `aapt2` 可以原生运行。用 `[sdk] aapt2 = "/data/data/com.termux/files/usr/bin/aapt2"`（TOML 值不会经过 shell 展开）或在 shell 中设置 `CCB_AAPT2=$PREFIX/bin/aapt2` 显式把 CCB 指向它——或者直接安装 Termux 软件包，让 PATH 回退找到它。
 
 ## 下载缓存
 

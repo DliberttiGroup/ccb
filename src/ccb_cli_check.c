@@ -219,7 +219,16 @@ int ccb_cmd_check(ccb_args *a) {
     }
   }
   ccb_sdk *sdk = NULL;
-  if (ccb_sdk_resolve(cfg, &sdk, &diags) != CCB_OK) {
+  ccb_diag_list warnings;
+  ccb_diag_list_init(&warnings);
+  ccb_status src = ccb_sdk_resolve(cfg, &sdk, &diags, &warnings);
+  // Toolchain fallback warnings print even when the resolve
+  // succeeds, and stay out of the analysis warning count below:
+  // they are environment facts, not project warnings, so they
+  // must not fail a --warnings-as-errors run.
+  ccb_print_warnings(a, &warnings);
+  ccb_diag_list_free(&warnings);
+  if (src != CCB_OK) {
     ccb_print_diags(a, &diags);
     ccb_diag_list_free(&diags);
     ccb_config_free(cfg);

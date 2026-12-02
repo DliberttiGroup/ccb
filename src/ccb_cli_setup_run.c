@@ -22,17 +22,7 @@
 #include <sys/stat.h>
 #include "ccb_cli_internal.h"
 
-static void print_diag_warnings(ccb_diag_list *diags, int with_suggestions) {
-  for (size_t i = 0; i < diags->count; i++) {
-    ccb_diag *d = &diags->items[i];
-    fprintf(stderr, "warning: %s: %s\n", d->code, d->message);
-    if (with_suggestions && d->suggestion != NULL) {
-      fprintf(stderr, "  suggestion: %s\n", d->suggestion);
-    }
-  }
-}
-
-static void ccb_setup_final_pass(ccb_config *cfg, long compile_sdk, const char *build_tools) {
+static void ccb_setup_final_pass(ccb_args *a, ccb_config *cfg, long compile_sdk, const char *build_tools) {
   ccb_config *pass_cfg = cfg;
   ccb_config defcfg;
   if (cfg == NULL) {
@@ -43,27 +33,39 @@ static void ccb_setup_final_pass(ccb_config *cfg, long compile_sdk, const char *
   }
   ccb_diag_list diags;
   ccb_diag_list_init(&diags);
+  ccb_diag_list warnings;
+  ccb_diag_list_init(&warnings);
   ccb_sdk *sdk = NULL;
-  if (ccb_sdk_resolve(pass_cfg, &sdk, &diags) == CCB_OK) {
+  if (ccb_sdk_resolve(pass_cfg, &sdk, &diags, &warnings) == CCB_OK) {
     fprintf(stderr, "toolchain check: ok\n");
+    // A resolve that succeeded through a fallback still warns:
+    // the old code only printed on failure, which would have
+    // swallowed exactly this warning.
+    ccb_print_warnings(a, &warnings);
     ccb_sdk_free(sdk);
   } else {
-    print_diag_warnings(&diags, 1);
+    ccb_print_warnings(a, &diags);
     fprintf(stderr, "warning: setup finished with the above gaps; fix them, then rerun `ccb setup` or `ccb check`.\n");
   }
+  ccb_diag_list_free(&warnings);
   ccb_diag_list_free(&diags);
   ccb_diag_list adiags;
   ccb_diag_list_init(&adiags);
-  char *adb = ccb_find_adb(pass_cfg, &adiags);
+  ccb_diag_list awarnings;
+  ccb_diag_list_init(&awarnings);
+  char *adb = ccb_find_adb(pass_cfg, &adiags, &awarnings);
   if (adb == NULL) {
     if (adiags.count > 0) {
-      print_diag_warnings(&adiags, 0);
+      ccb_print_warnings(a, &adiags);
     } else {
       fprintf(stderr, "warning: adb not found: install platform-tools or put adb on PATH to use `ccb install` / `ccb run`.\n");
     }
+  } else {
+    ccb_print_warnings(a, &awarnings);
   }
   free(adb);
   ccb_diag_list_free(&adiags);
+  ccb_diag_list_free(&awarnings);
   if (cfg == NULL) {
     free(defcfg.build_tools);
   }
@@ -118,11 +120,16 @@ static int ccb_setup_java_decide(ccb_args *a, const ccb_jdkinst_info *inst) {
 static int ccb_setup_ensure_java(ccb_args *a) {
   char *java = NULL;
   int java_major = 0;
-  if (ccb_sdk_find_java(&java, &java_major) == CCB_OK) {
+  ccb_diag_list warnings;
+  ccb_diag_list_init(&warnings);
+  if (ccb_sdk_find_java(&java, &java_major, &warnings) == CCB_OK) {
+    ccb_print_warnings(a, &warnings);
+    ccb_diag_list_free(&warnings);
     ccb_configure_java_home(java);
     free(java);
     return 0;
   }
+  ccb_diag_list_free(&warnings);
   {
     ccb_jdkinst_info inst;
     ccb_detect_jdkinst(&inst);
@@ -137,7 +144,7 @@ static int ccb_setup_ensure_java(ccb_args *a) {
       fprintf(stderr, "error: failed to install OpenJDK 17 via %s.\n", inst.display);
       return 3;
     }
-    if (ccb_sdk_find_java(&java, &java_major) != CCB_OK) {
+    if (ccb_sdk_find_java(&java, &java_major, NULL) != CCB_OK) {
       fprintf(stderr,
         "error: installed OpenJDK 17 via %s but java 17+ is still not found.\n"
         "Set JAVA_HOME or put java 17+ on PATH, then run `ccb setup` again.\n",
@@ -685,7 +692,7 @@ static void ccb_setup_print_java_home(void) {
     printf("export JAVA_HOME=\"%s\"\n", jh);
     return;
   }
-  if (ccb_sdk_find_java(&java, &major) != CCB_OK) {
+  if (ccb_sdk_find_java(&java, &major, NULL) != CCB_OK) {
     return;
   }
   derived = ccb_derive_java_home(java);
@@ -790,7 +797,7 @@ int ccb_cmd_setup(ccb_args *a) {
     rc = 3;
     goto out;
   }
-  ccb_setup_final_pass(ctx.cfg, ctx.compile_sdk, ctx.build_tools);
+  ccb_setup_final_pass(a, ctx.cfg, ctx.compile_sdk, ctx.build_tools);
   ccb_setup_print_ready(a, &ctx);
 out:
   ccb_str_free(&ctx.platform);

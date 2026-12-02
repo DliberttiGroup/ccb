@@ -35,6 +35,12 @@ void ccb_diag_set_full(ccb_diag *d, const char *code, const char *phase,
   const char *command, const char *workdir, const char *suggestion);
 void ccb_diag_emit_human(const ccb_diag *d, FILE *f);
 void ccb_diag_emit_json(const ccb_diag *d, FILE *f);
+// Warning form of one diagnostic: human `warning: CODE: message` +
+// suggestion, JSON `{"event":"warning",...}`. Warnings are never
+// errors: they must go through these emitters, never
+// ccb_diag_emit_human / ccb_print_diags, which both say "error".
+void ccb_diag_emit_warning_human(const ccb_diag *d, FILE *f);
+void ccb_diag_emit_warning_json(const ccb_diag *d, FILE *f);
 
 typedef struct {
   ccb_diag *items;
@@ -59,5 +65,10 @@ void ccb_diag_set_current_task(const char *task_id);
 const char *ccb_diag_current_task(void);
 void ccb_diag_list_emit_human(const ccb_diag_list *l, FILE *f);
 void ccb_diag_list_emit_json(const ccb_diag_list *l, FILE *f);
+// Print each diagnostic as a warning (never as an error), human or
+// JSON, on the given stream. CLI use passes stderr: in JSON mode
+// stdout must stay a single parseable object for `check --json` /
+// `doctor --json`, so warning events never go there.
+void ccb_diag_list_emit_warnings(const ccb_diag_list *l, FILE *f, int json);
 
 #endif

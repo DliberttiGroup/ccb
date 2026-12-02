@@ -155,19 +155,28 @@ aapt2` / `[sdk] zipalign` / `[sdk] adb` in `ccb.toml`, or the env vars
 for aapt2/zipalign, `<sdk-home>/platform-tools/adb` for adb), then a
 runnable copy on PATH. Empty env value counts as unset. Relative value is
 used exactly as written (relative to the working directory when the tool
-runs, not to the project root or SDK home). A set-but-broken override fails
-before any build stage with `CCB-E2009` naming the source and the path —
-CCB never silently falls back from an explicit choice. But a default SDK
-copy that is missing or cannot run (wrong architecture) does fall back to
-PATH: "runnable" is proved by spawning the tool (`aapt2 version`, `adb
-version`, `zipalign` with no arguments — any exit except 127, the
-exec-failure exit, counts). `ccb doctor` and `ccb check` print the
+runs, not to the project root or SDK home). A set-but-broken override
+warns (`CCB-W2009`, naming the source and the path) and falls back to
+the next candidate — the fallback is loud, never silent. Only when no
+candidate anywhere is usable does the resolve fail with `CCB-E2009`.
+Overrides are runnable-probed, not just checked for executability: a
+present-but-unrunnable override (wrong architecture) warns and falls
+back the same way. A default SDK copy that is missing or cannot run
+(wrong architecture) also falls back to PATH, with a warning when the
+PATH copy replaces it: "runnable" is proved by spawning the tool
+(`aapt2 version`, `adb version`, `zipalign` with no arguments — any exit
+except 127, the exec-failure exit, counts). The same warn-and-fall-back
+rule covers `JAVA_HOME` java (older than 17 or cannot run) and
+`KOTLIN_HOME` / `[sdk] kotlin_home` kotlinc (not 2.x or cannot run):
+the PATH copy is tried next. `ccb doctor` and `ccb check` print the
 effective path and its source (`config`, `env`, `default`, or `path`) for
-aapt2 and zipalign, in text and `--json` output.
+aapt2 and zipalign, in text and `--json` output. Fallback warnings
+print on stderr in both modes (`{"event":"warning",...}` with `--json`),
+and never count toward `check --warnings-as-errors`.
 
 Example: on Termux (aarch64), the SDK's build-tools `aapt2` is an
 x86-64-only binary that cannot run natively, while the Termux package
-`aapt2` runs natively. Point CCB at it with `[sdk] aapt2 =
+`aapt2` runs natively. Pin CCB at it explicitly with `[sdk] aapt2 =
 "/data/data/com.termux/files/usr/bin/aapt2"` (TOML values are not
 shell-expanded) or `CCB_AAPT2=$PREFIX/bin/aapt2` in the shell — or just
 install the Termux package and let the PATH fallback pick it up.

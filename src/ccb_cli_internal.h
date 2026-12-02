@@ -146,6 +146,7 @@ int ccb_print_help_for(const char *name);
 
 void ccb_print_diags_human(ccb_diag_list *diags);
 void ccb_print_diags(ccb_args *a, ccb_diag_list *diags);
+void ccb_print_warnings(ccb_args *a, ccb_diag_list *warnings);
 ccb_config *ccb_load_config_or_die(ccb_args *a, ccb_diag_list *diags);
 char *ccb_find_sdkmanager(const char *sdk_home);
 int ccb_setup_missing_components(const char *sdk_home, long compile_sdk,
@@ -179,7 +180,7 @@ int ccb_cmd_deps(ccb_args *a);
 int ccb_cmd_daemon(ccb_args *a);
 int ccb_cmd_clean(ccb_args *a);
 int ccb_cmd_doctor(ccb_args *a);
-char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags);
+char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags, ccb_diag_list *warnings);
 // One attached device: serial plus model when `adb devices -l`
 // reports one. Parsed by ccb_parse_adb_devices, freed with
 // ccb_free_devices.

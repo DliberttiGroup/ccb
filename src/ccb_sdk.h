@@ -4,6 +4,9 @@
 // kotlin_home, $KOTLIN_HOME. Java: $JAVA_HOME/bin/java, else PATH.
 // A kotlinc found on PATH also records its home (<home>/bin/kotlinc)
 // so the stdlib resolves; see resolve_kotlin in ccb_sdk.c.
+// A broken explicit tool override warns (CCB-W2009) and falls back
+// to the next candidate — it never fails the resolve on its own.
+// CCB-E2009 fires only when no candidate anywhere is usable.
 // Every missing or wrong-version piece is reported at once.
 #ifndef CCB_SDK_H
 #define CCB_SDK_H
@@ -17,8 +20,11 @@ typedef struct {
   char *build_tools_dir;
   char *build_tools_version;
   char *aapt2;
-  // Where the effective aapt2/zipalign came from: "config", "env", or
-  // "default". Owned strings, always set on a successful resolve.
+  // Where the effective aapt2/zipalign came from: "config", "env",
+  // "default", or "path". Owned strings, always set on a successful
+  // resolve — and always the effective source: after a fallback
+  // from a broken override the source reads "default" or "path",
+  // never the overridden "config"/"env".
   char *aapt2_source;
   char *d8;
   char *apksigner;
@@ -65,8 +71,21 @@ char *ccb_sdk_toolchain_identity(const ccb_sdk *sdk,
 // child's exec-failure exit) and no fatal signal. arg may be NULL
 // for no arguments.
 int ccb_sdk_tool_runnable(const char *path, const char *arg);
+// Try one tool candidate: an owned copy of path when it exists, is
+// executable, and runs under probe (NULL probe = no arguments).
+// On skip, pushes a CCB-W2009 warning naming the reason, unless
+// warnings is NULL. `what` names the candidate for the message
+// ("explicit tool override CCB_AAPT2", "SDK aapt2"); `fallback`
+// names what replaces it ("the default SDK tool", "aapt2 on PATH");
+// `suggestion` is copied onto the warning when non-NULL. Returns
+// NULL with no warning when path is NULL: no candidate was offered.
+char *ccb_sdk_try_tool(const char *path, const char *probe,
+    const char *what, const char *fallback, const char *suggestion,
+    ccb_diag_list *warnings);
 // On failure returns CCB_ERR_TOOLCHAIN, fills diags, leaves *out NULL.
-ccb_status ccb_sdk_resolve(const ccb_config *cfg, ccb_sdk **out, ccb_diag_list *diags);
+// `warnings` is nullable: fallback warnings (CCB-W2009) land there,
+// never in diags — a warning in diags would fail the resolve.
+ccb_status ccb_sdk_resolve(const ccb_config *cfg, ccb_sdk **out, ccb_diag_list *diags, ccb_diag_list *warnings);
 void ccb_sdk_free(ccb_sdk *sdk);
 // Find an executable on PATH. Returns a malloc'd absolute path or NULL.
 char *ccb_sdk_find_on_path(const char *name);
@@ -84,8 +103,10 @@ char *ccb_sdk_probe_cache_lookup(const char *build_dir, const char *tool, const 
 void ccb_sdk_probe_cache_store(const char *build_dir, const char *tool, const char *path, const char *version);
 // Resolve a usable java exactly the way ccb_sdk_resolve does:
 // $JAVA_HOME/bin/java, else java on PATH, with major version >= 17.
+// A JAVA_HOME java that cannot run or is older than 17 warns
+// (CCB-W2009, when warnings is given) and the PATH java is tried.
 // On success *out holds a malloc'd path and *major_out the major
 // version; on failure returns CCB_ERR_TOOLCHAIN with *out NULL.
-ccb_status ccb_sdk_find_java(char **out, int *major_out);
+ccb_status ccb_sdk_find_java(char **out, int *major_out, ccb_diag_list *warnings);
 
 #endif

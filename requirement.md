@@ -160,9 +160,10 @@ ndk = "27.0.12077973"  # optional; required only if [ndk] is present
 # Precedence: this key, then $CCB_AAPT2 / $CCB_ZIPALIGN, then the default
 # <sdk-home>/build-tools/<version>/<tool>. A relative value is used
 # exactly as given (cwd-relative at invocation time), never rebased
-# against the project dir or SDK home. A set-but-broken override is a
-# Stage 0 error (CCB-E2009 naming the source and path); CCB never
-# silently falls back to the default tool.
+# against the project dir or SDK home. A set-but-broken override warns
+# (CCB-W2009 naming the source and path) and falls back to the default
+# tool, then PATH; the fallback is loud, never silent. Only when no
+# candidate anywhere is usable does Stage 0 fail with CCB-E2009.
 # aapt2 = "/usr/bin/aapt2"
 # zipalign = "/usr/bin/zipalign"
 
@@ -236,13 +237,14 @@ c_sources = ["app/src/main/cpp/native.c"]
   `[sdk]` key, env var, default SDK build-tools path. An empty env
   value counts as unset. A relative override path is used exactly as
   written — relative to the working directory at invocation time, not
-  to the project root or SDK home. A set override that does not exist
-  or is not executable fails Stage 0 with CCB-E2009 naming the source
-  and the path; there is no silent fallback to the default.
-  `ccb doctor` and `ccb check` report the effective path and its
-  source (`config`, `env`, or `default`) for both tools, and the
-  effective paths participate in the cache fingerprints, so switching
-  tools invalidates the affected stages.
+  to the project root or SDK home. A set override that does not exist,
+  is not executable, or cannot run warns (CCB-W2009 naming the source
+  and the path) and falls back to the default SDK copy, then PATH.
+  Only when no candidate anywhere is usable does Stage 0 fail with
+  CCB-E2009. `ccb doctor` and `ccb check` report the effective path
+  and its source (`config`, `env`, `default`, or `path`) for both
+  tools, and the effective paths participate in the cache fingerprints,
+  so switching tools invalidates the affected stages.
 
 ### 4.3 Library modules and standalone libraries
 
@@ -356,11 +358,13 @@ build-tools, platform, `kotlinc`, and `d8`/`r8` exist and meet minimum
 versions. Fail here, before any work, if the toolchain is incomplete.
 Tool overrides are validated here too: a `[sdk] aapt2` / `[sdk]
 zipalign` key or a `CCB_AAPT2` / `CCB_ZIPALIGN` env var that points at
-a missing or non-executable binary fails Stage 0 with CCB-E2009 naming
-the source and the path, independently of whether the build-tools
-directory itself exists — a missing build-tools directory (CCB-E2002)
-never masks a broken override, and a broken override never falls back
-to the default tool.
+a missing, non-executable, or unrunnable binary warns (CCB-W2009
+naming the source and the path) and falls back to the default SDK
+copy, then PATH — independently of whether the build-tools directory
+itself exists. A missing build-tools directory (CCB-E2002) never
+masks a broken override, and the fallback is loud, never silent.
+Only when no candidate anywhere is usable does Stage 0 fail with
+CCB-E2009.
 
 Supported ranges (pinned here; `ccb doctor` judges against them):
 compileSdk 34–36, build-tools 35.x/36.x, kotlinc 2.x, JDK 17+. A tool
@@ -1239,7 +1243,8 @@ stderr. Keystore passwords never appear.
 | CCB-E2006 | kotlinc is not 2.x |
 | CCB-E2007 | NDK not installed for the requested version |
 | CCB-E2008 | NDK revision mismatch |
-| CCB-E2009 | Required tool binary missing or not executable. Also a broken explicit tool override: `[sdk] aapt2` / `[sdk] zipalign` key or `CCB_AAPT2` / `CCB_ZIPALIGN` env var pointing at a missing or non-executable path fails with this code, message names the override source and the path. No silent fallback to the default tool. |
+| CCB-E2009 | Required tool binary missing or not executable, and no candidate anywhere is usable (message names the SDK path). A broken explicit tool override does not fail here: it warns as CCB-W2009 and falls back to the next candidate. |
+| CCB-W2009 | Warning: an explicit tool override (or a default SDK copy) was skipped because it is missing, not executable, or cannot run, and the next candidate is used instead. Names the override source and path. Never fails the build; prints on stderr in both modes, and never counts toward `check --warnings-as-errors`. |
 
 ### 12.3 Build (exit 1 unless noted)
 

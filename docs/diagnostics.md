@@ -57,7 +57,8 @@ severity in the tables below and by the exit code, not by the prefix.
 | CCB-E2006 | kotlinc is not 2.x |
 | CCB-E2007 | NDK not installed for the requested version |
 | CCB-E2008 | NDK revision mismatch |
-| CCB-E2009 | Required tool binary missing or not executable. Also a broken explicit tool override: `[sdk] aapt2` / `[sdk] zipalign` key or `CCB_AAPT2` / `CCB_ZIPALIGN` env var pointing at a missing or non-executable path fails with this code, message names the override source and the path. No silent fallback to the default tool. |
+| CCB-E2009 | Required tool binary missing or not executable, and no candidate anywhere is usable (message names the SDK path). A broken explicit tool override does not fail here: it warns as CCB-W2009 and falls back to the next candidate. |
+| CCB-W2009 | Warning: an explicit tool override (or a default SDK copy) was skipped because it is missing, not executable, or cannot run, and the next candidate is used instead. Names the override source and path. Never fails the build; prints on stderr in both modes, and never counts toward `check --warnings-as-errors`. |
 
 ## Build (exit 1 unless noted)
 

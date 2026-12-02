@@ -83,6 +83,13 @@ void ccb_print_diags(ccb_args *a, ccb_diag_list *diags) {
   }
 }
 
+// Print fallback warnings (CCB-W2009 and friends) on stderr, in
+// either mode: JSON goes to stderr too, so --json commands keep a
+// single parseable object on stdout.
+void ccb_print_warnings(ccb_args *a, ccb_diag_list *warnings) {
+  ccb_diag_list_emit_warnings(warnings, stderr, a->json);
+}
+
 // Load config for commands that need it. Prints diags, returns NULL on
 // failure (caller maps to exit code 2).
 ccb_config *ccb_load_config_or_die(ccb_args *a, ccb_diag_list *diags) {

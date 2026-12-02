@@ -94,17 +94,56 @@ static const char *ccb_nonempty_env(const char *name) {
   return v;
 }
 
-// A broken explicit tool override: CCB-E2009, naming both the source
-// (e.g. "[sdk] aapt2" or "CCB_AAPT2") and the path, so the user knows
-// exactly which setting to fix. Never falls back to the default.
-static void ccb_sdk_diag_override(ccb_diag_list *diags, const char *label, const char *path) {
+// Push one CCB-W2009 fallback warning: `what` names the skipped
+// candidate ("explicit tool override CCB_AAPT2", "SDK aapt2"),
+// `fallback` names what replaces it ("the default SDK tool",
+// "aapt2 on PATH"), `suggestion` is copied when non-NULL.
+// `missing` selects the wording: missing/not-executable vs present
+// but cannot run. NULL-tolerated: callers that do not surface
+// warnings pass NULL.
+static void ccb_sdk_warn_skipped(ccb_diag_list *warnings, const char *what,
+    const char *path, const char *fallback, const char *suggestion,
+    int missing) {
+  if (warnings == NULL) {
+    return;
+  }
   ccb_str s;
   ccb_str_init(&s);
-  ccb_str_appendf(&s, "explicit tool override %s is missing or not executable: %s",
-    label, path);
-  ccb_sdk_diag_full(diags, "CCB-E2009", s.buf,
-    "fix the override path, or unset it to use the default SDK tool");
+  if (missing) {
+    ccb_str_appendf(&s, "%s is missing or not executable: %s; falling back to %s",
+      what, path, fallback);
+  } else {
+    ccb_str_appendf(&s, "%s is present but cannot run: %s; falling back to %s",
+      what, path, fallback);
+  }
+  ccb_diag d = ccb_diag_make("CCB-W2009", "toolchain", s.buf);
+  if (suggestion != NULL) {
+    d.suggestion = ccb_xstrdup(suggestion);
+  }
   ccb_str_free(&s);
+  ccb_diag_list_push(warnings, &d);
+}
+
+// Try one tool candidate: an owned copy of path when it exists, is
+// executable, and runs under probe (NULL probe = no arguments).
+// On skip, pushes a CCB-W2009 warning naming the reason, unless
+// warnings is NULL. Returns NULL with no warning when path is NULL:
+// no candidate was offered at all.
+char *ccb_sdk_try_tool(const char *path, const char *probe,
+    const char *what, const char *fallback, const char *suggestion,
+    ccb_diag_list *warnings) {
+  if (path == NULL) {
+    return NULL;
+  }
+  if (access(path, X_OK) != 0) {
+    ccb_sdk_warn_skipped(warnings, what, path, fallback, suggestion, 1);
+    return NULL;
+  }
+  if (!ccb_sdk_tool_runnable(path, probe)) {
+    ccb_sdk_warn_skipped(warnings, what, path, fallback, suggestion, 0);
+    return NULL;
+  }
+  return ccb_xstrdup(path);
 }
 
 // Append "|key=value" when value is non-NULL.
@@ -164,42 +203,122 @@ static int ccb_parse_java_major(const char *text) {
   return (int)major;
 }
 
-// One binary under $JAVA_HOME/bin, or NULL when absent / not runnable.
-static char *java_home_tool(const char *java_home, const char *name) {
-  if (java_home == NULL) {
-    return NULL;
+// java major version for one binary, from the probe cache when the
+// binary is unchanged, else by running java -version. Returns 1
+// when the binary ran (then *major_out is the parsed major, or -1
+// when the output is unparseable), 0 when it could not run.
+static int java_major_of(const char *build_dir, const char *java, int *major_out) {
+  *major_out = -1;
+  char *cached = ccb_sdk_probe_cache_lookup(build_dir, "java", java);
+  if (cached != NULL) {
+    *major_out = atoi(cached);
+    free(cached);
+    return 1;
   }
-  char *p = ccb_path_join(java_home, name);
-  if (access(p, X_OK) == 0) {
-    return p;
+  char *argv[] = { (char *)java, "-version", NULL };
+  ccb_proc_result r;
+  if (ccb_proc_run(argv, NULL, NULL, &r) != CCB_OK) {
+    ccb_proc_result_free(&r);
+    return 0;
   }
-  free(p);
-  return NULL;
+  *major_out = ccb_parse_java_major(r.err);
+  ccb_proc_result_free(&r);
+  return 1;
 }
 
-ccb_status ccb_sdk_find_java(char **out, int *major_out) {
+// Warn that a JAVA_HOME java was skipped for the PATH java. Only
+// called when a PATH java is actually tried next, so the "falling
+// back" wording is always true — and the only candidate with a
+// successor is the JAVA_HOME one.
+static void warn_java_skipped(ccb_diag_list *warnings, const char *java) {
+  if (warnings == NULL) {
+    return;
+  }
+  ccb_str s;
+  ccb_str_init(&s);
+  ccb_str_appendf(&s,
+    "JAVA_HOME java at %s cannot run or is older than 17; falling back to java on PATH",
+    java);
+  ccb_diag d = ccb_diag_make("CCB-W2009", "toolchain", s.buf);
+  d.suggestion = ccb_xstrdup("fix JAVA_HOME, or unset it to use java on PATH");
+  ccb_str_free(&s);
+  ccb_diag_list_push(warnings, &d);
+}
+
+// Pick the first usable java: $JAVA_HOME/bin/java, then java on
+// PATH. A candidate must run and report major >= 17. A JAVA_HOME
+// java that is missing or not executable warns (CCB-W2009) and the
+// PATH java is tried, the same as one that cannot run or is too
+// old. Returns 0 with *out (owned) and *major_out set; 1 when no
+// candidate path existed, 2 when a candidate ran but reported < 17,
+// 3 when a candidate existed but none ran or reported a version.
+static int pick_java(const char *build_dir, char **out, int *major_out,
+    ccb_diag_list *warnings) {
+  *out = NULL;
+  char *cands[2];
+  size_t n = 0;
+  // A missing JAVA_HOME java is skipped here: the warn-and-fall-back
+  // needs the PATH candidate to exist first, and only a successor
+  // makes "falling back" true. An empty JAVA_HOME counts as unset,
+  // as everywhere else.
+  char *skipped = NULL;
+  const char *java_home = ccb_nonempty_env("JAVA_HOME");
+  if (java_home != NULL) {
+    char *jh = ccb_path_join(java_home, "bin/java");
+    if (access(jh, X_OK) == 0) {
+      cands[n++] = jh;
+    } else {
+      skipped = jh;
+    }
+  }
+  char *pj = ccb_sdk_find_on_path("java");
+  if (pj != NULL && (n == 0 || strcmp(pj, cands[0]) != 0)) {
+    cands[n++] = pj;
+  }
+  if (skipped != NULL && n > 0) {
+    ccb_sdk_warn_skipped(warnings, "explicit tool override JAVA_HOME",
+      skipped, "java on PATH",
+      "fix JAVA_HOME, or unset it to use java on PATH", 1);
+  }
+  int saw_old = 0;
+  int rc = 1;
+  for (size_t i = 0; i < n; i++) {
+    int major = -1;
+    int ran = java_major_of(build_dir, cands[i], &major);
+    if (ran && major >= 17) {
+      *out = cands[i];
+      if (major_out != NULL) {
+        *major_out = major;
+      }
+      cands[i] = NULL;
+      rc = 0;
+      break;
+    }
+    if (ran && major >= 0) {
+      saw_old = 1;
+    }
+    if (i + 1 < n) {
+      warn_java_skipped(warnings, cands[i]);
+    }
+  }
+  for (size_t i = 0; i < n; i++) {
+    free(cands[i]);
+  }
+  free(skipped);
+  if (rc == 0) {
+    return 0;
+  }
+  return saw_old ? 2 : (n > 0 ? 3 : 1);
+}
+
+ccb_status ccb_sdk_find_java(char **out, int *major_out, ccb_diag_list *warnings) {
   *out = NULL;
   if (major_out != NULL) {
     *major_out = 0;
   }
-  char *java = java_home_tool(getenv("JAVA_HOME"), "bin/java");
-  if (java == NULL) {
-    java = ccb_sdk_find_on_path("java");
-  }
-  if (java == NULL) {
-    return CCB_ERR_TOOLCHAIN;
-  }
-  char *argv[] = { java, "-version", NULL };
-  ccb_proc_result r;
-  if (ccb_proc_run(argv, NULL, NULL, &r) != CCB_OK) {
-    ccb_proc_result_free(&r);
-    free(java);
-    return CCB_ERR_TOOLCHAIN;
-  }
-  int major = ccb_parse_java_major(r.err);
-  ccb_proc_result_free(&r);
-  if (major < 17) {
-    free(java);
+  char *java = NULL;
+  int major = 0;
+  if (pick_java(NULL, &java, &major, warnings) != 0) {
     return CCB_ERR_TOOLCHAIN;
   }
   *out = java;
@@ -554,12 +673,36 @@ static ccb_status resolve_sdk_home(const ccb_config *cfg, ccb_sdk *s, ccb_diag_l
   return CCB_OK;
 }
 
+// Warn that the SDK copy of a native tool was skipped because a
+// runnable copy on PATH replaces it. Only called when the PATH copy
+// actually wins: a skipped SDK copy with no replacement is the
+// terminal E2009 below, not a fallback.
+static void warn_sdk_copy_skipped(ccb_diag_list *warnings, const char *tool,
+    const char *path) {
+  if (warnings == NULL) {
+    return;
+  }
+  ccb_str what;
+  ccb_str_init(&what);
+  ccb_str_append(&what, "SDK ");
+  ccb_str_append(&what, tool);
+  ccb_str fb;
+  ccb_str_init(&fb);
+  ccb_str_append(&fb, tool);
+  ccb_str_append(&fb, " on PATH");
+  ccb_sdk_warn_skipped(warnings, what.buf, path, fb.buf,
+    "run 'ccb setup' to reinstall build-tools", access(path, X_OK) != 0);
+  ccb_str_free(&what);
+  ccb_str_free(&fb);
+}
+
 // One build-tools binary: the SDK copy first, then a runnable copy
-// on PATH for native tools. An override is already resolved (or
-// already diagnosed) by the caller, never overwritten here.
+// on PATH for native tools. An accepted override already fills the
+// slot, so this never overwrites one. d8 and apksigner are Java and
+// always run, so they never take the PATH branch.
 static void resolve_build_tool(ccb_sdk *s, const char *tool, char **slot,
-    char **source, const char *override, ccb_diag_list *diags) {
-  if (override != NULL) {
+    char **source, ccb_diag_list *diags, ccb_diag_list *warnings) {
+  if (*slot != NULL) {
     return;
   }
   char *p = ccb_path_join(s->build_tools_dir, tool);
@@ -574,10 +717,11 @@ static void resolve_build_tool(ccb_sdk *s, const char *tool, char **slot,
   }
   if (is_native) {
     // Fall back to a runnable copy on PATH (e.g. a Termux
-    // package). Overrides never fall back: an explicit choice
-    // that is broken fails instead.
+    // package). The skipped SDK copy is warned about only when
+    // the PATH copy actually replaces it.
     char *on_path = ccb_sdk_find_on_path(tool);
     if (on_path != NULL && ccb_sdk_tool_runnable(on_path, probe)) {
+      warn_sdk_copy_skipped(warnings, tool, p);
       *slot = on_path;
       if (source != NULL) {
         free(*source);
@@ -614,29 +758,40 @@ static const char *resolve_tool_override(const char *cfg_value,
   return env;
 }
 
-// Validate one override path into its slot (or diagnose it).
+// Validate one override path into its slot: a runnable override is
+// accepted; a missing, non-executable, or unrunnable one warns
+// (CCB-W2009) and leaves the slot empty, so the caller falls through
+// to the SDK copy, then PATH. The override is runnable-probed now,
+// not just access-checked: a wrong-architecture binary used to sail
+// through and die at build time.
 static void resolve_tool_override_path(const char *override,
-    const char *label, char **slot, ccb_diag_list *diags) {
+    const char *label, const char *probe, char **slot,
+    ccb_diag_list *warnings) {
   if (override == NULL) {
     return;
   }
-  if (access(override, X_OK) != 0) {
-    ccb_sdk_diag_override(diags, label, override);
-  } else {
-    *slot = ccb_xstrdup(override);
-  }
+  ccb_str what;
+  ccb_str_init(&what);
+  ccb_str_append(&what, "explicit tool override ");
+  ccb_str_append(&what, label);
+  *slot = ccb_sdk_try_tool(override, probe, what.buf, "the default SDK tool",
+    "fix the override path, or unset it to use the default SDK tool",
+    warnings);
+  ccb_str_free(&what);
 }
 
 // Build-tools: aapt2/zipalign overrides first, then the default
 // tools in the build-tools directory.
-static void resolve_build_tools(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags) {
+static void resolve_build_tools(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags,
+    ccb_diag_list *warnings) {
   s->build_tools_version = ccb_xstrdup(cfg->build_tools);
   s->build_tools_dir = ccb_path_join3(s->sdk_home, "build-tools", cfg->build_tools);
   // Tool overrides, highest precedence first: [sdk] key, then env var,
   // then the default SDK path. Overrides are resolved and validated
   // here, independent of the build-tools directory branch below, so a
-  // broken override is reported even when build-tools is missing
-  // (a CCB-E2002 must not mask it). An override path is used exactly
+  // broken override is warned about even when build-tools is missing
+  // (a CCB-E2002 must not mask it). A skipped override falls back to
+  // the SDK copy, then PATH. An override path is used exactly
   // as given: a relative value is cwd-relative at invocation time.
   const char *aapt2_label = NULL;
   const char *aapt2_source = NULL;
@@ -648,16 +803,27 @@ static void resolve_build_tools(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list
     "CCB_ZIPALIGN", "[sdk] zipalign", &zipalign_label, &zipalign_source);
   s->aapt2_source = ccb_xstrdup(aapt2_source);
   s->zipalign_source = ccb_xstrdup(zipalign_source);
-  resolve_tool_override_path(aapt2_override, aapt2_label, &s->aapt2, diags);
-  resolve_tool_override_path(zipalign_override, zipalign_label, &s->zipalign, diags);
+  resolve_tool_override_path(aapt2_override, aapt2_label, "version", &s->aapt2, warnings);
+  resolve_tool_override_path(zipalign_override, zipalign_label, NULL, &s->zipalign, warnings);
+  // A skipped override must not leave its source behind: the
+  // effective tool below is the default SDK copy (or PATH), so the
+  // source resets to "default" until resolve_build_tool says "path".
+  if (s->aapt2 == NULL) {
+    free(s->aapt2_source);
+    s->aapt2_source = ccb_xstrdup("default");
+  }
+  if (s->zipalign == NULL) {
+    free(s->zipalign_source);
+    s->zipalign_source = ccb_xstrdup("default");
+  }
   if (!ccb_path_is_dir(s->build_tools_dir)) {
     ccb_sdk_diagf(diags, "CCB-E2002", "build-tools not installed", s->build_tools_dir);
     return;
   }
-  resolve_build_tool(s, "aapt2", &s->aapt2, &s->aapt2_source, aapt2_override, diags);
-  resolve_build_tool(s, "d8", &s->d8, NULL, NULL, diags);
-  resolve_build_tool(s, "apksigner", &s->apksigner, NULL, NULL, diags);
-  resolve_build_tool(s, "zipalign", &s->zipalign, &s->zipalign_source, zipalign_override, diags);
+  resolve_build_tool(s, "aapt2", &s->aapt2, &s->aapt2_source, diags, warnings);
+  resolve_build_tool(s, "d8", &s->d8, NULL, diags, warnings);
+  resolve_build_tool(s, "apksigner", &s->apksigner, NULL, diags, warnings);
+  resolve_build_tool(s, "zipalign", &s->zipalign, &s->zipalign_source, diags, warnings);
 }
 
 // "<sdk_home>/platforms/android-<level>/android.jar" (owned).
@@ -744,99 +910,125 @@ static void resolve_platform(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *d
   s->platform_sdk = level;
 }
 
-// java major version, from the probe cache when the binary is
-// unchanged, else by running java -version. Must be 17+.
-static void resolve_java_version(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags) {
-  char *cached = ccb_sdk_probe_cache_lookup(cfg->build_dir, "java", s->java);
-  if (cached != NULL) {
-    s->java_major = atoi(cached);
-    free(cached);
-    if (s->java_major < 17) {
-      ccb_sdk_diag(diags, "CCB-E2005", "java must be 17 or newer");
-    }
-    return;
-  }
-  char *argv[] = { s->java, "-version", NULL };
-  ccb_proc_result r;
-  if (ccb_proc_run(argv, NULL, NULL, &r) == CCB_OK) {
-    s->java_major = ccb_parse_java_major(r.err);
-    if (s->java_major < 17) {
-      ccb_sdk_diag(diags, "CCB-E2005", "java must be 17 or newer");
-    }
-    ccb_proc_result_free(&r);
+// java + javac: $JAVA_HOME/bin first, then PATH. A JAVA_HOME java
+// that is missing, non-executable, cannot run, or is older than 17
+// warns and the PATH java is tried instead; a JAVA_HOME javac that
+// is missing or non-executable warns the same way when a PATH javac
+// is used. Only when no candidate anywhere is usable does this fail
+// with CCB-E2005.
+static void resolve_java(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags,
+    ccb_diag_list *warnings) {
+  int major = 0;
+  int rc = pick_java(cfg->build_dir, &s->java, &major, warnings);
+  if (rc == 0) {
+    s->java_major = major;
+  } else if (rc == 1) {
+    ccb_sdk_diag(diags, "CCB-E2005", "java not found: set JAVA_HOME or put java 17+ on PATH");
+  } else if (rc == 2) {
+    ccb_sdk_diag(diags, "CCB-E2005", "java must be 17 or newer");
   } else {
     ccb_sdk_diag(diags, "CCB-E2005", "could not run java -version");
   }
-}
-
-// java + javac: $JAVA_HOME/bin first, then PATH.
-static void resolve_java(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags) {
-  const char *java_home = getenv("JAVA_HOME");
-  s->java = java_home_tool(java_home, "bin/java");
-  if (s->java == NULL) {
-    s->java = ccb_sdk_find_on_path("java");
+  // javac has no version probe, so only the missing/non-executable
+  // case applies: warn only when a PATH javac is actually used, so
+  // a case that ends in the E2005 below carries no warning noise.
+  // An empty JAVA_HOME counts as unset, as everywhere else.
+  const char *java_home = ccb_nonempty_env("JAVA_HOME");
+  char *skipped = NULL;
+  if (java_home != NULL) {
+    char *jh = ccb_path_join(java_home, "bin/javac");
+    if (access(jh, X_OK) == 0) {
+      s->javac = jh;
+    } else {
+      skipped = jh;
+    }
   }
-  if (s->java == NULL) {
-    ccb_sdk_diag(diags, "CCB-E2005", "java not found: set JAVA_HOME or put java 17+ on PATH");
-  } else {
-    resolve_java_version(cfg, s, diags);
-  }
-  s->javac = java_home_tool(java_home, "bin/javac");
   if (s->javac == NULL) {
     s->javac = ccb_sdk_find_on_path("javac");
   }
+  if (skipped != NULL && s->javac != NULL) {
+    ccb_sdk_warn_skipped(warnings, "explicit tool override JAVA_HOME",
+      skipped, "javac on PATH",
+      "fix JAVA_HOME, or unset it to use javac on PATH", 1);
+  }
+  free(skipped);
   if (s->javac == NULL) {
     ccb_sdk_diag(diags, "CCB-E2005", "javac not found: set JAVA_HOME or put javac on PATH");
   }
 }
 
-// kotlinc from one home directory: <home>/bin/kotlinc, tolerating
-// the unzip layout where the home points at the parent of the
-// distribution's kotlinc/ directory. Leaves s->kotlinc NULL when
-// neither layout has a runnable kotlinc.
-static void resolve_kotlin_home(const char *kh, ccb_sdk *s) {
+// kotlinc under one home directory, tolerating the unzip layout
+// where the home points at the parent of the distribution's
+// kotlinc/ directory. Returns the binary path (owned) or NULL when
+// neither layout has an executable kotlinc; *home_out gets the
+// effective home (owned) when a binary is found.
+static char *kotlin_home_binary(const char *kh, char **home_out) {
+  *home_out = NULL;
   if (kh == NULL || !ccb_path_is_dir(kh)) {
-    return;
+    return NULL;
   }
-  s->kotlin_home = ccb_xstrdup(kh);
-  s->kotlinc = ccb_path_join3(kh, "bin", "kotlinc");
-  if (access(s->kotlinc, X_OK) == 0) {
-    return;
+  char *bin = ccb_path_join3(kh, "bin", "kotlinc");
+  if (access(bin, X_OK) == 0) {
+    *home_out = ccb_xstrdup(kh);
+    return bin;
   }
-  free(s->kotlinc);
+  free(bin);
   char *nested = ccb_path_join(kh, "kotlinc");
-  s->kotlinc = ccb_path_join(nested, "bin/kotlinc");
-  if (access(s->kotlinc, X_OK) == 0) {
-    free(s->kotlin_home);
-    s->kotlin_home = nested;
-    return;
+  bin = ccb_path_join(nested, "bin/kotlinc");
+  if (access(bin, X_OK) == 0) {
+    *home_out = nested;
+    return bin;
   }
   free(nested);
-  s->kotlinc = NULL;
+  free(bin);
+  return NULL;
 }
 
-// kotlinc version, from the probe cache when the binary is
-// unchanged, else by running kotlinc -version. Must be 2.x.
-static void resolve_kotlin_version(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags) {
-  char *cached = ccb_sdk_probe_cache_lookup(cfg->build_dir, "kotlinc", s->kotlinc);
+// kotlinc version for one binary, from the probe cache when the
+// binary is unchanged, else by running kotlinc -version. Returns 1
+// when the binary ran (then *version_out is the parsed version, or
+// NULL when the output is unparseable), 0 when it could not run.
+static int kotlin_version_of(const ccb_config *cfg, const char *kotlinc,
+    char **version_out) {
+  *version_out = NULL;
+  char *cached = ccb_sdk_probe_cache_lookup(cfg->build_dir, "kotlinc", kotlinc);
   if (cached != NULL) {
-    s->kotlin_version = cached;
-    if (s->kotlin_version[0] != '2') {
-      ccb_sdk_diag(diags, "CCB-E2006", "kotlinc must be 2.x");
-    }
+    *version_out = cached;
+    return 1;
+  }
+  char *argv[] = { (char *)kotlinc, "-version", NULL };
+  ccb_proc_result r;
+  if (ccb_proc_run(argv, NULL, NULL, &r) != CCB_OK) {
+    ccb_proc_result_free(&r);
+    return 0;
+  }
+  *version_out = ccb_sdk_parse_kotlin_version(r.err);
+  ccb_proc_result_free(&r);
+  return 1;
+}
+
+// Warn that one kotlinc candidate was skipped for the next.
+// `version` is the reported version, or NULL when the binary could
+// not run or reported nothing parseable. `fallback` names the next
+// candidate ("kotlinc on PATH", "the setup-installed kotlinc").
+static void warn_kotlin_skipped(ccb_diag_list *warnings, const char *kotlinc,
+    const char *version, const char *fallback) {
+  if (warnings == NULL) {
     return;
   }
-  char *argv[] = { s->kotlinc, "-version", NULL };
-  ccb_proc_result r;
-  if (ccb_proc_run(argv, NULL, NULL, &r) == CCB_OK) {
-    s->kotlin_version = ccb_sdk_parse_kotlin_version(r.err);
-    if (s->kotlin_version == NULL || s->kotlin_version[0] != '2') {
-      ccb_sdk_diag(diags, "CCB-E2006", "kotlinc must be 2.x");
-    }
-    ccb_proc_result_free(&r);
+  ccb_str s;
+  ccb_str_init(&s);
+  if (version != NULL) {
+    ccb_str_appendf(&s, "kotlinc at %s reported version %s, need 2.x; falling back to %s",
+      kotlinc, version, fallback);
   } else {
-    ccb_sdk_diag(diags, "CCB-E2004", "could not run kotlinc -version");
+    ccb_str_appendf(&s, "kotlinc at %s cannot run; falling back to %s",
+      kotlinc, fallback);
   }
+  ccb_diag d = ccb_diag_make("CCB-W2009", "toolchain", s.buf);
+  d.suggestion = ccb_xstrdup("install a kotlinc 2.x, or point KOTLIN_HOME at one");
+  ccb_str_free(&s);
+  ccb_diag_list_push(warnings, &d);
 }
 
 // 1 when the project or any module/library has Kotlin sources.
@@ -857,75 +1049,160 @@ static int config_has_kotlin(const ccb_config *cfg) {
   return 0;
 }
 
-// kotlinc found on PATH lives at <home>/bin/kotlinc: record the
-// home so the stdlib resolves the same way as the KOTLIN_HOME path
-// (ccb_dex_stdlib reads kotlin_home; without it a PATH kotlinc
+// kotlinc found on PATH lives at <home>/bin/kotlinc: the home it
+// implies, so the stdlib resolves the same way as the KOTLIN_HOME
+// path (ccb_dex_stdlib reads kotlin_home; without it a PATH kotlinc
 // built an APK with no stdlib that crashed on launch). Only
-// recorded when <home>/lib/kotlin-stdlib.jar is readable, so a
+// returned when <home>/lib/kotlin-stdlib.jar is readable, so a
 // stray kotlinc (wrapper script, symlink farm) never invents a
 // home. The nested unzip layout is covered too: PATH holding
 // <home>/kotlinc/bin strips to <home>/kotlinc, which holds lib/.
-static void derive_kotlin_home_from_path(const char *kotlinc, ccb_sdk *s) {
+// Owned; NULL when no home derives.
+static char *kotlin_home_from_path(const char *kotlinc) {
   const char *suffix = "/bin/kotlinc";
   size_t klen = strlen(kotlinc);
   size_t slen = strlen(suffix);
   if (klen <= slen) {
-    return;
+    return NULL;
   }
   if (strcmp(kotlinc + klen - slen, suffix) != 0) {
-    return;
+    return NULL;
   }
   char *home = ccb_xstrndup(kotlinc, klen - slen);
   char *stdlib = ccb_path_join3(home, "lib", "kotlin-stdlib.jar");
   if (stdlib == NULL || access(stdlib, R_OK) != 0) {
     free(home);
     free(stdlib);
-    return;
+    return NULL;
   }
   free(stdlib);
-  free(s->kotlin_home);
-  s->kotlin_home = home;
+  return home;
 }
+
+// One kotlinc candidate: the binary, the home it implies, and how
+// the previous candidate's warning names it as the fallback.
+typedef struct {
+  char *kotlinc;      // owned binary path
+  char *home;         // owned home dir, or NULL when unknown
+  const char *label;  // "kotlinc on PATH", "the setup-installed kotlinc"
+} kotlin_cand;
 
 // kotlinc: [sdk] kotlin_home / KOTLIN_HOME, then PATH, then the
 // setup-installed compiler under <sdk-home>/kotlinc. Only required
 // when the project (or a library module) actually has Kotlin
 // sources: Java-only projects must build without kotlinc installed.
-// Without Kotlin, kotlin_version is "" (never NULL: the compile
-// fingerprint and `ccb check` both read it unconditionally).
-static void resolve_kotlin(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags) {
+// A candidate that is missing, non-executable, cannot run, or
+// reports a non-2.x version warns and the next is tried; only when
+// no candidate anywhere is usable does this fail. Without Kotlin,
+// kotlin_version is "" (never NULL: the compile fingerprint and
+// `ccb check` both read it unconditionally).
+static void resolve_kotlin(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags,
+    ccb_diag_list *warnings) {
   if (!config_has_kotlin(cfg)) {
     s->kotlin_version = ccb_xstrdup("");
     return;
   }
   const char *kh = cfg->kotlin_home;
+  const char *kh_label = "[sdk] kotlin_home";
   if (kh == NULL) {
-    kh = getenv("KOTLIN_HOME");
+    kh = ccb_nonempty_env("KOTLIN_HOME");
+    kh_label = "KOTLIN_HOME";
   }
-  resolve_kotlin_home(kh, s);
-  if (s->kotlinc == NULL) {
-    s->kotlinc = ccb_sdk_find_on_path("kotlinc");
-    if (s->kotlinc != NULL) {
-      derive_kotlin_home_from_path(s->kotlinc, s);
-    }
+  // Record the home upfront, as before: a PATH kotlinc without a
+  // derivable home still finds the stdlib under it.
+  if (kh != NULL && ccb_path_is_dir(kh)) {
+    free(s->kotlin_home);
+    s->kotlin_home = ccb_xstrdup(kh);
   }
-  if (s->kotlinc == NULL && s->sdk_home != NULL) {
+  kotlin_cand cands[3];
+  size_t n = 0;
+  char *home_home = NULL;
+  char *home_bin = kotlin_home_binary(kh, &home_home);
+  if (home_bin != NULL) {
+    cands[n].kotlinc = home_bin;
+    cands[n].home = home_home;
+    cands[n].label = "the configured kotlinc";
+    n++;
+  }
+  char *path_bin = ccb_sdk_find_on_path("kotlinc");
+  if (path_bin != NULL && (n == 0 || strcmp(path_bin, cands[0].kotlinc) != 0)) {
+    cands[n].kotlinc = path_bin;
+    cands[n].home = kotlin_home_from_path(path_bin);
+    cands[n].label = "kotlinc on PATH";
+    n++;
+  } else {
+    free(path_bin);
+  }
+  if (s->sdk_home != NULL) {
     // Setup-installed compiler: <sdk-home>/kotlinc. Last resort,
     // after explicit config, KOTLIN_HOME, and PATH.
     char *installed_home = ccb_path_join(s->sdk_home, "kotlinc");
     char *installed = ccb_path_join(installed_home, "bin/kotlinc");
-    if (access(installed, X_OK) == 0) {
-      s->kotlin_home = installed_home;
-      s->kotlinc = installed;
+    int dup = 0;
+    for (size_t i = 0; i < n; i++) {
+      if (strcmp(installed, cands[i].kotlinc) == 0) {
+        dup = 1;
+      }
+    }
+    if (!dup && access(installed, X_OK) == 0) {
+      cands[n].kotlinc = installed;
+      cands[n].home = installed_home;
+      cands[n].label = "the setup-installed kotlinc";
+      n++;
     } else {
       free(installed_home);
       free(installed);
     }
   }
+  // A configured home whose kotlinc is missing or not executable
+  // warns (CCB-W2009) like a present-but-unrunnable one, once a
+  // later candidate actually replaces it. No warning when there is
+  // nothing to fall back to: that is the terminal CCB-E2004 below.
+  if (kh != NULL && home_bin == NULL && n > 0) {
+    char *want = ccb_path_join3(kh, "bin", "kotlinc");
+    ccb_str what;
+    ccb_str_init(&what);
+    ccb_str_append(&what, "explicit tool override ");
+    ccb_str_append(&what, kh_label);
+    ccb_sdk_warn_skipped(warnings, what.buf, want, cands[0].label, NULL, 1);
+    ccb_str_free(&what);
+    free(want);
+  }
+  int saw_old = 0;
+  for (size_t i = 0; i < n; i++) {
+    char *version = NULL;
+    int ran = kotlin_version_of(cfg, cands[i].kotlinc, &version);
+    if (ran && version != NULL && version[0] == '2') {
+      s->kotlinc = cands[i].kotlinc;
+      s->kotlin_version = version;
+      if (cands[i].home != NULL) {
+        free(s->kotlin_home);
+        s->kotlin_home = cands[i].home;
+        cands[i].home = NULL;
+      }
+      cands[i].kotlinc = NULL;
+      break;
+    }
+    if (ran && version != NULL) {
+      saw_old = 1;
+    }
+    if (i + 1 < n) {
+      warn_kotlin_skipped(warnings, cands[i].kotlinc, version, cands[i + 1].label);
+    }
+    free(version);
+  }
+  for (size_t i = 0; i < n; i++) {
+    free(cands[i].kotlinc);
+    free(cands[i].home);
+  }
   if (s->kotlinc == NULL) {
-    ccb_sdk_diag(diags, "CCB-E2004", "kotlinc not found: set [sdk] kotlin_home in ccb.toml or KOTLIN_HOME");
-  } else {
-    resolve_kotlin_version(cfg, s, diags);
+    if (n == 0) {
+      ccb_sdk_diag(diags, "CCB-E2004", "kotlinc not found: set [sdk] kotlin_home in ccb.toml or KOTLIN_HOME");
+    } else if (saw_old) {
+      ccb_sdk_diag(diags, "CCB-E2006", "kotlinc must be 2.x");
+    } else {
+      ccb_sdk_diag(diags, "CCB-E2004", "could not run kotlinc -version");
+    }
   }
 }
 
@@ -1008,7 +1285,8 @@ static void resolve_ndk(const ccb_config *cfg, ccb_sdk *s, ccb_diag_list *diags)
   }
 }
 
-ccb_status ccb_sdk_resolve(const ccb_config *cfg, ccb_sdk **out, ccb_diag_list *diags) {
+ccb_status ccb_sdk_resolve(const ccb_config *cfg, ccb_sdk **out, ccb_diag_list *diags,
+    ccb_diag_list *warnings) {
   *out = NULL;
   size_t diag_before = diags->count;
   ccb_sdk *s = ccb_xcalloc(1, sizeof(*s));
@@ -1016,10 +1294,10 @@ ccb_status ccb_sdk_resolve(const ccb_config *cfg, ccb_sdk **out, ccb_diag_list *
     ccb_sdk_free(s);
     return CCB_ERR_TOOLCHAIN;
   }
-  resolve_build_tools(cfg, s, diags);
+  resolve_build_tools(cfg, s, diags, warnings);
   resolve_platform(cfg, s, diags);
-  resolve_java(cfg, s, diags);
-  resolve_kotlin(cfg, s, diags);
+  resolve_java(cfg, s, diags, warnings);
+  resolve_kotlin(cfg, s, diags, warnings);
   resolve_r8(cfg, s);
   resolve_ndk(cfg, s, diags);
   if (diags->count > diag_before) {

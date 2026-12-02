@@ -169,6 +169,37 @@ void ccb_diag_list_push(ccb_diag_list *l, ccb_diag *d) {
   d->col = -1;
 }
 
+void ccb_diag_emit_warning_human(const ccb_diag *d, FILE *f) {
+  fprintf(f, "warning: %s: %s\n", d->code != NULL ? d->code : "CCB-W0000",
+    d->message != NULL ? d->message : "unknown warning");
+  if (d->suggestion != NULL) {
+    fprintf(f, "  suggestion: %s\n", d->suggestion);
+  }
+}
+
+void ccb_diag_emit_warning_json(const ccb_diag *d, FILE *f) {
+  ccb_str out;
+  ccb_str_init(&out);
+  ccb_str_append(&out, "{\"event\":\"warning\"");
+  diag_json_field(&out, "code", d->code != NULL ? d->code : "CCB-W0000");
+  diag_json_field(&out, "phase", d->phase != NULL ? d->phase : "");
+  diag_json_field(&out, "message", d->message != NULL ? d->message : "");
+  diag_json_field_opt(&out, "suggestion", d->suggestion);
+  ccb_str_append(&out, "}\n");
+  fputs(out.buf != NULL ? out.buf : "", f);
+  ccb_str_free(&out);
+}
+
+void ccb_diag_list_emit_warnings(const ccb_diag_list *l, FILE *f, int json) {
+  for (size_t i = 0; i < l->count; i++) {
+    if (json) {
+      ccb_diag_emit_warning_json(&l->items[i], f);
+    } else {
+      ccb_diag_emit_warning_human(&l->items[i], f);
+    }
+  }
+}
+
 void ccb_diag_list_emit_human(const ccb_diag_list *l, FILE *f) {
   for (size_t i = 0; i < l->count; i++) {
     ccb_diag_emit_human(&l->items[i], f);

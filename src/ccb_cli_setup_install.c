@@ -258,7 +258,7 @@ int ccb_setup_install_r8(const char *sdk_home) {
   // invoke the class explicitly, as the build does.
   char *java = NULL;
   int major = 0;
-  if (ccb_sdk_find_java(&java, &major) == CCB_OK) {
+  if (ccb_sdk_find_java(&java, &major, NULL) == CCB_OK) {
     char *argv[] = { java, "-cp", dst, "com.android.tools.r8.R8", "--version", NULL };
     ccb_proc_result r;
     int ok = 0;

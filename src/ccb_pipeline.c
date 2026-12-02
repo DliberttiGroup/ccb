@@ -467,7 +467,16 @@ static ccb_status ccb_stage0(ccb_pipe *p) {
   if (ccb_stage0_check_manifest_package(p) != CCB_OK) {
     return CCB_ERR_CONFIG;
   }
-  if (ccb_sdk_resolve(p->cfg, &p->sdk, p->diags) != CCB_OK) {
+  // Fallback warnings print even when the resolve succeeds: a build
+  // that silently used a PATH tool instead of the configured one
+  // hides a broken override. JSON warnings go to stderr, so the
+  // JSONL build stream on stdout stays parseable.
+  ccb_diag_list warnings;
+  ccb_diag_list_init(&warnings);
+  ccb_status src = ccb_sdk_resolve(p->cfg, &p->sdk, p->diags, &warnings);
+  ccb_diag_list_emit_warnings(&warnings, stderr, p->opts->json);
+  ccb_diag_list_free(&warnings);
+  if (src != CCB_OK) {
     return CCB_ERR_TOOLCHAIN;
   }
   // Release signing pre-checks: fail before any compilation.

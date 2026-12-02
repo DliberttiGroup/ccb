@@ -78,7 +78,7 @@ int ccb_cmd_daemon(ccb_args *a) {
     return 2;
   }
   ccb_sdk *sdk = NULL;
-  if (ccb_sdk_resolve(cfg, &sdk, &diags) != CCB_OK) {
+  if (ccb_sdk_resolve(cfg, &sdk, &diags, NULL) != CCB_OK) {
     ccb_print_diags(a, &diags);
     ccb_diag_list_free(&diags);
     ccb_config_free(cfg);
@@ -140,7 +140,7 @@ int ccb_cmd_clean(ccb_args *a) {
     ccb_diag_list sdiags;
     ccb_diag_list_init(&sdiags);
     ccb_sdk *sdk = NULL;
-    if (ccb_sdk_resolve(cfg, &sdk, &sdiags) == CCB_OK) {
+    if (ccb_sdk_resolve(cfg, &sdk, &sdiags, NULL) == CCB_OK) {
       ccb_daemon_stop(cfg, sdk);
       ccb_sdk_free(sdk);
     }
@@ -208,7 +208,15 @@ int ccb_cmd_doctor(ccb_args *a) {
   }
   if (cfg != NULL) {
     ccb_sdk *sdk = NULL;
-    if (ccb_sdk_resolve(cfg, &sdk, &diags) != CCB_OK) {
+    ccb_diag_list warnings;
+    ccb_diag_list_init(&warnings);
+    ccb_status src = ccb_sdk_resolve(cfg, &sdk, &diags, &warnings);
+    // Fallback warnings print even when the resolve succeeds: the
+    // report below must show the effective tool and source, and
+    // the warning explains why they differ from the override.
+    ccb_print_warnings(a, &warnings);
+    ccb_diag_list_free(&warnings);
+    if (src != CCB_OK) {
       problems = 1;
       ccb_print_diags(a, &diags);
     } else if (a->json) {

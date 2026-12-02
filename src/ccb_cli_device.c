@@ -41,12 +41,15 @@ static char *runnable_adb(const char *path) {
 // needed just to find it (that would waste a kotlinc -version probe).
 // Precedence: [sdk] adb, then CCB_ADB, then the SDK's platform-tools
 // adb ([sdk] home, ANDROID_HOME, ANDROID_SDK_ROOT, then ~/Android/Sdk),
-// then adb on PATH. An explicit override that is missing or
-// cannot run pushes a diagnostic (when diags is given) and returns
-// NULL instead of silently falling back. SDK and PATH candidates must
-// actually run: an SDK adb can exist yet be unrunnable (x86-64 binary
-// on Termux aarch64), in which case the PATH copy wins.
-char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags) {
+// then adb on PATH. A broken explicit override warns (CCB-W2009,
+// when warnings is given) and falls back to the SDK copy, then
+// PATH — the same rule as the other tool overrides. SDK and PATH
+// candidates must actually run: an SDK adb can exist yet be
+// unrunnable (x86-64 binary on Termux aarch64), in which case the
+// PATH copy wins. CCB-E2009 fires only when an override was skipped
+// and nothing anywhere is usable; with no override, silence is
+// preserved and callers print their own "adb not found" line.
+char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags, ccb_diag_list *warnings) {
   const char *ov = cfg != NULL ? cfg->adb_override : NULL;
   const char *label = "[sdk] adb";
   if (ov == NULL) {
@@ -56,22 +59,19 @@ char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags) {
       label = "CCB_ADB";
     }
   }
+  int override_skipped = 0;
   if (ov != NULL) {
-    char *adb = runnable_adb(ov);
+    ccb_str what;
+    ccb_str_init(&what);
+    ccb_str_append(&what, "explicit tool override ");
+    ccb_str_append(&what, label);
+    char *adb = ccb_sdk_try_tool(ov, "version", what.buf, "the default adb",
+      "fix the override path, or unset it to use the default adb", warnings);
+    ccb_str_free(&what);
     if (adb != NULL) {
       return adb;
     }
-    if (diags != NULL) {
-      ccb_str m;
-      ccb_str_init(&m);
-      ccb_str_appendf(&m,
-        "%s points at %s but it is missing, not executable, or cannot run on this machine",
-        label, ov);
-      ccb_diag d = ccb_diag_make("CCB-E2009", "device", m.buf);
-      ccb_str_free(&m);
-      ccb_diag_list_push(diags, &d);
-    }
-    return NULL;
+    override_skipped = 1;
   }
   const char *sdk_home = NULL;
   if (cfg != NULL) {
@@ -104,7 +104,21 @@ char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags) {
   char *on_path = ccb_sdk_find_on_path("adb");
   char *adb = runnable_adb(on_path);
   free(on_path);
-  return adb;
+  if (adb != NULL) {
+    return adb;
+  }
+  if (override_skipped && diags != NULL) {
+    ccb_str m;
+    ccb_str_init(&m);
+    ccb_str_appendf(&m,
+      "%s points at %s but it is missing, not executable, or cannot run on this machine",
+      label, ov);
+    ccb_diag d = ccb_diag_make("CCB-E2009", "device", m.buf);
+    d.suggestion = ccb_xstrdup("fix the override path, or unset it to use the default adb");
+    ccb_str_free(&m);
+    ccb_diag_list_push(diags, &d);
+  }
+  return NULL;
 }
 
 // The device-selection core shared by install, run, and logcat.
@@ -636,7 +650,13 @@ int ccb_cmd_install(ccb_args *a) {
   apply_variant_override(a, cfg);
   char *apk_path = variant_apk_path(cfg);
   size_t ndiags_before = diags.count;
-  char *adb = ccb_find_adb(cfg, &diags);
+  ccb_diag_list warnings;
+  ccb_diag_list_init(&warnings);
+  char *adb = ccb_find_adb(cfg, &diags, &warnings);
+  if (adb != NULL) {
+    ccb_print_warnings(a, &warnings);
+  }
+  ccb_diag_list_free(&warnings);
   if (a->dry_run) {
     printf("%s install -r %s\n", adb == NULL ? "adb" : adb, apk_path);
     free(adb);
@@ -759,7 +779,13 @@ int ccb_cmd_run(ccb_args *a) {
   apply_variant_override(a, cfg);
   char *apk_path = variant_apk_path(cfg);
   size_t ndiags_before = diags.count;
-  char *adb = ccb_find_adb(cfg, &diags);
+  ccb_diag_list warnings;
+  ccb_diag_list_init(&warnings);
+  char *adb = ccb_find_adb(cfg, &diags, &warnings);
+  if (adb != NULL) {
+    ccb_print_warnings(a, &warnings);
+  }
+  ccb_diag_list_free(&warnings);
   if (a->dry_run || a->explain) {
     printf("%s install -r %s\n", adb == NULL ? "adb" : adb, apk_path);
     char *mtext = NULL;
@@ -884,7 +910,9 @@ int ccb_cmd_logcat(ccb_args *a) {
   ccb_diag_list_free(&diags);
   ccb_diag_list adiags;
   ccb_diag_list_init(&adiags);
-  char *adb = ccb_find_adb(cfg, &adiags);
+  ccb_diag_list awarnings;
+  ccb_diag_list_init(&awarnings);
+  char *adb = ccb_find_adb(cfg, &adiags, &awarnings);
   if (cfg != NULL) {
     ccb_config_free(cfg);
   }
@@ -895,9 +923,12 @@ int ccb_cmd_logcat(ccb_args *a) {
       fprintf(stderr, "error: adb not found (install platform-tools or put adb on PATH)\n");
     }
     ccb_diag_list_free(&adiags);
+    ccb_diag_list_free(&awarnings);
     return 3;
   }
   ccb_diag_list_free(&adiags);
+  ccb_print_warnings(a, &awarnings);
+  ccb_diag_list_free(&awarnings);
   // adb logcat blocks forever on "- waiting for device -" when nothing
   // is attached, so pick a device first: it fails fast with a real
   // diagnostic when nothing is attached, and offers a menu when
@@ -966,7 +997,7 @@ int ccb_cmd_device(ccb_args *a) {
     fputs(CCB_USAGE, stderr);
     return 2;
   }
-  char *adb = ccb_find_adb(NULL, NULL);
+  char *adb = ccb_find_adb(NULL, NULL, NULL);
   if (adb == NULL) {
     fprintf(stderr, "error: adb not found (install platform-tools or put adb on PATH)\n");
     return 3;
