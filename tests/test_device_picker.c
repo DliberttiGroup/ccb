@@ -133,6 +133,25 @@ static int str_contains(const char *hay, const char *needle) {
 #define DEV_MDNS "adb-28021FDH300395-DstkFo._adb-tls-connect._tcp"
 #define DEV_TCP "100.115.6.50:35773"
 
+// Every attempt makes exactly one install call, never an uninstall or retry.
+static void check_install_call(const char *serial) {
+  ccb_str expected;
+  ccb_str_init(&expected);
+  ccb_str_append(&expected, "CALL\n");
+  if (serial != NULL) {
+    ccb_str_appendf(&expected, "-s\n%s\n", serial);
+  }
+  ccb_str_appendf(&expected, "install\n-r\n%s\n", B("build/outputs/debug/app.apk"));
+  char *call = ccb_test_try_read(B("adb-call"));
+  CHECK(call != NULL);
+  if (call != NULL) {
+    CHECK_STR_EQ(call, expected.buf);
+  }
+  free(call);
+  ccb_str_free(&expected);
+  write_text(B("adb-call"), "");
+}
+
 int main(int argc, char **argv) {
   ccb_test_tmpdir(BASE, sizeof BASE, "device_picker");
   char *save_home = saved_env("HOME");
@@ -406,6 +425,144 @@ int main(int argc, char **argv) {
       CHECK(run_ccb(ccb, args2, &r));
       CHECK(r.exit_code == 2);
       ccb_proc_result_free(&r);
+    }
+    // Simulate installing a stale APK after the project package was renamed.
+    // The uninstall command must name the package reported by adb.
+    {
+      CHECK(ccb_mkdir_p(B("build/outputs/debug")) == CCB_OK);
+      write_text(B("build/outputs/debug/app.apk"), "");
+      write_text(B("ccb.toml"), "ccb_version = 1\n[project]\nname = \"hello\"\n"
+        "package = \"com.example.renamed\"\nversion = \"1.0\"\nversion_code = 1\n"
+        "min_sdk = 26\ntarget_sdk = 35\ncompile_sdk = 35\n"
+        "[paths]\nmanifest = \"AndroidManifest.xml\"\n");
+      write_text(B("AndroidManifest.xml"), "<manifest package=\"com.example.renamed\"/>");
+      write_script(B("adb"), "#!/bin/sh\ncase \"$1\" in\nversion) exit 0 ;;\n"
+        "devices) printf 'List of devices attached\\n" DEV_TCP "\\tdevice\\n';\n"
+        "if [ \"$SINGLE\" != 1 ]; then printf '" DEV_MDNS "\\tdevice\\n'; fi;\n"
+        "exit 0 ;;\nesac\n"
+        "printf '%s\\n' CALL \"$@\" >> \"$CALL_LOG\"\n"
+        "if [ \"$1\" = -s ]; then shift 2; fi\n"
+        "[ \"$1\" = install ] || exit 2\n"
+        "if [ \"$FAILURE\" = success ]; then echo Success; exit 0; fi\n"
+        "echo \"Failure [$FAILURE]\" >&\"${CHANNEL}\"\nexit 1\n");
+      set_env("CCB_ADB", B("adb"));
+      set_env("ANDROID_SERIAL", DEV_TCP);
+      char *args[] = { ccb, "install", NULL };
+      ccb_str log_env;
+      ccb_str_init(&log_env);
+      ccb_str_appendf(&log_env, "CALL_LOG=%s", B("adb-call"));
+      write_text(B("adb-call"), "");
+      char *mismatch = "FAILURE=INSTALL_FAILED_UPDATE_INCOMPATIBLE: "
+        "Existing package com.example.hello signatures do not match newer version; ignoring!";
+      for (int channel = 1; channel <= 2; channel++) {
+        char *env[] = { mismatch,
+          channel == 1 ? "CHANNEL=1" : "CHANNEL=2", log_env.buf, NULL };
+        CHECK(ccb_proc_run(args, BASE, env, &r) == CCB_OK);
+        CHECK(r.exit_code == 5);
+        CHECK(str_contains(channel == 1 ? r.out : r.err, "Failure ["));
+        CHECK(str_contains(r.err, "different signature"));
+        CHECK(str_contains(r.err, "CCB-E5001"));
+        CHECK(str_contains(r.err, "old app and its data"));
+        CHECK(str_contains(r.err, "adb -s " DEV_TCP " uninstall com.example.hello"));
+        CHECK(!str_contains(r.err, "adb devices"));
+        CHECK(!str_contains(r.err, "[y/N]"));
+        ccb_proc_result_free(&r);
+        check_install_call(NULL); // ANDROID_SERIAL is inherited by adb.
+      }
+      // The suggested command must keep a stored default or temporary device.
+      set_env("ANDROID_SERIAL", NULL);
+      CHECK(ccb_device_write_default(DEV_TCP) == 0);
+      char *mismatch_env[] = { mismatch,
+        "CHANNEL=2", log_env.buf, NULL };
+      CHECK(ccb_proc_run(args, BASE, mismatch_env, &r) == CCB_OK);
+      CHECK(r.exit_code == 5);
+      CHECK(str_contains(r.err, "adb -s " DEV_TCP " uninstall com.example.hello"));
+      ccb_proc_result_free(&r);
+      check_install_call(DEV_TCP);
+      CHECK(ccb_device_write_temp(DEV_MDNS, (long)time(NULL)) == 0);
+      CHECK(ccb_proc_run(args, BASE, mismatch_env, &r) == CCB_OK);
+      CHECK(r.exit_code == 5);
+      CHECK(str_contains(r.err, "adb -s " DEV_MDNS " uninstall com.example.hello"));
+      ccb_proc_result_free(&r);
+      check_install_call(DEV_MDNS);
+      CHECK(ccb_device_clear_default() == 0);
+
+      // Pin the install and uninstall suggestion to the sole attached device.
+      set_env("ANDROID_SERIAL", "");
+      char *single_env[] = { mismatch,
+        "CHANNEL=2", "SINGLE=1", log_env.buf, NULL };
+      CHECK(ccb_proc_run(args, BASE, single_env, &r) == CCB_OK);
+      CHECK(r.exit_code == 5);
+      CHECK(str_contains(r.err, "adb -s " DEV_TCP " uninstall com.example.hello"));
+      CHECK(!str_contains(r.err, "[y/N]"));
+      ccb_proc_result_free(&r);
+      check_install_call(DEV_TCP);
+
+      // JSON carries the same diagnostic and suggestion.
+      set_env("ANDROID_SERIAL", DEV_TCP);
+      char *json_args[] = { ccb, "install", "--json", NULL };
+      CHECK(ccb_proc_run(json_args, BASE, mismatch_env, &r) == CCB_OK);
+      CHECK(r.exit_code == 5);
+      CHECK(str_contains(r.out, "\"event\":\"diagnostic\""));
+      CHECK(str_contains(r.out, "\"code\":\"CCB-E5001\""));
+      CHECK(str_contains(r.out, "different signature"));
+      CHECK(str_contains(r.out, "adb -s " DEV_TCP " uninstall com.example.hello"));
+      CHECK(!str_contains(r.out, "adb devices"));
+      ccb_proc_result_free(&r);
+      check_install_call(NULL);
+
+      // The uninstall suggestion quotes a custom adb path, not just its serial.
+      char *script = ccb_test_try_read(B("adb"));
+      CHECK(script != NULL);
+      if (script != NULL) {
+        write_script(B("adb tool's;$x"), script);
+        free(script);
+        set_env("CCB_ADB", B("adb tool's;$x"));
+        CHECK(ccb_proc_run(args, BASE, mismatch_env, &r) == CCB_OK);
+        CHECK(r.exit_code == 5);
+        CHECK(str_contains(r.err, "adb tool'\\''s;$x' -s " DEV_TCP " uninstall"));
+        ccb_proc_result_free(&r);
+        check_install_call(NULL);
+        set_env("CCB_ADB", B("adb"));
+      }
+
+      // A missing or malformed package must never fall back to ccb.toml.
+      char *unknown[] = {
+        "FAILURE=INSTALL_FAILED_UPDATE_INCOMPATIBLE",
+        "FAILURE=INSTALL_FAILED_UPDATE_INCOMPATIBLE: "
+          "Existing package com.example.hello;bad signatures do not match",
+        NULL
+      };
+      for (size_t i = 0; unknown[i] != NULL; i++) {
+        char *env[] = { unknown[i], "CHANNEL=2", log_env.buf, NULL };
+        CHECK(ccb_proc_run(args, BASE, env, &r) == CCB_OK);
+        CHECK(r.exit_code == 5);
+        CHECK(str_contains(r.err, "different signature"));
+        CHECK(str_contains(r.err, "verify the package name"));
+        CHECK(!str_contains(r.err, "adb uninstall"));
+        CHECK(!str_contains(r.err, " -s "));
+        CHECK(!str_contains(r.err, "com.example.renamed"));
+        ccb_proc_result_free(&r);
+        check_install_call(NULL);
+      }
+
+      // Ordinary failures still get the generic device diagnostic.
+      char *env[] = { "FAILURE=INSTALL_FAILED_VERSION_DOWNGRADE", "CHANNEL=2", log_env.buf, NULL };
+      CHECK(ccb_proc_run(args, BASE, env, &r) == CCB_OK);
+      CHECK(r.exit_code == 5);
+      CHECK(str_contains(r.err, "adb install failed"));
+      CHECK(!str_contains(r.err, "uninstall"));
+      ccb_proc_result_free(&r);
+      check_install_call(NULL);
+      // Successful installs stay successful and never offer deletion.
+      char *success_env[] = { "FAILURE=success", log_env.buf, NULL };
+      CHECK(ccb_proc_run(args, BASE, success_env, &r) == CCB_OK);
+      CHECK(r.exit_code == 0);
+      CHECK_STR_EQ(r.out, "installed\n");
+      CHECK_STR_EQ(r.err, "");
+      ccb_proc_result_free(&r);
+      check_install_call(NULL);
+      ccb_str_free(&log_env);
     }
     free(ccb);
   }
