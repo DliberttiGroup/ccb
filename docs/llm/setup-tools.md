@@ -115,7 +115,7 @@
 **失败时：**
 
 - `minify = true` 但没有 `r8_jar`（显式或 setup 管理的都没有）的 release 构建会失败，错误为 `CCB-E3014`。
-- minify 和 `proguard_rules`：见 [build.md](build.md)。
+- minify 和 `proguard_rules`：见 [build.md](build.md#dex第-8-阶段)。
 
 ## 主机工具（Termux 和 Linux）
 

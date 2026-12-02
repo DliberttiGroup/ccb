@@ -74,7 +74,7 @@ from layout XML. Generated text joins the dex fingerprint, so a manifest
 or layout change re-runs dex. R8 tolerates a keep for a nonexistent class
 (warning only). Reflection-only references (`Class.forName` strings)
 can't be kept automatically: put those keeps in the project's own
-`proguard_rules` file, still required when `minify = true`.
+`proguard_rules` file, still required when `minify = true`. It may hold only a comment when the app needs no extra keeps.
 
 **d8 heap.** CCB passes `-JXmx<N>m` to d8, N = 256 + 16 per MiB of dex
 program inputs, capped at 1024 MB. Heap never changes dex output, so it

@@ -113,7 +113,7 @@
 **If it fails:**
 
 - Release builds with `minify = true` and no `r8_jar` (explicit or setup-managed) fail with `CCB-E3014`.
-- Minify and `proguard_rules`: see [build.md](build.md).
+- Minify and `proguard_rules`: see [build.md](build.md#dex-stage-8).
 
 ## Host tools (Termux and Linux)
 
