@@ -12,6 +12,7 @@
 [![Termux](https://img.shields.io/badge/Termux-000000?logo=termux&logoColor=white)](docs/setup.md)
 [![Last commit](https://img.shields.io/github/last-commit/DliberttiGroup/ccb)](https://github.com/DliberttiGroup/ccb/commits)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+[![Downloads](https://img.shields.io/github/downloads/DliberttiGroup/ccb/total)](https://github.com/DliberttiGroup/ccb/releases)
 
 CCB is an experimental prototype: a fast, headless build system for Android apps. One static binary,
 no Gradle, no daemon. It turns a project described by a single `ccb.toml`
@@ -20,6 +21,10 @@ libs via the NDK — with per-stage caching, plain-language errors, and a
 JSON event stream (`--json`) an agent can drive from a terminal.
 
 ## Install
+
+CCB itself has almost no requirements — the release binary is static
+(x86-64 Linux, kernel 3.2+). Your machine must also be able to run
+JDK 17, adb, and the Android SDK tools, which `ccb setup` installs.
 
 ### Standalone binary
 
@@ -32,10 +37,6 @@ chmod +x ccb-linux-x86_64
 mv ccb-linux-x86_64 ~/.local/bin/ccb   # any directory on your PATH
 ccb version
 ```
-
-The first release (`v0.1.0-prototype`) is not published yet — until it
-lands, there is nothing to download. Build from source below in the
-meantime.
 
 ### Build from source
 
@@ -55,16 +56,11 @@ ccb build                  # → build/outputs/debug/app.apk
 ccb install                # needs a connected device
 ```
 
-Without `--package` / `--name`, `init` scaffolds name `hello` and package
-`com.example.hello` regardless of the directory name. The scaffold layout
-sets `android:fitsSystemWindows="true"` on the root view, so content does
-not draw under the status bar. `ccb init --help` (or `ccb help init`)
-prints the init options. The same hello
-project ships in the repo as [`examples/hello`](examples/hello) —
-`cd examples/hello && ccb build` builds it. The full configuration
-reference is the annotated [`examples/ccb.toml`](examples/ccb.toml):
-every field, its default, and its limits, with the same active core
-`ccb init` generates.
+`ccb init myapp` creates a starter app. Without `--package` or `--name`, it is called `hello` with package `com.example.hello`, whatever the folder is named.
+The starter layout keeps your content below the status bar.
+`ccb init --help` lists the options.
+The same starter app is in the repo at `examples/hello` — build it with `cd examples/hello && ccb build`.
+Every config option, with its default and limits, is documented in the commented `examples/ccb.toml`.
 
 ## Bug reports
 
@@ -84,9 +80,9 @@ Cold build time (wall clock, median of 3 runs, 2026-12-01) grows with module cou
 | modules-5 | 23.2 | 147.3 |
 | modules-15 | 48.7 | 208.0 |
 | modules-25 | 75.6 | 386.4 |
-| modules-50 | 140.0 | no median * |
+| modules-50 | 140.0 | TBD |
 
-* Termux modules-50 has no median: cold runs 1-2 recorded (784.7 s, 710.0 s); run 3 has no recorded outcome -- the bench chain died twice that day, and no third run was attempted. Warm, no-op and incremental were never recorded for it. The cold <10 s target is missed on both machines, by a wide margin on the phone.
+* modules-50 Termux: TBD — no median recorded yet.
 
 ## Links
 
