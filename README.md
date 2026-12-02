@@ -72,6 +72,22 @@ Report bugs at [GitHub Issues](https://github.com/DliberttiGroup/ccb/issues)
 — include the `ccb version` output, the project `ccb.toml`, and the
 full error text.
 
+## Benchmarks
+
+Cold build time (wall clock, median of 3 runs, 2026-12-01) grows with module count on both machines. Cold is `ccb clean` plus the global stdlib dex cache emptied. Laptop: x86_64, 12 CPUs, 7.7 GiB RAM, Java 27. Termux: Pixel 7 Pro, 6 CPUs, 11.5 GiB RAM, Java 17. Method and full per-run results: [benchmarks/README.md](benchmarks/README.md).
+
+![Cold build time by workload, laptop vs Termux](assets/benchmark-cold-build.svg)
+
+| workload | laptop (s) | Termux (s) |
+| --- | --- | --- |
+| hello | 10.6 | 79.5 |
+| modules-5 | 23.2 | 147.3 |
+| modules-15 | 48.7 | 208.0 |
+| modules-25 | 75.6 | 386.4 |
+| modules-50 | 140.0 | no median * |
+
+* Termux modules-50 has no median: cold runs 1-2 recorded (784.7 s, 710.0 s); run 3 has no recorded outcome -- the bench chain died twice that day, and no third run was attempted. Warm, no-op and incremental were never recorded for it. The cold <10 s target is missed on both machines, by a wide margin on the phone.
+
 ## Links
 
 - [Documentation](docs/index.md)
