@@ -1,4 +1,6 @@
-![CCB logo](assets/ccb-logo.svg)
+<p align="center">
+  <img src="assets/ccb-logo.svg" alt="CCB logo">
+</p>
 
 # CCB
 
@@ -64,17 +66,6 @@ reference is the annotated [`examples/ccb.toml`](examples/ccb.toml):
 every field, its default, and its limits, with the same active core
 `ccb init` generates.
 
-## Limitations
-
-- Native libraries need an x86_64 Linux host: the NDK ships only
-  `linux-x86_64` clang, so projects with native code do not build on
-  ARM hosts (e.g. a Termux phone). Pure Kotlin/Java projects build
-  fine on ARM.
-- Cold builds miss the <10 s target in `requirement.md` §8; JVM
-  startup in kotlinc/d8/apksigner dominates wall time. See
-  [Known limits and costs](docs/build.md#known-limits-and-costs)
-  for measured figures.
-
 ## Bug reports
 
 Report bugs at [GitHub Issues](https://github.com/DliberttiGroup/ccb/issues)
@@ -83,7 +74,6 @@ full error text.
 
 ## Links
 
-- [Changelog](CHANGELOG.md)
 - [Documentation](docs/index.md)
 - [LLM docs](docs/llm/index.md)
 - [Specification](requirement.md)
