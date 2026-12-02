@@ -165,7 +165,7 @@ int main(int argc, char **argv) {
     char *args[] = { bin, "version", NULL };
     run_ok(args, NULL, &r);
     CHECK(r.exit_code == 0);
-    CHECK(contains(r.out, "ccb 0.1.0"));
+    CHECK(contains(r.out, "ccb " CCB_VERSION));
     CHECK(contains(r.out, "config format: ccb_version 1"));
     CHECK(contains(r.out, "default compile SDK: android-35"));
     CHECK(contains(r.out, "kotlinc: 2.4.21"));
@@ -174,7 +174,7 @@ int main(int argc, char **argv) {
     run_ok(jargs, NULL, &r);
     CHECK(r.exit_code == 0);
     CHECK(contains(r.out, "\"event\":\"version\""));
-    CHECK(contains(r.out, "\"version\":\"0.1.0\""));
+    CHECK(contains(r.out, "\"version\":\"" CCB_VERSION "\""));
     CHECK(contains(r.out, "\"config_format\":1"));
     CHECK(contains(r.out, "\"default_compile_sdk\":35"));
     CHECK(contains(r.out, "\"kotlinc\":\"2.4.21\""));

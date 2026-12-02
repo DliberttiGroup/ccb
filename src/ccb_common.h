@@ -9,7 +9,7 @@
 
 // CCB version, printed by `ccb version` and reported by `ccb lsp`
 // in its initialize response. Single source of truth; bump here.
-#define CCB_VERSION "0.1.0"
+#define CCB_VERSION "0.1.1"
 
 #include <stdbool.h>
 #include <stddef.h>
