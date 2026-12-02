@@ -4,9 +4,13 @@
 
 [文档索引](index.md)
 
+*ccb-library*
+
 项目可以是库而不是应用：它构建出一个 `.aar`，而不是 APK。应用通过本地路径（库项目目录或构建好的 `.aar` 文件）或 Maven 坐标来消费库。树内的 `[modules.<name>]` 库是另一回事——见 [modules.md](modules.md)：它们位于应用项目内部，而独立库是拥有自己的 `ccb.toml` 的独立项目。
 
 ## 声明库项目
+
+*ccb-library-config*
 
 ```toml
 [project]
@@ -31,6 +35,8 @@ kotlin = "src/main/kotlin"
 
 ## AAR 内容
 
+*ccb-library-aar*
+
 - `classes.jar`：已编译的 Kotlin/Java 代码，生成的 R 类除外（`R.class`、`R$*.class`）。消费应用的链接会为该库 package 生成真正的 R 类；同时交付两者会使 d8 因重复而拒绝。
 - `AndroidManifest.xml`：库 manifest 的副本。
 - `res/` 和 `assets/`：原始树，在消费应用链接时编译。
@@ -39,6 +45,8 @@ kotlin = "src/main/kotlin"
 库 R 字段是非 final 的（见 [modules.md](modules.md)）：库链接生成 R.java，CCB 对其去 final 化，应用链接再赋予最终 ID。库代码以符号方式引用 R 字段。
 
 ## 通过路径消费库
+
+*ccb-library-consume*
 
 ```toml
 [deps.library.orbit]
@@ -58,12 +66,16 @@ path = "../orbit"
 
 ## 资源合并与命名空间
 
+*ccb-library-r*
+
 - 库 `res/` 在链接时与应用 `res/` 合并。应用会在冲突中获胜：链接会把库 zip 作为 aapt2 `-R` 覆盖层传入，按反向合并顺序排列（因此库之间第一个库获胜），应用 zip 最后。没有这一点，同名的应用/库资源会是硬链接错误。
 - R 符号按 package 命名空间区分：应用链接会把每个库 package 作为 `--extra-packages` 传入，因此每个库都有自己的 R 类（`com.example.lib.R`），不会与应用的 R 类冲突。
 - 一个资源由多个来源定义时，会在链接时发出警告，注明获胜者和被遮蔽的来源：`resource 'string/shared' defined by app and library orbit; app wins`。扫描只按 (type, name)：带限定符的变体（`values-night`）算作同一条目，因此该警告意味着获胜者的定义在两者都适用的地方生效。警告只在链接运行时打印，缓存跳过的链接永远不会打印。
 - Manifest 合并与已声明 AAR 的相同：见 [build.md](build.md)（第 4 阶段）。库组件会被保留；名称冲突时应用 manifest 的条目获胜。
 
 ## `ccb check` 报告库
+
+*ccb-library-check*
 
 对于库项目，`check` 会打印该库及其 AAR：
 

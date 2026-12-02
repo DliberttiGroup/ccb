@@ -13,6 +13,7 @@
 | [build.md](build.md) | 流水线阶段、dex、AAB、缓存、可复现构建、限制 |
 | [graph.md](graph.md) | 任务图引擎：任务模型、验证、计划、构建摘要 |
 | [cache-fingerprints.md](cache-fingerprints.md) | 指纹表：任务 → 指纹输入、配置覆盖、经 test_cache_meta 对照代码验证 |
+| [reproducibility.md](reproducibility.md) | 可复现性契约：保证的输入/输出、未保证的部分、如何验证、已知缺口 |
 | [build-daemon.md](build-daemon.md) | 可选加入的 kotlinc daemon |
 | [build-release.md](build-release.md) | 静态 + stripped 发布二进制 |
 | [build-tests.md](build-tests.md) | 运行测试套件 |
@@ -31,8 +32,9 @@
 | [mcp.md](mcp.md) | `ccb mcp`：面向 LLM 的 MCP 服务器（stdio 上的 JSON-RPC） |
 | [modules.md](modules.md) | `ccb.toml` 中的库模块 |
 | [library.md](library.md) | 独立库项目：`[library]`、路径/Maven 消费、资源命名空间、`check` 报告 |
-| [maven.md](maven.md) | 远程 Maven 依赖、缓存、锁文件 |
+| [maven.md](maven.md) | 远程 Maven 依赖 |
 | [maven-resolve.md](maven-resolve.md) | Maven 解析：传递依赖、Profiles |
+| [maven-cache.md](maven-cache.md) | Maven 缓存、封闭性、锁文件 |
 | [maven-troubleshooting.md](maven-troubleshooting.md) | 按诊断代码排查 Maven 故障 |
 | [deps.md](deps.md) | `ccb deps`：已解析依赖树、冲突、why |
 | [tui.md](tui.md) | 终端 UI 库：cell、diff、输入、终端 |
@@ -41,7 +43,7 @@
 
 ## 事实的归属
 
-每个事实只有一个归属。工具链 → [setup.md](setup.md)。安装工具 → [setup-tools.md](setup-tools.md)。构建命令 → [README](../../README.md)。流水线 → [build.md](build.md)。Daemon → [build-daemon.md](build-daemon.md)。发布二进制 → [build-release.md](build-release.md)。测试数量 → [build-tests.md](build-tests.md)。终端 UI 库 → [tui.md](tui.md)。APK 检查 → [apk.md](apk.md)。性能分析与解释器 → [profiler.md](profiler.md)。交互式面板 → [panel.md](panel.md)。错误代码含义与退出码 → [diagnostics.md](diagnostics.md)。实测数字 → [build.md](build.md)。Maven 解析 → [maven-resolve.md](maven-resolve.md)。Maven 故障排查 → [maven-troubleshooting.md](maven-troubleshooting.md)。MCP 服务器 → [mcp.md](mcp.md)。按保存重建 → [watch.md](watch.md)。依赖树、冲突、`--why` → [deps.md](deps.md)。配置字段、默认值与限制 → [examples/ccb.toml](../../examples/ccb.toml)。
+每个事实只有一个归属。工具链 → [setup.md](setup.md)。安装工具 → [setup-tools.md](setup-tools.md)。构建命令 → [README](../../README.md)。流水线 → [build.md](build.md)。Daemon → [build-daemon.md](build-daemon.md)。发布二进制 → [build-release.md](build-release.md)。测试数量 → [build-tests.md](build-tests.md)。终端 UI 库 → [tui.md](tui.md)。APK 检查 → [apk.md](apk.md)。性能分析与解释器 → [profiler.md](profiler.md)。交互式面板 → [panel.md](panel.md)。错误代码含义与退出码 → [diagnostics.md](diagnostics.md)。实测数字 → [build.md](build.md)。Maven 解析 → [maven-resolve.md](maven-resolve.md)。Maven 缓存与锁文件 → [maven-cache.md](maven-cache.md)。Maven 故障排查 → [maven-troubleshooting.md](maven-troubleshooting.md)。MCP 服务器 → [mcp.md](mcp.md)。按保存重建 → [watch.md](watch.md)。依赖树、冲突、`--why` → [deps.md](deps.md)。配置字段、默认值与限制 → [examples/ccb.toml](../../examples/ccb.toml)。
 
 ## 标签
 
@@ -55,6 +57,7 @@
 | `*ccb-build-aab*` | build.md | AAB 输出 |
 | `*ccb-build-cache*` | build.md | 缓存 |
 | `*ccb-cache-fingerprints*` | cache-fingerprints.md | 任务 → 指纹输入表 |
+| `*ccb-reproducibility*` | reproducibility.md | 可复现性契约 |
 | `*ccb-build-reproducible*` | build.md | 可复现构建 |
 | `*ccb-build-limits*` | build.md | 已知限制 |
 | `*ccb-build-daemon*` | build-daemon.md | Kotlinc daemon |
@@ -94,9 +97,9 @@
 | `*ccb-maven-pgp*` | maven.md | PGP 校验 |
 | `*ccb-maven-transitive*` | maven-resolve.md | 传递依赖 |
 | `*ccb-maven-profiles*` | maven-resolve.md | Profiles |
-| `*ccb-maven-cache*` | maven.md | 缓存与校验和 |
-| `*ccb-maven-hermetic*` | maven.md | 封闭性 |
-| `*ccb-maven-lockfile*` | maven.md | 锁文件 |
+| `*ccb-maven-cache*` | maven-cache.md | 缓存与校验和 |
+| `*ccb-maven-hermetic*` | maven-cache.md | 封闭性 |
+| `*ccb-maven-lockfile*` | maven-cache.md | 锁文件 |
 | `*ccb-maven-limits*` | maven.md | 限制 |
 | `*ccb-maven-troubleshooting*` | maven-troubleshooting.md | 故障排查 |
 | `*ccb-deps*` | deps.md | `ccb deps` |

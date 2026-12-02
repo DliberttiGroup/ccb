@@ -4,9 +4,13 @@
 
 [文档索引](index.md)
 
+*ccb-build*
+
 子页面：[kotlinc daemon](build-daemon.md) · [发布二进制](build-release.md) · [运行测试](build-tests.md)
 
 ## 各阶段（按顺序）
+
+*ccb-build-stages*
 
 | # | 阶段 | 作用 |
 | - | ----- | ------------ |
@@ -32,6 +36,8 @@
 
 ### Dex（第 8 阶段）
 
+*ccb-build-dex*
+
 `.class` 文件逐个传入，而非传入目录：kotlinc 还会写入 `META-INF/*.kotlin_module` 文件，而 d8 会拒绝目录输入中的非类文件。对于 Kotlin 项目，kotlinc stdlib jar 会自动作为程序输入加入（项目已通过 `[deps]` 或 Maven 提供时跳过）；release + minify 时它是 R8 的程序输入，而非 `--lib`。
 
 **Stdlib dex 缓存。** stdlib jar 只会被 dex 一次，存入全局缓存 `$XDG_CACHE_HOME/ccb/dex-stdlib`（否则为 `~/.cache/ccb/dex-stdlib`，与 Maven 缓存同根，`ccb clean` 后仍然保留），键为 stdlib jar 哈希 + min-api + build-tools 版本。之后的构建会把缓存的 `.dex` 传给 d8，而不是传 jar。单个 `<key>.dex` 文件，通过原子重命名发布，读取时校验（dex 魔数 + 头部文件大小）。缺失或损坏的条目会回退到 jar，绝不会导致构建失败。Release + minify 除外：R8 接收 stdlib 作为程序输入 JAR，而非 dex。
@@ -44,9 +50,13 @@
 
 ## AAB 输出（`--aab`）
 
+*ccb-build-aab*
+
 同样的阶段，bundle 方面的差异（spec §5.10）：link 使用 `--proto-format` 运行，生成 `linked-aab.ap_`（有自己的缓存键）；package 按 base 模块布局（`base/manifest/`、`base/resources.pb`、`base/res/`、`base/dex/`、`base/assets/`、`base/lib/<abi>/`），再加一个手工编码的 `BundleConfig.pb`；跳过 align；sign 增加 `--min-sdk-version`；verify 是 `jarsigner -verify` 加结构条目检查（apksigner verify 无法验证 bundle——它要求有根 manifest）。输出：`build/outputs/<variant>/app.aab`。`bundletool validate` 对 CCB 构建的 bundle 可以通过。
 
 ## 缓存
+
+*ccb-build-cache*
 
 粒度为每个步骤：每个步骤的指纹是其输入的哈希（文件内容 + 相关配置值 + 工具版本）。未变化的步骤会被跳过，复用此前的输出。
 
@@ -60,6 +70,8 @@
 
 ## 可复现构建
 
+*ccb-build-reproducible*
+
 ZIP 写入器使用固定的 1980-01-01 时间戳和确定的条目顺序（先是按 aapt2 顺序排列的已链接资源，然后是排序后的 dex、assets、原生库）。相同输入的两次干净构建会生成字节完全相同的 APK：
 
 ```
@@ -70,6 +82,8 @@ ccb clean && ccb build && sha256sum build/outputs/debug/app.apk
 apksigner 还会在 APK 旁边写入一个附属 `app.apk.idsig` 文件；比较的是 APK 本身的字节。
 
 ## 已知限制与成本
+
+*ccb-build-limits*
 
 - **JVM 启动主导了耗时。** kotlinc、d8 和 apksigner 各自都会启动一个 JVM。CCB 自身的工作——哈希、决策、打包——远不到一秒。Spec §8 的目标（冷构建 <10 s，Kotlin 增量 <2 s）未达到：基准冷构建 hello-world 在笔记本上为 10,595 ms，在 Termux 上为 79,503 ms（3 次运行的中位数，2026-12-01；基准冷构建指 `ccb clean` 后清空 dex 缓存）；单个 Kotlin 文件重建在笔记本上为 3,608 ms，在 Termux 上为 28,003 ms。可选加入的 kotlinc daemon（[build-daemon.md](build-daemon.md)）只在热重建时去掉 kotlinc 的 JVM 启动。
 - **工具探测缓存。** `kotlinc -version` / `java -version` 探测缓存在 `build/intermediates/tool-probes.json` 中，键为工具路径 + mtime + 大小。工具未变的重复构建会跳过两次探测（热无操作在笔记本上为 137 ms，在 Termux 上为 455 ms，2026-12-01）。不匹配、缺失条目或损坏文件会重新探测；`ccb clean` 会随 `build/` 的其余部分一起删除它。它永远不会改变构建输出：它只提供工具指纹。

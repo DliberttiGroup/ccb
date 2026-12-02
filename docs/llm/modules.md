@@ -4,9 +4,13 @@
 
 [文档索引](index.md)
 
+*ccb-modules*
+
 项目可以在根 `ccb.toml` 中声明库模块。每个模块会被构建为中间 AAR，并通过现有的 AAR 机制消费：manifest 合并、res 在链接时合并、类被 dex、assets 被打包。app 模块是唯一的 APK/AAB 输出；库模块不产生 APK/AAB。
 
 ## 配置
+
+*ccb-modules-config*
 
 ```toml
 [modules.base]
@@ -23,6 +27,8 @@ depends = ["base"]
 
 ## 图规则（在加载时验证，`ccb check` 会报告它们）
 
+*ccb-modules-graph*
+
 - 模块按拓扑顺序构建，依赖先行。
 - 依赖循环是硬错误，会注明循环路径（`CCB-E1010`，例如 `module dependency cycle: a -> b -> a`）。
 - 依赖未声明的模块是硬错误，会注明该模块（`CCB-E1011`）。
@@ -30,6 +36,8 @@ depends = ["base"]
 - 模块名不得与已声明 AAR 的基名冲突（`CCB-E3022`，在 Maven 解析后的构建时检查，因为解压目录会互相覆盖）。
 
 ## 构建流程
+
+*ccb-modules-flow*
 
 流水线顺序：deps（已声明的 AAR）→ modules → merge-manifest → compile-res → link → code → dex → …。manifest 合并先看到已声明的 AAR，然后按拓扑顺序看到模块 AAR。合并规则见 [build.md](build.md)（第 4 阶段）。
 
@@ -43,6 +51,8 @@ depends = ["base"]
 
 ## R 语义与命名空间
 
+*ccb-modules-r*
+
 库 R 字段是**非 final**的。模块链接生成 R.java，CCB 将其字段从 `public static final int` 改写为 `public static int`，app 链接再赋予最终的资源 ID。库代码以符号方式引用 R 字段，因此在运行时对照 app 的 R 类解析。
 
 - 库代码可以引用自身的 R 类及其依赖的 R 类。
@@ -51,6 +61,8 @@ depends = ["base"]
 - 资源合并是应用获胜：app 链接会把库 zip 作为 aapt2 `-R` 覆盖层传入，应用 zip 最后（见 [library.md](library.md)）。一个资源由多个来源定义时，会在链接时发出警告，注明获胜者和被遮蔽的来源。
 
 ## 增量构建
+
+*ccb-modules-incremental*
 
 库模块的输出参与 app 模块的指纹，因此改动库会重建 app：
 
@@ -63,6 +75,8 @@ depends = ["base"]
 模块指纹只覆盖其自己的上游集合（已声明的 jar 和 AAR、路径库、传递上游模块）：改动无关模块绝不会重建它——其 kotlinc classpath 也从不携带无关模块的 jar，因此构建不依赖于哪些模块先完成。驱动在合并点（`merge-manifest`）按拓扑顺序合并每个已完成模块的产物与缓存增量；失败的构建仍会发布已完成模块的增量，重新构建可以续跑。
 
 ## 限制（v1）
+
+*ccb-modules-limits*
 
 - 没有按模块的 `[deps]`、`[ndk]` 或签名小节：模块在 classpath 上使用项目的 jar/AAR，没有原生库。
 - 没有动态功能模块。

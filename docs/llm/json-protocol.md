@@ -2,9 +2,13 @@
 
 # JSON 协议（`--json`）
 
+*ccb-json*
+
 使用 `--json` 时，stdout 上绝不会出现人类可读的散文。进度以 JSONL 事件的形式输出到 stdout；诊断以 `diagnostic` 事件输出到 stdout；最终结果是一个 JSON 对象。
 
 ## 构建事件
+
+*ccb-json-build-events*
 
 ```json
 {"event":"phase","phase":"kotlinc","status":"started"}
@@ -31,6 +35,8 @@
 
 ## 诊断
 
+*ccb-json-diagnostics*
+
 ```json
 {"event":"diagnostic","code":"CCB-E1001","phase":"config","message":"unknown key 'surprise' in table [project]","file":"ccb.toml","line":9,"command":"...","suggestion":"..."}
 ```
@@ -38,6 +44,8 @@
 `file`、`line`、`command` 和 `suggestion` 仅在设置时出现。
 
 ## 其他命令
+
+*ccb-json-commands*
 
 - `ccb --json version` → `{"event":"version","version":"0.1.0","config_format":1,"default_compile_sdk":35,"kotlinc":"2.4.21"}`
 - `ccb --json check` → `{"event":"check","ok":true,"project":"hello","package":"com.example.hello","variant":"debug","sdk":"…","build_tools":"35.0.0","platform":"android-35","kotlin":"2.4.21","java":17}`
@@ -50,6 +58,8 @@
 - `ccb --json cache explain <task>` → `{"event":"cache_explain","task":"compile-code","cached":false,"tool":"match","reasons":[…],"changed_inputs":[…],"missing_inputs":[],"new_inputs":[],"steps":{…}}`
 
 ## `--explain` 与 `--dry-run`
+
+*ccb-json-explain*
 
 `--explain` 在 stdout 上为每一步打印一行 `step: run|skip (reason)`（即使使用 `--json` 也不输出 JSON——它是一份人类可读的计划）。`--dry-run` 打印将要运行的、经过 shell 引用的确切命令，每行一条，不执行任何命令。
 

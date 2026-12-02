@@ -4,9 +4,43 @@
 - No release yet; first tag (`v0.1.0-prototype`) is pending.
 - Test suite at head: 63 tests (49 fast + 14 slow); see
   [docs/build-tests.md](docs/build-tests.md).
-- Head: `e4b9e70` (2026-12-01).
+- Head: `66c9896` (2026-12-01).
 
 ## Unreleased
+
+### Launch preparation (2026-11-30–12-01)
+
+- P1009 false clip on `@string/` labels fixed; hello greeting
+  workaround reverted (`0a98014`).
+- Setup counts a component missing when its tools are missing
+  (`525c05a`).
+- CLI help regrouped: grouped overview + per-command pages
+  (`744c08b`); no colors, no behavior change.
+- Canonical annotated `examples/ccb.toml`, linked from README
+  (`af86a9b`).
+- CCB logo in repo (`assets/ccb-logo.svg`) + README top (`5ce2c10`).
+- README badges: Linux / Android / Termux, last-commit, PRs welcome
+  (`8c342c6`).
+- D2 fixed: kotlinc found via PATH skipped the stdlib; `kotlin_home`
+  now derived from it (`5bb15b4`). Verified end to end: install +
+  cold launch, 0 crashes.
+- Sample fixes: `fitsSystemWindows` on the hello layout (`e4b9e70`).
+- README states experimental prototype, limitations, bug reporting
+  (`b0ad344`).
+- Test counts fixed 62 → 63 (`26b9665`); benchmark figures
+  reconciled to 2026-12-01 (`66c9896`).
+- Suite now 63 tests (49 fast + 14 slow).
+
+### Parallel session (2026-11-30–12-01)
+
+- 14 feature branches + daemon/cache-meta format fixes + docs/llm
+  re-sync, all merged to `test` (`9ca842f`, CI run #80 green):
+  stage-6 parallel module builds, `ccb tui` panel, `ccb mcp`,
+  `ccb apk` doctor, `ccb watch`, profiler/explain/bench,
+  check round 2, `ccb deps`, `[preview]` config removed, per-AAR
+  dex cache, Maven round (PGP, ranges, profiles), hygiene,
+  init gaps.
+- Suite grew 51 → 62 tests across the session.
 
 ### Rewrite: Neovim-style docs, self-documented code (2026-11-29)
 

@@ -4,6 +4,8 @@
 
 [文档索引](index.md) · [构建](build.md)
 
+*ccb-build-daemon*
+
 默认：普通的 `kotlinc` 子进程。一个二进制文件、一条命令、一个结果，没有后台进程。选择加入后，同一项目的多次构建会复用一个 kotlinc 编译 daemon——热重建可以跳过 kotlinc 的 JVM 启动。
 
 ```toml

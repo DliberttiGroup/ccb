@@ -4,7 +4,11 @@
 
 [文档索引](index.md) · [设置](setup.md)
 
+*ccb-setup-tools*
+
 ## 安装缺失的 JDK
+
+*ccb-setup-jdk*
 
 没有 JDK 17+ → 用平台的包管理器安装 OpenJDK 17：
 
@@ -20,6 +24,8 @@
 
 ## 安装缺失的 kotlinc
 
+*ccb-setup-kotlinc*
+
 没有可用的 kotlinc 2.x（缺失，或版本过旧）→ 把官方 Kotlin 编译器 2.4.21 安装到 `<sdk-home>/kotlinc`，解析器会在最后手段时找到它（在 `[sdk] kotlin_home`、`KOTLIN_HOME`、PATH 之后）。安装是自动的，与 SDK 组件安装一样：目标是 CCB 自己的目录，而非系统包，因此没有提示，`--yes` 对这一步也不需要。存档来自 JetBrains 的官方 GitHub 发布（`kotlin-compiler-2.4.21.zip`），解压前用固定的 SHA-256 校验；安装后，setup 会运行新的 `kotlinc -version`，如果它没有报告 2.x 则失败。需要 PATH 上有 `unzip`。
 
 找到非 2.x 的 kotlinc 时（例如 PATH 上有一个旧版本）：setup 仍会安装 2.4.21，但会警告——在旧版本被移除、或 `[sdk] kotlin_home` / `KOTLIN_HOME` 指向 SDK-home 安装之前，构建仍会继续选用旧版本；SDK-home 的副本在解析顺序中排最后，永远不会覆盖显式配置、环境变量或 PATH 中的 kotlinc。
@@ -30,15 +36,21 @@
 
 ## 安装 NDK
 
+*ccb-setup-ndk*
+
 项目声明 `[ndk]` 并带有 `[sdk] ndk_version`：当 `<sdk-home>/ndk/<version>` 缺失时，setup 会通过 sdkmanager（`ndk;<version>`）安装该修订版，并验证目录已落地。没有 `[ndk]`：跳过。有 `[ndk]` 但没有 `ndk_version`：无法安装（构建会报告缺失的版本）；setup 也会跳过它。
 
 ## r8
+
+*ccb-setup-r8*
 
 r8 不随 build-tools 提供；它通过 Google 的 Maven 仓库分发（`com.android.tools:r8`）。把 `[sdk] r8_jar` 设置为下载的 r8 jar（例如来自 `https://dl.google.com/dl/android/maven2/com/android/tools/r8/` 的 `r8-9.5.28.jar`），或在 minify 项目中运行 `ccb setup`，把官方 jar 9.5.28 安装到 `<sdk-home>/r8/r8.jar`，用固定的 SHA-256 校验。Setup 会验证它能运行（`java -cp <jar> com.android.tools.r8.R8 --version`——该 jar 的 manifest Main-Class 已损坏，因此像构建时一样显式调用该类）。当 `[sdk] r8_jar` 未设置时，构建会选用 setup 管理的副本；显式指定的 jar 始终优先。覆盖：`CCB_R8_URL` 和 `CCB_R8_SHA256`，语义与 kotlinc 的相同。使用 `--upgrade` 时，哈希与固定值不同的 setup 管理 jar 会被重新安装；自定义 URL/哈希不受升级管理。
 
 `[build] minify = true`，同时 `[build] proguard_rules` 指向你的规则文件。`minify = true` 但没有 `r8_jar`（显式或 setup 管理的都没有）的 release 构建会失败，错误为 `CCB-E3014`。你的规则文件也会传给 r8，用于 CCB 无法推断的 keep——仅通过反射引用的内容（`Class.forName` 字符串）——因此在 `minify = true` 时它仍然是必需的，但当应用不需要额外的 keep 时，它可以只包含一条注释。CCB 为入口点生成的 keep 规则见 [build.md](build.md)。
 
 ## 主机工具（Termux 和 Linux）
+
+*ccb-setup-host-tools*
 
 SDK 的原生工具可能存在却无法运行：在 Termux（aarch64）上，build-tools 的 `aapt2` 和 `zipalign` 以及 platform-tools 的 `adb` 都是仅 x86-64 的。SDK 步骤之后，setup 会检查每个主机工具：可运行的 SDK 副本优先，其次是 PATH 上可运行的副本，否则——当没有覆盖固定选择时——setup 会安装平台软件包：
 
@@ -49,14 +61,20 @@ SDK 的原生工具可能存在却无法运行：在 Termux（aarch64）上，bu
 
 ### 第三方 Termux 仓库（rendiix）
 
+*ccb-setup-rendiix*
+
 官方 Termux 仓库没有 `zipalign`。当 setup 在 Termux 上需要它时，会先检查 `apt-cache policy zipalign`：有候选意味着官方（或已添加的）仓库提供了它，setup 会直接安装。只有在没有候选时，setup 才会添加 rendiix 仓库——列表文件 `$PREFIX/etc/apt/sources.list.d/rendiix.list`（`deb https://rendiix.github.io android-tools termux`），密钥 `https://rendiix.github.io/rendiix.gpg` 放入 `$PREFIX/etc/apt/trusted.gpg.d/`，然后运行 `apt update`——再从中安装 `zipalign`。添加仓库是幂等的（已有的列表文件会跳过整个添加过程），添加失败时会再次删除列表文件，以便重试时重新添加。信任提示：rendiix 是第三方仓库，使用自断言的密钥，不是官方 Termux 源；在添加任何内容之前，提示中会指明它。
 
 ## 自定义工具路径
+
+*ccb-setup-custom-paths*
 
 `aapt2`、`zipalign` 和 `adb` 不必来自 SDK。在 `ccb.toml` 中设置 `[sdk] aapt2` / `[sdk] zipalign` / `[sdk] adb`，或使用环境变量 `CCB_AAPT2` / `CCB_ZIPALIGN` / `CCB_ADB`。优先级，从高到低：`[sdk]` 键、环境变量、默认值（aapt2/zipalign 为 `<sdk-home>/build-tools/<version>/<tool>`，adb 为 `<sdk-home>/platform-tools/adb`），然后是 PATH 上可运行的副本。空的环境变量值视同未设置。相对值会按原样使用（相对于工具运行时的当前工作目录，而非项目根目录或 SDK home）。已设置但损坏的覆盖会在任何构建阶段之前失败，错误为 `CCB-E2009`，指明来源和路径——CCB 永远不会静默地从显式选择回退。但缺失或无法运行（架构错误）的默认 SDK 副本会回退到 PATH：“可运行”通过实际启动工具来证明（`aapt2 version`、`adb version`、`zipalign` 不带参数——除 127（执行失败退出码）之外的任何退出码都算数）。`ccb doctor` 和 `ccb check` 会以文本和 `--json` 输出打印 aapt2 和 zipalign 的有效路径及其来源（`config`、`env`、`default` 或 `path`）。
 
 例如：在 Termux（aarch64）上，SDK build-tools 的 `aapt2` 是仅 x86-64 的二进制，无法原生运行，而 Termux 软件包的 `aapt2` 可以原生运行。用 `[sdk] aapt2 = "/data/data/com.termux/files/usr/bin/aapt2"`（TOML 值不会经过 shell 展开）或在 shell 中设置 `CCB_AAPT2=$PREFIX/bin/aapt2` 把 CCB 指向它——或者直接安装 Termux 软件包，让 PATH 回退找到它。
 
 ## 下载缓存
+
+*ccb-setup-download-cache*
 
 固定下载（cmdline-tools、kotlinc、r8）缓存在 `$XDG_CACHE_HOME/ccb/downloads` 下（否则为 `~/.cache/ccb/downloads`），按 URL basename 作为键，当缓存副本的哈希匹配时复用——因此约 250MB 的 setup 下载每个版本只需获取一次，即使跨 SDK home 也是如此。部分下载会在下次运行时续传（curl `-C -`）；拒绝范围请求的服务器会回退到全新下载。未固定的下载和 `file://` URL 永远不会缓存。当没有可用的缓存目录时，setup 会直接下载并仍然校验哈希。

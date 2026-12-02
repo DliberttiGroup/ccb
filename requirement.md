@@ -117,8 +117,8 @@ build fast, it does not go in.
   publishing it is out of scope.
 - Per-module deps/NDK/signing. Modules and library projects use the
   project's jars/AARs on the classpath and have no native libs.
-- Compose code in preview. Compose apps build (§5.3); preview does not
-  understand Compose code.
+- Compose code in analysis. Compose apps build (§5.3); the analysis
+  core does not understand Compose code.
 
 ## 4. Project configuration: `ccb.toml`
 
@@ -1014,13 +1014,14 @@ strict = false
 
 Full convention — screen and component declarations, the one-CSS-
 file-per-screen rule plus `common.css`, the selector set, the layout
-model in terminal columns, and the exit codes — is frozen in
-`docs/preview.md`. The terminal frame is `--width` columns (default
-40, minimum 24; smaller values clamp with a warning, CCB-P1013).
+model in terminal columns, and the exit codes — is frozen in the
+analysis core (`src/ccb_analyze_*`). The terminal frame is `--width`
+columns (default 40, minimum 24; smaller values clamp with a warning, CCB-P1013).
 `strict = true` (or `--strict`) turns subset warnings into errors.
 When `flow` is absent, preview derives screens, edges, and the
 wireframe from the app's own Kotlin Activities and layout XML instead
-(see `docs/preview.md`, "Real code").
+(see `docs/check.md`, which documents the real-code analysis the core
+kept).
 
 Projects that do not follow the convention get a clear
 "preview not applicable to this project" message, not a crash and not
@@ -1086,8 +1087,8 @@ structure:
   unbound is CCB-P1019, label in no screen is CCB-P1021;
   `navigate(R.id.x)` resolves through a nav-graph file — unlisted id
   or no graph file is an unknown edge) are implemented; see
-  `docs/preview.md` for the exact shapes, locations, and outcome
-  tables.
+  the analysis core (`src/ccb_analyze_*`) for the exact shapes,
+  locations, and outcome tables.
 - `when`/`if` branches over state variables → branches in the logic
   tree, labeled with their conditions, **not evaluated**. A branch is
   shown, not resolved.
@@ -1151,9 +1152,8 @@ the tree/walk suffix ` [branch]` and the JSON per-edge `"branch"` field
   machine-readable diff object. Conflicts with --watch, --walk,
   --update-goldens (exit 2).
 - `--scenario FILE`, `--trace FILE`, `--record`, `--tree-live`: scenario
-  and trace modes and the LSP tree-live mode (see
-  `docs/preview-scenarios.md`, `docs/preview-traces.md`,
-  `docs/preview-lsp.md`). Scenario entries and trace steps that do not
+  and trace modes and the LSP tree-live mode (served through
+  `ccb lsp` in the kept core). Scenario entries and trace steps that do not
   match the project warn (CCB-P1022, CCB-P1023) and never fail the
   build gate.
 - Build gate (opt-in, off by default): `[preview] gate = true` or
@@ -1163,7 +1163,7 @@ the tree/walk suffix ` [branch]` and the JSON per-edge `"branch"` field
   validation) and `build` (before any pipeline stage). Any preview
   ERROR fails the gate (exit 1, one concise line per failing diagnostic
   on stderr); warnings alone pass; preview-not-applicable projects pass
-  silently. See `docs/preview.md` Build gate.
+  silently.
 - Exit codes reuse §6.4 (2 for preview config errors, 1 for preview
   failures such as an unresolvable navigation target).
 
@@ -1322,23 +1322,24 @@ Shipped and verified: `ccb init`, `ccb setup`, `ccb check`,
 with per-stage cache and `--explain`, NDK per-ABI compilation, AAR
 unpacking with duplicate-class errors, release signing with fail-fast
 credential checks, r8 minification path, `ccb logcat`, JSON protocol,
-reproducible builds (two clean builds byte-identical), preview
-(CSS subset + box layout + terminal render + logic tree + diagnostics +
-walk/watch/diff/scenario/trace modes + build gate), AAB output
+reproducible builds (two clean builds byte-identical), AAB output
 (base-module-only, `bundletool validate` passes), Maven remote
 dependencies (ranges, snapshots, `LATEST`/`RELEASE`, parent-POM
 deps/profiles, private repos, exclusions, `ccb.lock`), kotlinc compiler
 plugins including the Compose compiler plugin path, library modules,
 standalone library projects (`.aar` build + path/Maven consumption),
-dexcheck gate, opt-in kotlinc daemon.
+dexcheck gate, opt-in kotlinc daemon. Preview (CSS subset + box layout
++ terminal render + logic tree + diagnostics + walk/watch/diff/
+scenario/trace modes + build gate) shipped, was verified, then was
+removed 2026-11-29; the analysis core it was built from is kept as
+`ccb_analyze` and serves `ccb check` + `ccb lsp` (§10).
 
 Acceptance: the APK installs and launches on a device via `ccb install` +
 `ccb run`; a release APK built twice from the same inputs is
 byte-identical; the JSON protocol doc is complete enough for an agent to
-drive CCB without reading its source; the sample project renders
-recognizably in a terminal; an unresolvable navigation target is
-reported as an error; an unsupported CSS property warns and renders
-with a fallback instead of crashing.
+drive CCB without reading its source; an unresolvable navigation target is
+reported as an error; `ccb check` reports real-layout and unused-resource
+warnings without failing the build.
 
 Open performance work: cold hello-world <10 s and one-file Kotlin
 rebuild <2 s are not met (§8).
@@ -1348,11 +1349,11 @@ rebuild <2 s are not met (§8).
 1. **Windows?** v2 platform, or Linux/macOS only by design?
 2. **Name expansion.** "Custom C Builder" is a placeholder. Keep CCB as
    a bare name, or pick a real expansion?
-3. **Preview scope.** Compose code is NOT understood. Compose in
-   preview, or keep it CSS-convention-only?
-4. **CCB's own license.** Pick before publishing: permissive, copyleft,
-   or source-available? No license is chosen on the user's behalf
-   until they pick one.
+3. **Preview scope.** Closed: the preview command was removed
+   2026-11-29 (§10); the question is moot. The analysis core does
+   not understand Compose code.
+4. **CCB's own license.** Resolved: Apache License 2.0 (`LICENSE`,
+   README badge).
 5. **Cold-build speed.** The <10 s cold target is missed (§8). Daemon
    helps warm rebuilds only. What closes the cold gap: d8/apksigner
    JVM startup, or a different approach?

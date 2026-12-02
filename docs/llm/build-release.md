@@ -4,6 +4,8 @@
 
 [文档索引](index.md) · [构建](build.md)
 
+*ccb-build-release*
+
 可交付的二进制是 release 构建：`ccb` 以 `-static` 链接并 stripped。dev 和 sanitizer 构建保持动态且不 stripped——ASan 不能与静态二进制一起工作，因此这两个选项在 CMake 中互斥（同时配置会失败）。
 
 ```

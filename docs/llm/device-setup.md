@@ -4,9 +4,13 @@
 
 [文档索引](index.md)
 
+*ccb-device*
+
 `ccb install`、`ccb run` 和 `ccb logcat` 通过 `adb` 与设备通信。CCB 从不把 adb 暴露到公共互联网——adb 没有身份验证：任何能到达 adb 端口的人都可以在设备上运行命令。绝不要通过 ngrok、Cloudflare 隧道或任何其他公共隧道转发 adb 端口，也绝不要在公共网络上运行 `adb tcpip`。
 
 ## 支持的路线：通过 Tailscale 无线调试
+
+*ccb-device-wireless*
 
 手机和这台虚拟机位于同一个私有 Tailscale tailnet 上。只有 tailnet 内的设备才能互相到达，因此 adb 流量留在私有 mesh 内。
 
@@ -23,6 +27,8 @@
 
 ## 没有连接设备时 CCB 的行为
 
+*ccb-device-no-device*
+
 | 命令 | 行为 |
 | ------- | -------- |
 | `ccb install`、`ccb run` | 以 `CCB-E5001` 失败，并给出具体的下一步；绝不会在没有设备的情况下报告成功。 |
@@ -30,6 +36,8 @@
 | `ccb install --dry-run`、`ccb run --dry-run` | 打印将要运行的确切 adb 命令，而不触碰设备。 |
 
 ## 说明
+
+*ccb-device-notes*
 
 - 手机的 Termux sshd（走同一个 tailnet）是 shell 访问的独立通道；它不是 adb，不能让 `ccb install` 工作。
 - `ccb install` 安装 `build/outputs/debug/app.apk` 中的 debug APK（release 用 `--variant release`）。`ccb run` 总是先构建，再安装，然后从 manifest 启动 MAIN/LAUNCHER activity。

@@ -4,6 +4,8 @@
 
 [文档索引](index.md) · [构建](build.md)
 
+*ccb-build-tests*
+
 先构建 CCB（[README](../../README.md#install-from-source)）。然后：
 
 ```
