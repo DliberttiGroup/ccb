@@ -936,6 +936,35 @@ int main(int argc, char **argv) {
       "#!/bin/sh\necho 'info: kotlinc-jvm 2.4.21 (JRE 17)' >&2\n");
   }
 
+  // JAVA_HOME java that is also the PATH java: resolved once, with
+  // no duplicate candidate and no fallback warning. The deduped
+  // PATH string is freed; LSan catches a leak here.
+  {
+    char *save_path = saved_env("PATH");
+    set_env("PATH", B("java/bin"));
+    write_config(NULL, NULL);
+    set_env("CCB_AAPT2", NULL);
+    set_env("CCB_ZIPALIGN", NULL);
+    ccb_diag_list diags;
+    ccb_diag_list_init(&diags);
+    ccb_diag_list warnings;
+    ccb_diag_list_init(&warnings);
+    ccb_sdk *sdk = NULL;
+    CHECK(resolve_proj_w(&sdk, &diags, &warnings) == CCB_OK);
+    CHECK(sdk != NULL);
+    if (sdk != NULL) {
+      CHECK_STR_EQ(sdk->java, B("java/bin/java"));
+      CHECK(sdk->java_major == 17);
+      ccb_sdk_free(sdk);
+    }
+    CHECK(!has_code(&diags, "CCB-E2005"));
+    CHECK(!warn_contains(&warnings, "CCB-W2009", "JAVA_HOME java"));
+    ccb_diag_list_free(&diags);
+    ccb_diag_list_free(&warnings);
+    restore_env("PATH", save_path);
+    free(save_path);
+  }
+
   // adb override through the real binary: a broken override with
   // nothing anywhere still fails fast naming itself (logcat), a
   // broken override with a good SDK adb falls back to it (logcat

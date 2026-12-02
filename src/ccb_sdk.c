@@ -274,6 +274,8 @@ static int pick_java(const char *build_dir, char **out, int *major_out,
   char *pj = ccb_sdk_find_on_path("java");
   if (pj != NULL && (n == 0 || strcmp(pj, cands[0]) != 0)) {
     cands[n++] = pj;
+  } else {
+    free(pj);
   }
   if (skipped != NULL && n > 0) {
     ccb_sdk_warn_skipped(warnings, "explicit tool override JAVA_HOME",
