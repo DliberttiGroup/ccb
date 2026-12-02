@@ -45,6 +45,7 @@ const char *CCB_USAGE =
   "  install                                       adb install the built APK\n"
   "  run                                           install + launch the app\n"
   "  logcat                                        stream device logs\n"
+  "  device list|set|clear                         manage the default device\n"
   "\n"
   "Inspect:\n"
   "  apk <file> [--json]                           inspect an APK file\n"
@@ -262,6 +263,23 @@ static const ccb_help_entry ccb_help_entries[] = {
     "  --config PATH               use this ccb.toml instead of the discovered one\n",
     "Examples:\n"
     "  ccb daemon stop\n",
+  },
+  {
+    "device",
+    "device list | device set <serial> | device clear",
+    "Manage the default device for install, run, and logcat.\n"
+    "\n"
+    "The default is stored per machine, never in ccb.toml: a serial\n"
+    "is machine-specific and must not be committed. Device commands\n"
+    "use the default silently when it is attached, even when other\n"
+    "devices are paired. When it is not attached, they offer another\n"
+    "attached device instead; saying no to making that the new\n"
+    "default remembers it for 30 minutes only.\n",
+    NULL,
+    "Examples:\n"
+    "  ccb device list\n"
+    "  ccb device set 100.115.6.50:35773\n"
+    "  ccb device clear\n",
   },
   {
     "doctor",

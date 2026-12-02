@@ -25,6 +25,33 @@
 
 之后 `ccb install`、`ccb run` 和 `ccb logcat` 都照常工作。配对在重连后仍然有效；如果手机重启或 tailnet 地址变化，重复步骤 3–5。
 
+## 连接了多个设备
+
+*ccb-device-multiple*
+
+连接了多个设备时，`ccb install`、`ccb run` 和 `ccb logcat` 会打印编号菜单，让你选择：
+
+```
+Multiple devices connected:
+  1) adb-28021FDH300395-DstkFo._adb-tls-connect._tcp (Pixel_7_Pro)
+  2) 100.115.6.50:35773 (Pixel_7_Pro)
+Select a device [1-2]:
+```
+
+选择结果会作为 `-s <serial>` 传给该命令中的每一次 adb 调用。只有一个设备时没有菜单。在脚本或管道中（stdin 不是 TTY）这些命令从不提示：它们以 `CCB-E5001` 失败，并告诉你设置 `ANDROID_SERIAL`。
+
+## 默认设备
+
+*ccb-device-default*
+
+默认设备按机器存储，绝不写进 `ccb.toml`：
+
+- `ccb device list` 显示已连接的设备并标出默认设备。
+- `ccb device set <serial>` 保存默认设备。
+- `ccb device clear` 清除默认设备。
+
+设备命令先试默认设备：它已连接时就直接用，即使还连着别的设备。它没连接时打印 `default device not available`，如果还连着别的设备，就问你要不要改发那台设备、要不要把它设为新的默认设备。拒绝设为新默认时，那台设备只会被记住 30 分钟；过期后重新尝试原来的默认设备。默认设备存在 `~/.config/ccb/default-device`（设置了 `$XDG_CONFIG_HOME` 时在该目录下的 `ccb` 子目录），临时选择存在 `~/.local/state/ccb/temp-device`（设置了 `$XDG_STATE_HOME` 时在该目录下的 `ccb` 子目录）。显式选择（`ANDROID_SERIAL`、`[sdk] adb`）永远优先于默认设备。
+
 ## 没有连接设备时 CCB 的行为
 
 *ccb-device-no-device*

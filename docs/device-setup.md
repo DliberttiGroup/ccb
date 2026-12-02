@@ -36,6 +36,46 @@ After that, `ccb install`, `ccb run`, and `ccb logcat` work unchanged. The
 pairing survives reconnects; if the phone reboots or the tailnet address
 changes, repeat steps 3–5.
 
+## Multiple devices attached
+
+*ccb-device-multiple*
+
+When more than one device is attached, `ccb install`, `ccb run`, and
+`ccb logcat` print a numbered menu and let you pick:
+
+```
+Multiple devices connected:
+  1) adb-28021FDH300395-DstkFo._adb-tls-connect._tcp (Pixel_7_Pro)
+  2) 100.115.6.50:35773 (Pixel_7_Pro)
+Select a device [1-2]:
+```
+
+The choice is passed as `-s <serial>` to every adb call in that
+command. With a single device there is no menu. In a script or pipe
+(stdin is not a TTY) the commands never prompt: they fail with
+`CCB-E5001` and tell you to set `ANDROID_SERIAL`.
+
+## Default device
+
+*ccb-device-default*
+
+The default device is stored per machine, never in `ccb.toml`:
+
+- `ccb device list` shows attached devices and marks the default.
+- `ccb device set <serial>` stores the default.
+- `ccb device clear` removes it.
+
+Device commands try the default first: when it is attached they use
+it silently, even when other devices are paired. When it is not
+attached they print `default device not available` and, when another
+device is attached, offer it instead and ask whether it becomes the
+new default. Saying no remembers that device for 30 minutes only;
+after that the original default is tried again. The default lives in
+`~/.config/ccb/default-device` (`$XDG_CONFIG_HOME/ccb` when set) and
+the temporary choice in `~/.local/state/ccb/temp-device`
+(`$XDG_STATE_HOME/ccb` when set). An explicit choice
+(`ANDROID_SERIAL`, `[sdk] adb`) always wins over the default.
+
 ## No device attached
 
 *ccb-device-no-device*

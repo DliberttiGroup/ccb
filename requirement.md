@@ -873,7 +873,7 @@ startup from warm rebuilds only (1-file rebuild 13.6 s → 5.2 s on hello, 2026-
     badging` and `apksigner verify`.
   - A `ccb check`-style self-test in CI: `ccb doctor` against a
     container with a known SDK.
-  - Test suite: 63 tests total (49 fast + 14 slow). Every test has two
+  - Test suite: 65 tests total (51 fast + 14 slow). Every test has two
     labels: speed (`fast` / `slow`) and area. Fast means no real Android
     build, seconds each. Slow means a real `ccb build` or a timeout
     wait. Run suites sequentially, never concurrently

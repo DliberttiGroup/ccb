@@ -180,9 +180,32 @@ int ccb_cmd_daemon(ccb_args *a);
 int ccb_cmd_clean(ccb_args *a);
 int ccb_cmd_doctor(ccb_args *a);
 char *ccb_find_adb(ccb_config *cfg, ccb_diag_list *diags);
+// One attached device: serial plus model when `adb devices -l`
+// reports one. Parsed by ccb_parse_adb_devices, freed with
+// ccb_free_devices.
+typedef struct {
+  char *serial;
+  char *model;
+} ccb_adb_device;
+size_t ccb_parse_adb_devices(const char *text, ccb_adb_device **out);
+void ccb_free_devices(ccb_adb_device *devices, size_t n);
+int ccb_parse_device_choice(const char *line, size_t count);
+char *ccb_pick_device(const char *adb, ccb_diag_list *diags);
+// Preferred device for this run: the temporary choice while fresh,
+// else the stored default. Returns a pointer into one of the
+// inputs, or NULL. `now` is seconds since the epoch.
+const char *ccb_device_preferred(const char *temp_serial, long temp_time,
+  long now, const char *default_serial);
+char *ccb_device_read_default(void);
+int ccb_device_write_default(const char *serial);
+int ccb_device_clear_default(void);
+int ccb_device_read_temp(char **serial, long *when);
+int ccb_device_write_temp(const char *serial, long when);
+int ccb_device_clear_temp(void);
 int ccb_cmd_install(ccb_args *a);
 int ccb_cmd_run(ccb_args *a);
 int ccb_cmd_logcat(ccb_args *a);
+int ccb_cmd_device(ccb_args *a);
 int ccb_cmd_tui(ccb_args *a);
 int ccb_cmd_watch(ccb_args *a);
 

@@ -525,6 +525,7 @@ int ccb_cli_main(int argc, char **argv) {
     { "install", ccb_cmd_install },
     { "run", ccb_cmd_run },
     { "logcat", ccb_cmd_logcat },
+    { "device", ccb_cmd_device },
     { "lsp", ccb_cmd_lsp },
     { "mcp", ccb_cmd_mcp },
     { "tui", ccb_cmd_tui },
