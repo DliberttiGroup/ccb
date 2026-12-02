@@ -37,3 +37,9 @@ cmake -S . -B build && cmake --build build
 2. The AAR dex cache — extend the stdlib dex-cache pattern to AAR classes.
 3. Cold build <10s / incremental <2s goal in `requirement.md` vs measured
    10.6s cold / 3.6s incremental on a laptop, 79.5s / 28.0s on Termux (2026-12-01).
+4. `ccb install` after a fresh debug key: if the phone still has the app
+   installed with the old debug key, install fails with
+   `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, and the error suggests listing
+   devices instead of saying the package exists with a different signature.
+   Say so, and offer to uninstall the old app first (message only, no
+   prompt, when not a terminal).

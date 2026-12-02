@@ -22,14 +22,21 @@ JSON event stream (`--json`) an agent can drive from a terminal.
 
 ## Install
 
-CCB itself has almost no requirements — the release binary is static
-(x86-64 Linux, kernel 3.2+). Your machine must also be able to run
+CCB itself has almost no requirements — your machine must also be able to run
 JDK 17, adb, and the Android SDK tools, which `ccb setup` installs.
 
 ### Standalone binary
 
-Download `ccb-linux-x86_64` and `ccb-linux-x86_64.sha256` from the
-[Releases page](https://github.com/DliberttiGroup/ccb/releases), then:
+Download the asset for your machine from the
+[Releases page](https://github.com/DliberttiGroup/ccb/releases), plus its
+`.sha256` file:
+
+- `ccb-linux-x86_64` — Linux x86-64, static, kernel 3.2+.
+- `ccb-linux-aarch64` — Linux aarch64, static.
+- `ccb-termux-aarch64` — Termux on aarch64 Android (API 24+), dynamic.
+  Static binaries do not run on Termux.
+
+Then (asset name below is the x86-64 one — swap in yours):
 
 ```sh
 sha256sum -c ccb-linux-x86_64.sha256
