@@ -86,6 +86,17 @@ the temporary choice in `~/.local/state/ccb/temp-device`
 | `ccb logcat` | Checks `adb devices` first and fails fast with `CCB-E5001` instead of blocking on adb's "- waiting for device -". |
 | `ccb install --dry-run`, `ccb run --dry-run` | Print the exact adb commands that would run, without touching a device. |
 
+## Different signing key
+
+If `adb install` reports `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, the
+device already has the package signed with a different key. This can
+happen after replacing the debug keystore.
+
+CCB reports `CCB-E5001` and uses the package named by Android to suggest an uninstall command for the selected device.
+If Android's error omits the package name, CCB asks you to verify it first.
+Uninstalling deletes the old app and its data.
+After uninstalling, retry `ccb install` or `ccb run`.
+
 ## Notes
 
 *ccb-device-notes*

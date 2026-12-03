@@ -450,9 +450,6 @@ int ccb_device_clear_temp(void) {
   return rc;
 }
 
-// The short, universal suggestion attached to every CCB-E5001
-// device error. It names no machine, no network, and no doc: the
-// failure is the same on every setup.
 static void ccb_device_diag(ccb_diag_list *diags, const char *code, const char *msg) {
   ccb_diag d = ccb_diag_make(code, "device", msg);
   d.suggestion = ccb_xstrdup(
@@ -461,10 +458,9 @@ static void ccb_device_diag(ccb_diag_list *diags, const char *code, const char *
 }
 
 // Pick a device for install/run/logcat. Returns a malloc'd serial
-// to pass as `-s <serial>`, or NULL when no pick is needed
-// (ANDROID_SERIAL is set, or 0/1 device is attached and no
-// preferred device applies). On failure pushes a CCB-E5001 diag
-// and returns NULL. Never prompts when stdin is not a TTY.
+// to pass as `-s <serial>`, or NULL when adb inherits ANDROID_SERIAL.
+// On failure pushes a CCB-E5001 diag and returns NULL.
+// Never prompts when stdin is not a TTY.
 //
 // Selection order: an explicit choice (ANDROID_SERIAL) wins; then
 // the preferred device (temporary choice while fresh, else the
@@ -552,8 +548,9 @@ char *ccb_pick_device(const char *adb, ccb_diag_list *diags) {
   free(temp_serial);
   free(default_serial);
   if (n == 1) {
+    char *picked = ccb_xstrdup(devices[0].serial);
     ccb_free_devices(devices, n);
-    return NULL;
+    return picked;
   }
   if (!isatty(STDIN_FILENO)) {
     ccb_device_diag(diags, "CCB-E5001", "more than one device connected");
@@ -600,10 +597,77 @@ static void adb_not_found_diag(ccb_diag_list *diags, size_t before) {
   }
 }
 
+// Android names the installed package in its signature mismatch message.
+static char *mismatched_package(const char *failure) {
+  const char *prefix = "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package ";
+  if (strncmp(failure, prefix, strlen(prefix)) != 0) {
+    return NULL;
+  }
+  const char *start = failure + strlen(prefix);
+  const char *suffix = " signatures do not match";
+  const char *end = start + strspn(start,
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.");
+  if (end == start || strncmp(end, suffix, strlen(suffix)) != 0) {
+    return NULL;
+  }
+  return ccb_xstrndup(start, (size_t)(end - start));
+}
+
+static void signature_mismatch_diag(ccb_diag_list *diags, const char *adb,
+    const char *serial, const char *package) {
+  ccb_diag d = ccb_diag_make("CCB-E5001", "device",
+    "the package is already installed on the device with a different signature");
+  if (package == NULL) {
+    d.suggestion = ccb_xstrdup(
+      "verify the package name before uninstalling the old app and its data, then retry");
+    ccb_diag_list_push(diags, &d);
+    return;
+  }
+  if (serial == NULL) {
+    serial = getenv("ANDROID_SERIAL");
+  }
+  char *argv[6];
+  int i = 0;
+  argv[i++] = (char *)adb;
+  if (serial != NULL && serial[0] != '\0') {
+    argv[i++] = "-s";
+    argv[i++] = (char *)serial;
+  }
+  argv[i++] = "uninstall";
+  argv[i++] = (char *)package;
+  argv[i] = NULL;
+
+  ccb_str suggestion;
+  ccb_str_init(&suggestion);
+  ccb_str_append(&suggestion, "to remove the old app and its data, run `");
+  ccb_proc_render(argv, &suggestion);
+  ccb_str_append(&suggestion, "`, then retry");
+  d.suggestion = ccb_str_steal(&suggestion);
+  ccb_diag_list_push(diags, &d);
+}
+
+static void adb_install_failure_diag(ccb_diag_list *diags, const char *adb,
+    const char *serial, const ccb_proc_result *r) {
+  const char *marker = "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE";
+  const char *err = strstr(r->err, marker);
+  const char *out = strstr(r->out, marker);
+  if (err == NULL && out == NULL) {
+    ccb_device_diag(diags, "CCB-E5001", "adb install failed");
+    return;
+  }
+  char *package = err == NULL ? NULL : mismatched_package(err);
+  if (package == NULL && out != NULL) {
+    package = mismatched_package(out);
+  }
+  signature_mismatch_diag(diags, adb, serial, package);
+  free(package);
+}
+
 // Runs `adb install -r <apk>` (with `-s <serial>` when a device
 // was picked); prints its output when verbose or on failure.
 // Returns the exit code (-1 when adb could not spawn).
-static int adb_install(ccb_args *a, const char *adb, const char *serial, const char *apk_path) {
+static int adb_install(ccb_args *a, const char *adb, const char *serial,
+    const char *apk_path, ccb_diag_list *diags) {
   char *argv[8];
   int i = 0;
   argv[i++] = (char *)adb;
@@ -621,6 +685,9 @@ static int adb_install(ccb_args *a, const char *adb, const char *serial, const c
   if (a->verbose || code != 0) {
     fputs(r.out, stdout);
     fputs(r.err, stderr);
+  }
+  if (code != 0) {
+    adb_install_failure_diag(diags, adb, serial, &r);
   }
   ccb_proc_result_free(&r);
   return code;
@@ -693,13 +760,12 @@ int ccb_cmd_install(ccb_args *a) {
     ccb_diag_list_free(&diags);
     return 5;
   }
-  int code = adb_install(a, adb, serial, apk_path);
+  int code = adb_install(a, adb, serial, apk_path, &diags);
   free(serial);
   free(adb);
   free(apk_path);
   ccb_config_free(cfg);
   if (code != 0) {
-    ccb_device_diag(&diags, "CCB-E5001", "adb install failed");
     ccb_print_diags(a, &diags);
     ccb_diag_list_free(&diags);
     return 5;
@@ -828,9 +894,8 @@ int ccb_cmd_run(ccb_args *a) {
     ccb_diag_list_free(&diags);
     return 5;
   }
-  int code = adb_install(a, adb, serial, apk_path);
+  int code = adb_install(a, adb, serial, apk_path, &diags);
   if (code != 0) {
-    ccb_device_diag(&diags, "CCB-E5001", "adb install failed");
     ccb_print_diags(a, &diags);
     free(serial);
     free(adb);

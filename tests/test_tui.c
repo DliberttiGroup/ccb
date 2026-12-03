@@ -606,13 +606,20 @@ static void test_term(void) {
   ws.ws_row = 10;
   CHECK(ioctl(master, TIOCSWINSZ, &ws) == 0);
   {
+    const char *old_no = getenv("NO_COLOR");
+    char *keep_no = old_no != NULL ? ccb_xstrdup(old_no) : NULL;
     const char *old_ct = getenv("COLORTERM");
     char *keep_ct = old_ct != NULL ? ccb_xstrdup(old_ct) : NULL;
+    unsetenv("NO_COLOR");
     setenv("COLORTERM", "truecolor", 1);
     ccb_tui_term_opts_default(&opts);
     opts.in_fd = slave;
     opts.out_fd = slave;
     CHECK(ccb_tui_term_open(&opts, &t) == CCB_OK);
+    if (keep_no != NULL) {
+      setenv("NO_COLOR", keep_no, 1);
+      free(keep_no);
+    }
     if (keep_ct != NULL) {
       setenv("COLORTERM", keep_ct, 1);
       free(keep_ct);

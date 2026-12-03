@@ -181,8 +181,8 @@ ccb_status ccb_proc_run(char *const argv[], const char *cwd, char *const env_ext
 }
 
 static void ccb_render_arg(ccb_str *out, const char *arg) {
-  int needs_quote = arg[0] == '\0' || strpbrk(arg, " \"'$`\\") != NULL;
-  if (!needs_quote) {
+  const char *safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@%+=:,./-";
+  if (arg[0] != '\0' && arg[strspn(arg, safe)] == '\0') {
     ccb_str_append(out, arg);
     return;
   }

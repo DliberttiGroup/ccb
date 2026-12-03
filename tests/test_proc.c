@@ -64,5 +64,29 @@ int main(void) {
     CHECK_STR_EQ(out.buf, "kotlinc -cp 'a b/c.jar' 'it'\\''s'");
     ccb_str_free(&out);
   }
+  // Rendered commands round-trip through a POSIX shell without expansion.
+  {
+    char *argv[] = { "/bin/sh", "-c", "printf '<%s>\\n' \"$@\"", "sh",
+      "", "plain_@%+=:,./-", "a b", "it's", "a;b", "a&b", "a|b",
+      "a<b", "a>b", "(a)", "*?[abc]", "a\tb", "a\nb", "$HOME",
+      "`printf bad`", "a\\b", "a\"b", "#comment", "~", "café", NULL };
+    ccb_str command;
+    ccb_str expected;
+    ccb_str_init(&command);
+    ccb_str_init(&expected);
+    ccb_proc_render(argv, &command);
+    for (int i = 4; argv[i] != NULL; i++) {
+      ccb_str_appendf(&expected, "<%s>\n", argv[i]);
+    }
+    char *shell[] = { "/bin/sh", "-c", command.buf, NULL };
+    ccb_proc_result r;
+    CHECK(ccb_proc_run(shell, NULL, NULL, &r) == CCB_OK);
+    CHECK(r.exit_code == 0);
+    CHECK_STR_EQ(r.out, expected.buf);
+    CHECK_STR_EQ(r.err, "");
+    ccb_proc_result_free(&r);
+    ccb_str_free(&expected);
+    ccb_str_free(&command);
+  }
   TEST_MAIN_END();
 }

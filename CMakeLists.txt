@@ -135,6 +135,10 @@ foreach(test_src ${CCB_TEST_SOURCES})
     # Runs `ccb help` / `ccb <cmd> --help` for every command; no
     # toolchain, no build.
     add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
+  elseif(test_name STREQUAL "test_device_picker")
+    # Device and install CLI checks must run, not silently skip.
+    add_test(NAME ${test_name} COMMAND ${test_name} $<TARGET_FILE:ccb>)
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 30)
   else()
     add_test(NAME ${test_name} COMMAND ${test_name})
   endif()
