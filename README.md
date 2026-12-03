@@ -94,7 +94,6 @@ Cold build time (wall clock, median of 3 runs, 2026-12-01) grows with module cou
 ## Links
 
 - [Documentation](docs/index.md)
-- [LLM docs](docs/llm/index.md)
 - [Specification](requirement.md)
 
 ## License

@@ -2,8 +2,7 @@
 
 *ccb-docs*
 
-Human docs, English. Agent docs (Chinese) live in `docs/llm/` — see
-[docs/llm/index.md](llm/index.md). The specification is `requirement.md`.
+Human docs, English. The specification is `requirement.md`.
 
 ## Start here
 

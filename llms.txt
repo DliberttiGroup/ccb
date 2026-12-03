@@ -1,3 +1,3 @@
-# CCB docs for LLMs / AI agents moved to docs/llm/index.md
+# CCB docs index for LLMs / AI agents: docs/index.md
 # This file is kept only because agents fetch /llms.txt by convention.
-# Start at docs/llm/index.md — it indexes the full Chinese LLM docs.
+# Start at docs/index.md — it indexes the full docs.
