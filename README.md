@@ -69,6 +69,10 @@ The starter layout keeps your content below the status bar.
 The same starter app is in the repo at `examples/hello` — build it with `cd examples/hello && ccb build`.
 Every config option, with its default and limits, is documented in the commented `examples/ccb.toml`.
 
+## Built with CCB
+
+See [SHOWCASE.md](SHOWCASE.md) for apps made with CCB, or open a pull request to add your own.
+
 ## Bug reports
 
 Report bugs at [GitHub Issues](https://github.com/DliberttiGroup/ccb/issues)
