@@ -489,7 +489,7 @@ static int ccb_cmd_version(ccb_args *a) {
 
 static int ccb_cmd_newc(ccb_args *a) {
   (void)a;
-  puts("coming soon");
+  fputs("coming soon\n", stdout);
   return 0;
 }
 
