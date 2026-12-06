@@ -57,6 +57,7 @@ const char *CCB_USAGE =
   "  mcp                                           MCP server for LLMs (JSON-RPC)\n"
   "\n"
   "Other:\n"
+  "  newc                                          coming soon\n"
   "  version                                       print the version\n"
   "  help [command]                                print help for a command\n"
   "\n"
@@ -382,6 +383,14 @@ static const ccb_help_entry ccb_help_entries[] = {
     "  --variant debug|release     rebuild this variant (default: debug)\n",
     "Examples:\n"
     "  ccb watch\n",
+  },
+  {
+    "newc",
+    "newc",
+    "coming soon\n",
+    NULL,
+    "Examples:\n"
+    "  ccb newc\n",
   },
   {
     "version",

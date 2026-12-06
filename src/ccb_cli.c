@@ -487,6 +487,12 @@ static int ccb_cmd_version(ccb_args *a) {
   return 0;
 }
 
+static int ccb_cmd_newc(ccb_args *a) {
+  (void)a;
+  puts("coming soon");
+  return 0;
+}
+
 static int ccb_cmd_help(ccb_args *a) {
   if (a->positional != NULL && ccb_print_help_for(a->positional)) {
     return 0;
@@ -537,6 +543,7 @@ int ccb_cli_main(int argc, char **argv) {
     { "mcp", ccb_cmd_mcp },
     { "tui", ccb_cmd_tui },
     { "watch", ccb_cmd_watch },
+    { "newc", ccb_cmd_newc },
     { "version", ccb_cmd_version },
     { "help", ccb_cmd_help },
   };

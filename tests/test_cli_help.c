@@ -63,6 +63,7 @@ static const struct {
   { "mcp", "usage: ccb mcp", 1, NULL },
   { "tui", "usage: ccb tui [--trace FILE] [--screen NAME]", 1, NULL },
   { "watch", "usage: ccb watch", 1, NULL },
+  { "newc", "usage: ccb newc", 0, NULL },
   { "version", "usage: ccb version", 1, NULL },
   { "help", "usage: ccb help [command]", 0, NULL },
 };
@@ -150,6 +151,14 @@ int main(int argc, char **argv) {
   CHECK(r.exit_code == 0);
   CHECK(str_contains(r.out, "usage: ccb "));
   ccb_proc_result_free(&r);
+  {
+    char *args[] = { bin, "newc", NULL };
+    CHECK(ccb_proc_run(args, NULL, NULL, &r) == CCB_OK);
+    CHECK(r.exit_code == 0);
+    CHECK_STR_EQ(r.out, "coming soon\n");
+    CHECK_STR_EQ(r.err, "");
+    ccb_proc_result_free(&r);
+  }
   free(bin);
   TEST_MAIN_END();
 }
